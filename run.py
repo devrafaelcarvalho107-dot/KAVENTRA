@@ -1,6 +1,9 @@
 """Arranque do servidor KAVENTRA (rede local, porta 8000).
 
-Uso:  python run.py [--abrir]
+Uso:  python run.py [--abrir] [--tunel]
+
+--tunel  abre também o acesso pela Internet (Tailscale/Cloudflare, ver README).
+Para uso diário prefira o INICIAR_KAVENTRA.vbs (ícone junto ao relógio).
 """
 from __future__ import annotations
 
@@ -51,7 +54,29 @@ def main() -> None:
             webbrowser.open(f"http://localhost:{PORTA}")
         threading.Thread(target=abrir, daemon=True).start()
 
-    uvicorn.run("app.main:app", host="0.0.0.0", port=PORTA, log_level="warning")
+    gestor = None
+    if "--tunel" in sys.argv:
+        from app import tunel
+
+        gestor = tunel.GestorTunel()
+
+        def mostrar_tunel() -> None:
+            for _ in range(60):
+                time.sleep(1)
+                est = tunel.estado()
+                if est.get("url") or est.get("erro"):
+                    break
+            est = tunel.estado()
+            print(f"  Internet: {est.get('url') or est.get('erro') or 'a aguardar túnel...'}")
+            if est.get("aviso"):
+                print(f"  AVISO: {est['aviso']}")
+        threading.Timer(2, gestor.iniciar).start()
+        threading.Thread(target=mostrar_tunel, daemon=True).start()
+    try:
+        uvicorn.run("app.main:app", host="0.0.0.0", port=PORTA, log_level="warning")
+    finally:
+        if gestor:
+            gestor.parar()
 
 
 if __name__ == "__main__":

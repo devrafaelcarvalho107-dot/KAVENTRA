@@ -25,6 +25,19 @@ CATEGORIAS_OUTROS = (
     "Outros",
 )
 ESTADOS_OUTROS = ("Confirmada e-Fatura", "Pedir 2ª Via", "Isento IVA")
+TABELAS_REGISTOS = ("gasoleo", "oficina", "faturacao", "outros_gastos")
+PRAZOS_VIATURA = {
+    "validade_seguro": "Seguro",
+    "validade_ipo": "Inspeção (IPO)",
+    "validade_iuc": "IUC",
+    "validade_tacografo": "Tacógrafo",
+}
+
+# Colunas acrescentadas depois da 1.ª versão (bases de dados antigas são migradas no arranque)
+COLUNAS_NOVAS = {
+    "viaturas": {c: "DATE" for c in PRAZOS_VIATURA},
+    **{t: {"client_uuid": "TEXT", "criado_por": "TEXT", "criado_em": "TEXT"} for t in TABELAS_REGISTOS},
+}
 
 
 def _lista_sql(valores: tuple[str, ...]) -> str:
@@ -145,6 +158,7 @@ def inicializar() -> None:
     con = ligar()
     try:
         con.executescript(SCHEMA)
+        migrar(con)
         con.execute(
             "INSERT OR IGNORE INTO viaturas (matricula, descricao, ativa) VALUES (?, ?, 1)",
             (MATRICULA_GERAL, "Despesas gerais da empresa"),
@@ -152,6 +166,20 @@ def inicializar() -> None:
         con.commit()
     finally:
         con.close()
+
+
+def migrar(con: sqlite3.Connection) -> None:
+    """Acrescenta as colunas novas e os índices de idempotência (client_uuid)."""
+    for tabela, colunas in COLUNAS_NOVAS.items():
+        existentes = {r[1] for r in con.execute(f"PRAGMA table_info({tabela})")}
+        for coluna, tipo in colunas.items():
+            if coluna not in existentes:
+                con.execute(f"ALTER TABLE {tabela} ADD COLUMN {coluna} {tipo}")
+    for tabela in TABELAS_REGISTOS:
+        con.execute(
+            f"CREATE UNIQUE INDEX IF NOT EXISTS ux_{tabela}_client_uuid "
+            f"ON {tabela}(client_uuid) WHERE client_uuid IS NOT NULL"
+        )
 
 
 def normalizar_matricula(valor: str | None) -> str:

@@ -5,7 +5,16 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from app import auth  # noqa: E402
 from app import database as db  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _sem_autenticacao():
+    """Por omissão os testes correm sem autenticação (ignora o .env real do PC)."""
+    auth.definir()
+    yield
+    auth.definir()
 
 
 @pytest.fixture()

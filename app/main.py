@@ -3,20 +3,24 @@ from __future__ import annotations
 
 import asyncio
 import mimetypes
+import re
 import sqlite3
 import uuid
 from contextlib import asynccontextmanager, contextmanager
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import Body, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from . import auth
 from . import database as db
 from . import demo
 from . import excel
 from . import importacao
 from . import relatorios as rel
+from . import tunel
 from .calculos import (
     TAXA_IVA_PADRAO,
     completar_valores,
@@ -30,6 +34,7 @@ from .rede import ip_local
 STATIC_DIR = db.BASE_DIR / "static"
 EXTENSOES_COMPROVATIVO = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".heif", ".pdf"}
 MAX_UPLOAD = 20 * 1024 * 1024  # 20 MB
+UUID_VALIDO = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 CAMPOS_NUMERICOS = ("valor_sem_iva", "valor_final", "taxa_iva", "quantidade", "preco_base", "preco_acordado")
 
 mimetypes.add_type("application/manifest+json", ".webmanifest")
@@ -59,7 +64,28 @@ async def lifespan(_app: FastAPI):
         tarefa.cancel()
 
 
-app = FastAPI(title="KAVENTRA", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="KAVENTRA", version="2.0.0", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def _controlo_acesso(request: Request, call_next):
+    """Toda a API exige sessão, exceto login/health. O motorista só tem acesso a uma lista curta."""
+    caminho = request.url.path
+    if caminho.startswith("/api/") and caminho not in auth.ROTAS_PUBLICAS:
+        perfil = auth.perfil_do_pedido(request)
+        if perfil is None:
+            return JSONResponse(status_code=401, content={"detail": "Sessão expirada. Entre de novo."})
+        if perfil == "motorista" and not auth.motorista_pode(request.method, caminho):
+            return JSONResponse(status_code=403, content={"detail": "Sem permissão para esta operação"})
+        request.state.perfil = perfil
+    resposta = await call_next(request)
+    if caminho.startswith("/api/") and "cache-control" not in resposta.headers:
+        resposta.headers["Cache-Control"] = "no-store"
+    return resposta
+
+
+def _perfil(request: Request) -> str:
+    return getattr(request.state, "perfil", "admin")
 
 
 @contextmanager
@@ -105,6 +131,52 @@ def _texto(valor) -> str | None:
     return s or None
 
 
+# ---------------------------------------------------------------- sessão
+@app.get("/api/health")
+def health():
+    return {"ok": True, "app": "KAVENTRA"}
+
+
+@app.get("/api/sessao")
+def sessao(request: Request):
+    return {"auth_ativa": auth.ativa(), "perfil": auth.perfil_do_pedido(request)}
+
+
+@app.post("/api/login")
+def login(request: Request, dados: dict = Body(...)):
+    if not auth.ativa():
+        return {"perfil": "admin", "auth_ativa": False}
+    origem = auth.origem_pedido(request)
+    espera = auth.segundos_bloqueado(origem)
+    if espera:
+        raise HTTPException(429, f"Demasiadas tentativas. Tente de novo dentro de {espera // 60 + 1} min.")
+    perfil = auth.verificar_credencial(origem, str(dados.get("password") or ""))
+    if not perfil:
+        raise HTTPException(401, "Password ou PIN incorretos")
+    resposta = JSONResponse({"perfil": perfil, "auth_ativa": True})
+    resposta.set_cookie(
+        auth.COOKIE, auth.emitir_token(perfil), max_age=auth.DURACAO_SESSAO, httponly=True,
+        samesite="lax", secure=auth.pedido_https(request), path="/",
+    )
+    return resposta
+
+
+@app.post("/api/logout")
+def logout():
+    resposta = JSONResponse({"ok": True})
+    resposta.delete_cookie(auth.COOKIE, path="/")
+    return resposta
+
+
+@app.get("/api/acesso")
+def acesso():
+    """Endereços para ligar telemóveis (rede local e Internet) com o código QR."""
+    estado = tunel.estado()
+    url_rede = f"http://{ip_local()}:8000"
+    url = estado.get("url") or url_rede
+    return {**estado, "url_rede": url_rede, "url_qr": url, "qr_svg": tunel.qr_svg(url)}
+
+
 # ---------------------------------------------------------------- configuração
 @app.get("/api/config")
 def config():
@@ -127,7 +199,8 @@ def listar_viaturas():
     )
     with conexao() as con:
         rows = con.execute(
-            f"SELECT v.matricula, v.descricao, v.ativa, v.demo, {contagens} AS n_registos "
+            f"SELECT v.matricula, v.descricao, v.ativa, v.demo, {', '.join('v.' + c for c in db.PRAZOS_VIATURA)}, "
+            f"{contagens} AS n_registos "
             "FROM viaturas v ORDER BY v.matricula = ?, v.ativa DESC, v.matricula",
             (db.MATRICULA_GERAL,),
         ).fetchall()
@@ -135,6 +208,18 @@ def listar_viaturas():
         {**dict(r), "ativa": bool(r["ativa"]), "demo": bool(r["demo"]), "geral": r["matricula"] == db.MATRICULA_GERAL}
         for r in rows
     ]
+
+
+def _prazos(dados: dict, atual=None) -> dict:
+    """Datas de validade (vazio apaga a data; campo ausente mantém o valor atual)."""
+    out = {}
+    for campo in db.PRAZOS_VIATURA:
+        if campo in dados:
+            valor = dados[campo]
+            out[campo] = parse_data(valor) if valor not in (None, "") else None
+        else:
+            out[campo] = atual[campo] if atual is not None else None
+    return out
 
 
 @app.post("/api/viaturas", status_code=201)
@@ -145,9 +230,11 @@ def criar_viatura(dados: dict = Body(...)):
     with conexao() as con:
         if con.execute("SELECT 1 FROM viaturas WHERE matricula = ?", (m,)).fetchone():
             raise ValueError(f"A matrícula {m} já existe")
+        prazos = _prazos(dados)
         con.execute(
-            "INSERT INTO viaturas (matricula, descricao, ativa) VALUES (?, ?, ?)",
-            (m, _texto(dados.get("descricao")), 1 if dados.get("ativa", True) else 0),
+            f"INSERT INTO viaturas (matricula, descricao, ativa, {', '.join(prazos)}) "
+            f"VALUES (?, ?, ?{', ?' * len(prazos)})",
+            (m, _texto(dados.get("descricao")), 1 if dados.get("ativa", True) else 0, *prazos.values()),
         )
     return {"matricula": m}
 
@@ -167,9 +254,11 @@ def editar_viatura(matricula: str, dados: dict = Body(...)):
         descricao = _texto(dados["descricao"]) if "descricao" in dados else atual["descricao"]
         ativa = (1 if dados["ativa"] else 0) if "ativa" in dados else atual["ativa"]
         # ON UPDATE CASCADE propaga a mudança de matrícula para todos os registos
+        prazos = _prazos(dados, atual)
         con.execute(
-            "UPDATE viaturas SET matricula = ?, descricao = ?, ativa = ? WHERE matricula = ?",
-            (nova_m, descricao, ativa, atual_m),
+            "UPDATE viaturas SET matricula = ?, descricao = ?, ativa = ?, "
+            + ", ".join(f"{c} = ?" for c in prazos) + " WHERE matricula = ?",
+            (nova_m, descricao, ativa, *prazos.values(), atual_m),
         )
     return {"matricula": nova_m}
 
@@ -300,17 +389,42 @@ def obter_registo(tabela: str, id_: int):
         return _obter(con, tabela, id_)
 
 
+def _por_uuid(con: sqlite3.Connection, tabela: str, uid: str) -> dict | None:
+    row = con.execute(f"SELECT * FROM {tabela} WHERE client_uuid = ?", (uid,)).fetchone()
+    return dict(row) if row else None
+
+
+def _ja_existe(existente: dict, perfil: str) -> JSONResponse:
+    """Reenvio do mesmo registo (ex.: a rede falhou a meio): devolve o original, sem duplicar."""
+    if perfil == "motorista" and existente.get("criado_por") != "motorista":
+        raise HTTPException(409, "Identificador de registo já utilizado")
+    return JSONResponse(status_code=200, content={**existente, "duplicado": True})
+
+
 @app.post("/api/registos/{tabela}", status_code=201)
-def criar_registo(tabela: str, dados: dict = Body(...)):
+def criar_registo(tabela: str, request: Request, dados: dict = Body(...)):
     _tabela(tabela)
+    perfil = _perfil(request)
+    uid = _texto(dados.get("client_uuid"))
+    if uid is not None and not UUID_VALIDO.match(uid):
+        raise ValueError("client_uuid inválido")
     with conexao() as con:
+        if uid and (existente := _por_uuid(con, tabela, uid)):
+            return _ja_existe(existente, perfil)
         reg = preparar_registo(con, tabela, dados)
+        reg.update(client_uuid=uid, criado_por=perfil, criado_em=datetime.now().isoformat(timespec="seconds"))
         cols = list(reg)
-        cur = con.execute(
-            f"INSERT INTO {tabela} ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
-            [reg[c] for c in cols],
-        )
-        return _obter(con, tabela, cur.lastrowid)
+        try:
+            cur = con.execute(
+                f"INSERT INTO {tabela} ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
+                [reg[c] for c in cols],
+            )
+        except sqlite3.IntegrityError:
+            # Dois envios simultâneos com o mesmo client_uuid: o índice UNIQUE trava o segundo
+            if uid and (existente := _por_uuid(con, tabela, uid)):
+                return _ja_existe(existente, perfil)
+            raise
+        return {**_obter(con, tabela, cur.lastrowid), "duplicado": False}
 
 
 @app.put("/api/registos/{tabela}/{id_}")
@@ -339,7 +453,7 @@ def apagar_registo(tabela: str, id_: int):
 
 # ---------------------------------------------------------------- comprovativos
 @app.post("/api/registos/{tabela}/{id_}/comprovativo")
-async def enviar_comprovativo(tabela: str, id_: int, ficheiro: UploadFile = File(...)):
+async def enviar_comprovativo(tabela: str, id_: int, request: Request, ficheiro: UploadFile = File(...)):
     cfg = _tabela(tabela)
     if not cfg["comprovativo"]:
         raise HTTPException(400, "Este tipo de registo não tem comprovativo")
@@ -359,10 +473,22 @@ async def enviar_comprovativo(tabela: str, id_: int, ficheiro: UploadFile = File
     nome = f"{tabela}_{id_}_{uuid.uuid4().hex[:12]}{ext}"
     with conexao() as con:
         atual = _obter(con, tabela, id_)
+        if _perfil(request) == "motorista" and not _motorista_pode_anexar(atual):
+            raise HTTPException(403, "Só pode anexar fotografias aos seus registos recentes")
         (db.comprovativos_dir() / nome).write_bytes(conteudo)
         con.execute(f"UPDATE {tabela} SET comprovativo_path = ? WHERE id = ?", (nome, id_))
     _apagar_ficheiro(atual.get("comprovativo_path"))
     return {"comprovativo_path": nome}
+
+
+def _motorista_pode_anexar(registo: dict) -> bool:
+    if registo.get("criado_por") != "motorista" or not registo.get("criado_em"):
+        return False
+    try:
+        idade = datetime.now() - datetime.fromisoformat(registo["criado_em"])
+    except ValueError:
+        return False
+    return idade.total_seconds() < 7 * 24 * 3600
 
 
 @app.delete("/api/registos/{tabela}/{id_}/comprovativo")
@@ -391,6 +517,19 @@ def ver_comprovativo(nome: str):
 def dashboard(ano: int = Query(...), mes: int | None = None):
     with conexao() as con:
         return rel.dashboard(con, ano, mes or None)
+
+
+@app.get("/api/alertas")
+def alertas(dias: int = 30):
+    with conexao() as con:
+        return rel.alertas_prazos(con, dias=dias)
+
+
+@app.get("/api/meus-registos")
+def meus_registos(request: Request, limite: int = 30):
+    limite = max(1, min(int(limite), 100))
+    with conexao() as con:
+        return rel.ultimos_lancamentos(con, limite, so_motorista=_perfil(request) == "motorista")
 
 
 @app.get("/api/anos")

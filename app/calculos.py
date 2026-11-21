@@ -99,6 +99,22 @@ def consumo_medio(abastecimentos: Iterable[Mapping]) -> float | None:
     return arred(litros / km_total * 100, 2)
 
 
+def km_percorridos(abastecimentos: Iterable[Mapping]) -> int | None:
+    """Km feitos no período: maior leitura do conta-quilómetros menos a menor."""
+    leituras = [int(a["km"]) for a in abastecimentos if a.get("km") not in (None, "")]
+    if len(leituras) < 2:
+        return None
+    km = max(leituras) - min(leituras)
+    return km if km > 0 else None
+
+
+def custo_por_km(total_gastos_sem_iva: float | None, km: float | None) -> float | None:
+    """Custo operacional €/km = Total Gastos S/IVA ÷ km percorridos (3 casas decimais)."""
+    if not km or km <= 0 or total_gastos_sem_iva is None:
+        return None
+    return arred(total_gastos_sem_iva / km, 3)
+
+
 def parse_numero(valor) -> float | None:
     """Aceita 12.5, '12,5', '1.234,56', '1 234,56 €'. Vazio -> None."""
     if valor is None:

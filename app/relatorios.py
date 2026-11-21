@@ -6,7 +6,7 @@ from calendar import monthrange
 from datetime import date
 
 from . import database as db
-from .calculos import arred, consumo_medio, resumo_matricula
+from .calculos import arred, consumo_medio, custo_por_km, km_percorridos, resumo_matricula
 
 # Campos editáveis de cada tabela de registos (comprovativo_path é gerido à parte)
 TABELAS: dict[str, dict] = {
@@ -93,13 +93,48 @@ def _somas(con: sqlite3.Connection, tabela: str, ini: str, fim: str) -> dict[str
     return {r["matricula"]: r["total"] or 0.0 for r in rows}
 
 
-def consumo_viatura(con: sqlite3.Connection, matricula: str, ini: str, fim: str) -> float | None:
+def _abastecimentos(con: sqlite3.Connection, matricula: str, ini: str, fim: str) -> list[dict]:
     rows = con.execute(
         "SELECT id, km, quantidade, data, produto FROM gasoleo "
         "WHERE matricula = ? AND data BETWEEN ? AND ?",
         (matricula, ini, fim),
     )
-    return consumo_medio([dict(r) for r in rows])
+    return [dict(r) for r in rows]
+
+
+def consumo_viatura(con: sqlite3.Connection, matricula: str, ini: str, fim: str) -> float | None:
+    return consumo_medio(_abastecimentos(con, matricula, ini, fim))
+
+
+def alertas_prazos(con: sqlite3.Connection, hoje: date | None = None, dias: int = 30) -> list[dict]:
+    """Prazos legais (seguro, IPO, IUC, tacógrafo) expirados ou a vencer nos próximos `dias`."""
+    hoje = hoje or date.today()
+    alertas = []
+    rows = con.execute(
+        "SELECT * FROM viaturas WHERE ativa = 1 AND matricula != ? ORDER BY matricula",
+        (db.MATRICULA_GERAL,),
+    )
+    for v in rows:
+        for campo, nome in db.PRAZOS_VIATURA.items():
+            valor = v[campo]
+            if not valor:
+                continue
+            try:
+                validade = date.fromisoformat(str(valor)[:10])
+            except ValueError:
+                continue
+            faltam = (validade - hoje).days
+            if faltam <= dias:
+                alertas.append({
+                    "matricula": v["matricula"],
+                    "campo": campo,
+                    "tipo": nome,
+                    "validade": validade.isoformat(),
+                    "dias": faltam,
+                    "estado": "expirado" if faltam < 0 else "a_vencer",
+                })
+    alertas.sort(key=lambda a: (a["dias"], a["matricula"]))
+    return alertas
 
 
 def dashboard(con: sqlite3.Connection, ano: int, mes: int | None) -> dict:
@@ -121,11 +156,17 @@ def dashboard(con: sqlite3.Connection, ano: int, mes: int | None) -> dict:
         if not tem_mov and (not v["ativa"] or m == db.MATRICULA_GERAL):
             continue
         linha = resumo_matricula(fat.get(m, 0), gas.get(m, 0), ofi.get(m, 0), out.get(m, 0))
-        linha["consumo_medio"] = None if m == db.MATRICULA_GERAL else consumo_viatura(con, m, ini, fim)
+        abast = [] if m == db.MATRICULA_GERAL else _abastecimentos(con, m, ini, fim)
+        linha["consumo_medio"] = consumo_medio(abast) if abast else None
+        linha["km_percorridos"] = km_percorridos(abast) if abast else None
+        linha["custo_km"] = custo_por_km(linha["total_gastos"], linha["km_percorridos"])
         linha.update(matricula=m, descricao=v["descricao"], ativa=bool(v["ativa"]))
         linhas.append(linha)
 
     tot = resumo_matricula(sum(fat.values()), sum(gas.values()), sum(ofi.values()), sum(out.values()))
+    com_km = [ln for ln in linhas if ln["km_percorridos"]]
+    km_total = sum(ln["km_percorridos"] for ln in com_km)
+    gastos_com_km = arred(sum(ln["total_gastos"] for ln in com_km))
     return {
         "ano": int(ano),
         "mes": int(mes) if mes else None,
@@ -139,8 +180,11 @@ def dashboard(con: sqlite3.Connection, ano: int, mes: int | None) -> dict:
             "gasoleo": tot["gasoleo"],
             "oficina": tot["oficina"],
             "outros": tot["outros"],
+            "km_total": km_total or None,
+            "custo_km": custo_por_km(gastos_com_km, km_total),
         },
         "linhas": linhas,
+        "alertas": alertas_prazos(con),
     }
 
 
@@ -175,3 +219,24 @@ def faturas_pendentes(con: sqlite3.Connection, matricula: str | None = None) -> 
         "total": len(itens),
         "valor_sem_iva": arred(sum(i["valor_sem_iva"] or 0 for i in itens)),
     }
+
+
+def ultimos_lancamentos(con: sqlite3.Connection, limite: int = 30, so_motorista: bool = True) -> list[dict]:
+    """Últimas despesas lançadas (para o ecrã do motorista). Nunca inclui faturação."""
+    resumo = {
+        "gasoleo": "produto || COALESCE(' · ' || quantidade || ' L', '')",
+        "oficina": "COALESCE(fornecedor, '') || COALESCE(' · ' || descricao, '')",
+        "outros_gastos": "categoria || COALESCE(' · ' || descricao, '')",
+    }
+    filtro = " WHERE criado_por = 'motorista'" if so_motorista else ""
+    itens = []
+    for tabela, expr in resumo.items():
+        rows = con.execute(
+            f"SELECT id, matricula, data, {expr} AS resumo, valor_sem_iva, valor_final, "
+            f"comprovativo_path IS NOT NULL AS tem_comprovativo, criado_em FROM {tabela}{filtro} "
+            "ORDER BY COALESCE(criado_em, data) DESC, id DESC LIMIT ?",
+            (limite,),
+        )
+        itens += [{**dict(r), "tabela": tabela, "tem_comprovativo": bool(r["tem_comprovativo"])} for r in rows]
+    itens.sort(key=lambda i: (i["criado_em"] or i["data"], i["id"]), reverse=True)
+    return itens[:limite]

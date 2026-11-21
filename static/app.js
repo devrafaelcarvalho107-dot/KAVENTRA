@@ -65,6 +65,8 @@ const TABELAS = {
   },
 };
 
+const TIPOS_MOTORISTA = ["gasoleo", "oficina", "outros_gastos"];
+const TABS_MOTORISTA = [{ id: "meus", nome: "Os meus registos" }];
 const TABS = [
   { id: "dashboard", nome: "Painel" },
   { id: "gasoleo", nome: "Gasóleo" },
@@ -102,18 +104,106 @@ function arred(v, casas = 2) {
   return Math.round((v + (v >= 0 ? 1e-9 : -1e-9)) * f) / f;
 }
 
+class ErroRede extends Error {}
+
 async function api(url, opcoes = {}) {
-  const r = await fetch(url, opcoes);
+  let r;
+  try {
+    r = await fetch(url, { credentials: "same-origin", ...opcoes });
+  } catch (_) {
+    throw new ErroRede("Sem ligação ao PC servidor");
+  }
   if (!r.ok) {
     let msg = `Erro ${r.status}`;
     try { const j = await r.json(); msg = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail); } catch (_) { /* */ }
-    throw new Error(msg);
+    if (r.status === 401 && !url.startsWith("/api/login")) window.dispatchEvent(new CustomEvent("kaventra-401"));
+    if (r.status >= 502 && r.status <= 504) throw new ErroRede(msg); // túnel ativo mas PC desligado
+    const e = new Error(msg);
+    e.status = r.status;
+    throw e;
   }
   const tipo = r.headers.get("content-type") || "";
   return tipo.includes("json") ? r.json() : r.text();
 }
 
 const json = (metodo, dados) => ({ method: metodo, headers: { "Content-Type": "application/json" }, body: JSON.stringify(dados) });
+
+// ---------------------------------------------------------------- utilitários offline
+function novoUUID() {
+  if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+  // crypto.randomUUID só existe em HTTPS; em http://192.168.x.x usamos getRandomValues
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
+  const h = [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+/** Reduz fotografias para no máximo 1600 px de largura em JPEG 0,75 (rápido em 4G). */
+async function comprimirImagem(ficheiro, larguraMax = 1600, qualidade = 0.75) {
+  if (!ficheiro || !ficheiro.type.startsWith("image/") || ficheiro.type === "image/gif") return ficheiro;
+  try {
+    let fonte;
+    if (window.createImageBitmap) {
+      fonte = await createImageBitmap(ficheiro, { imageOrientation: "from-image" });
+    } else {
+      fonte = await new Promise((ok, falha) => {
+        const img = new Image();
+        img.onload = () => ok(img); img.onerror = falha;
+        img.src = URL.createObjectURL(ficheiro);
+      });
+    }
+    const escala = Math.min(1, larguraMax / fonte.width);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(fonte.width * escala);
+    canvas.height = Math.round(fonte.height * escala);
+    canvas.getContext("2d").drawImage(fonte, 0, 0, canvas.width, canvas.height);
+    if (fonte.close) fonte.close();
+    const blob = await new Promise((ok) => canvas.toBlob(ok, "image/jpeg", qualidade));
+    if (!blob || (blob.size >= ficheiro.size && escala === 1)) return ficheiro;
+    const nome = (ficheiro.name || "comprovativo").replace(/\.[^.]+$/, "") + ".jpg";
+    return new File([blob], nome, { type: "image/jpeg" });
+  } catch (_) {
+    return ficheiro; // formato que o browser não descodifica (ex.: HEIC): envia o original
+  }
+}
+
+/** Fila de envios guardada no telemóvel (IndexedDB) para quando não há rede. */
+const fila = {
+  _db: null,
+  abrir() {
+    if (this._db) return this._db;
+    this._db = new Promise((ok, falha) => {
+      const pedido = indexedDB.open("kaventra", 1);
+      pedido.onupgradeneeded = () => pedido.result.createObjectStore("fila", { keyPath: "client_uuid" });
+      pedido.onsuccess = () => ok(pedido.result);
+      pedido.onerror = () => falha(pedido.error);
+    });
+    return this._db;
+  },
+  async _op(modo, fn) {
+    const db = await this.abrir();
+    return new Promise((ok, falha) => {
+      const tx = db.transaction("fila", modo);
+      const r = fn(tx.objectStore("fila"));
+      tx.oncomplete = () => ok(r && r.result);
+      tx.onerror = () => falha(tx.error);
+    });
+  },
+  guardar(item) {
+    // Os itens vindos do Alpine são Proxies (não clonáveis pelo IndexedDB): grava uma cópia simples.
+    const limpo = { ...item, dados: JSON.parse(JSON.stringify(item.dados)) };
+    return this._op("readwrite", (st) => st.put(limpo));
+  },
+  apagar(uid) { return this._op("readwrite", (st) => st.delete(uid)); },
+  todos() { return this._op("readonly", (st) => st.getAll()); },
+};
+
+function lerLocal(chave, padrao) {
+  try { const v = localStorage.getItem(chave); return v ? JSON.parse(v) : padrao; } catch (_) { return padrao; }
+}
+function gravarLocal(chave, valor) {
+  try { localStorage.setItem(chave, JSON.stringify(valor)); } catch (_) { /* */ }
+}
 
 function formVazio(tabela = "gasoleo") {
   return {
@@ -125,14 +215,22 @@ function formVazio(tabela = "gasoleo") {
 window.kaventra = function () {
   const hoje = new Date();
   return {
-    MESES, TABELAS, TABS,
+    MESES, TABELAS,
     tab: "dashboard",
+    sessao: { verificada: false, auth_ativa: false, perfil: null },
+    login: { password: "", erro: "", aEntrar: false },
+    online: navigator.onLine,
+    filaItens: [],
+    aSincronizar: false,
+    meus: [],
+    acesso: null,
+    viaturaForm: null,
     ano: hoje.getFullYear(),
     mes: String(hoje.getMonth() + 1),
     anos: [hoje.getFullYear()],
     config: {},
     viaturas: [],
-    dash: { kpis: {}, linhas: [] },
+    dash: { kpis: {}, linhas: [], alertas: [] },
     lista: { itens: [], total: 0, soma_sem_iva: 0, soma_final: 0 },
     filtros: { matricula: "", q: "", estado: "" },
     pendentes: { itens: [], total: 0, valor_sem_iva: 0 },
@@ -145,15 +243,76 @@ window.kaventra = function () {
     _avisoTimer: null,
 
     async iniciar() {
+      if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+      window.addEventListener("kaventra-401", () => {
+        if (this.sessao.auth_ativa) this.sessao.perfil = null;
+      });
+      window.addEventListener("online", () => { this.online = true; this.sincronizar(); });
+      window.addEventListener("offline", () => { this.online = false; });
+      setInterval(() => this.sincronizar(), 30000);
+      await this.atualizarFila();
       try {
-        this.tab = localStorage.getItem("kaventra.tab") || "dashboard";
-      } catch (_) { /* */ }
+        const s = await api("/api/sessao");
+        this.sessao = { verificada: true, ...s };
+        gravarLocal("kaventra.perfil", s.perfil);
+      } catch (e) {
+        // Sem rede: continua com o último perfil conhecido para poder lançar despesas offline
+        this.online = false;
+        this.sessao = { verificada: true, auth_ativa: true, perfil: lerLocal("kaventra.perfil", null) };
+        this.config = lerLocal("kaventra.config", {});
+        this.viaturas = lerLocal("kaventra.viaturas", []);
+        this.tab = this.ehAdmin() ? "dashboard" : "meus";
+        if (this.sessao.perfil) this.avisar("Sem ligação ao PC. Os registos ficam guardados no telemóvel.", true);
+        return;
+      }
+      if (this.sessao.perfil) await this.entrarNaApp();
+    },
+
+    ehAdmin() { return this.sessao.perfil === "admin"; },
+    abas() { return this.ehAdmin() ? TABS : TABS_MOTORISTA; },
+    tiposPermitidos() {
+      return Object.keys(TABELAS).filter((t) => this.ehAdmin() || TIPOS_MOTORISTA.includes(t));
+    },
+
+    async entrarNaApp() {
+      try { this.tab = localStorage.getItem("kaventra.tab") || "dashboard"; } catch (_) { /* */ }
+      if (!this.abas().some((t) => t.id === this.tab)) this.tab = this.abas()[0].id;
       try {
-        [this.config, this.anos] = await Promise.all([api("/api/config"), api("/api/anos")]);
-        await Promise.all([this.carregarViaturas(), this.carregarDemoEstado(), this.carregarPendentes()]);
+        this.config = await api("/api/config");
+        gravarLocal("kaventra.config", this.config);
+        await this.carregarViaturas();
+        if (this.ehAdmin()) {
+          this.anos = await api("/api/anos");
+          await Promise.all([this.carregarDemoEstado(), this.carregarPendentes()]);
+        }
         await this.abrirTab(this.tab);
       } catch (e) { this.erro(e); }
-      if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+      this.sincronizar();
+    },
+
+    async entrar() {
+      this.login.erro = "";
+      this.login.aEntrar = true;
+      try {
+        const r = await api("/api/login", json("POST", { password: this.login.password }));
+        this.login.password = "";
+        this.sessao = { verificada: true, auth_ativa: r.auth_ativa, perfil: r.perfil };
+        gravarLocal("kaventra.perfil", r.perfil);
+        await this.entrarNaApp();
+      } catch (e) {
+        this.login.erro = e.message;
+      } finally {
+        this.login.aEntrar = false;
+      }
+    },
+
+    async sair() {
+      if (this.filaItens.length && !confirm("Há registos por sincronizar neste telemóvel. Sair mesmo assim? (Os registos não se perdem.)")) return;
+      try { await api("/api/logout", { method: "POST" }); } catch (_) { /* */ }
+      gravarLocal("kaventra.perfil", null);
+      this.sessao.perfil = null;
+      this.dash = { kpis: {}, linhas: [], alertas: [] };
+      this.lista = { itens: [], total: 0, soma_sem_iva: 0, soma_final: 0 };
     },
 
     // ------------------------------------------------ utilitários de apresentação
@@ -198,7 +357,7 @@ window.kaventra = function () {
 
     // ------------------------------------------------ navegação e carregamentos
     async abrirTab(id) {
-      if (!TABS.some((t) => t.id === id)) id = "dashboard";
+      if (!this.abas().some((t) => t.id === id)) id = this.abas()[0].id;
       if (id !== this.tab) this.filtros = { matricula: "", q: "", estado: "" };
       this.tab = id;
       try { localStorage.setItem("kaventra.tab", id); } catch (_) { /* */ }
@@ -207,18 +366,27 @@ window.kaventra = function () {
         else if (TABELAS[id]) await this.carregarLista();
         else if (id === "efatura") await this.carregarPendentes();
         else if (id === "definicoes") await Promise.all([this.carregarViaturas(), this.carregarDemoEstado()]);
+        else if (id === "meus") await this.carregarMeus();
       } catch (e) { this.erro(e); }
     },
 
     async periodoMudou() { await this.abrirTab(this.tab); },
 
     async recarregarTudo() {
+      if (!this.ehAdmin()) {
+        await Promise.all([this.carregarViaturas(), this.carregarMeus()]);
+        return;
+      }
       await Promise.all([this.carregarViaturas(), this.carregarPendentes(), this.carregarDemoEstado(),
         api("/api/anos").then((a) => (this.anos = a))]);
       await this.abrirTab(this.tab);
     },
 
-    async carregarViaturas() { this.viaturas = await api("/api/viaturas"); },
+    async carregarViaturas() {
+      this.viaturas = await api("/api/viaturas");
+      gravarLocal("kaventra.viaturas", this.viaturas.map(({ matricula, descricao, ativa, geral }) => ({ matricula, descricao, ativa, geral })));
+    },
+    async carregarMeus() { this.meus = await api("/api/meus-registos?limite=40"); },
     async carregarDemoEstado() { this.demo = await api("/api/demo"); },
 
     async carregarDashboard() {
@@ -265,7 +433,8 @@ window.kaventra = function () {
 
     // ------------------------------------------------ formulário
     novo(tabela) {
-      const t = tabela || (TABELAS[this.tab] ? this.tab : "gasoleo");
+      let t = tabela || (TABELAS[this.tab] ? this.tab : "gasoleo");
+      if (!this.tiposPermitidos().includes(t)) t = "gasoleo";
       this.form = formVazio(t);
       this.form.f = this.camposIniciais(t);
       this.form.aberto = true;
@@ -350,29 +519,120 @@ window.kaventra = function () {
 
       fm.aGuardar = true;
       try {
-        const reg = fm.id
-          ? await api(`/api/registos/${fm.tabela}/${fm.id}`, json("PUT", dados))
-          : await api(`/api/registos/${fm.tabela}`, json("POST", dados));
-        let falhou = false;
-        if (fm.ficheiro) {
-          const corpo = new FormData();
-          corpo.append("ficheiro", fm.ficheiro, fm.ficheiro.name || "comprovativo.jpg");
-          try {
-            await api(`/api/registos/${fm.tabela}/${reg.id}/comprovativo`, { method: "POST", body: corpo });
-          } catch (e) {
-            falhou = true;
-            this.avisar("Registo guardado, mas o comprovativo falhou: " + e.message, true);
-          }
+        const ficheiro = fm.ficheiro ? await comprimirImagem(fm.ficheiro) : null;
+        if (fm.id) {
+          // Edição (só administrador, com ligação ao PC)
+          const reg = await api(`/api/registos/${fm.tabela}/${fm.id}`, json("PUT", dados));
+          if (ficheiro) await this.enviarFicheiro(fm.tabela, reg.id, ficheiro);
+          this.avisar("Registo atualizado");
+          fm.aberto = false;
+          await this.recarregarTudo();
+          return;
         }
-        if (!falhou) this.avisar(fm.id ? "Registo atualizado" : "Registo guardado");
+        // Registo novo: primeiro fica guardado no telemóvel, depois é enviado.
+        // O client_uuid garante que um reenvio nunca cria duplicados no PC.
+        dados.client_uuid = novoUUID();
+        await fila.guardar({
+          client_uuid: dados.client_uuid, tabela: fm.tabela, dados, ficheiro,
+          nomeFicheiro: ficheiro ? ficheiro.name || "comprovativo.jpg" : null,
+          registoId: null, criado: new Date().toISOString(), erro: null,
+        });
         fm.aberto = false;
-        await this.recarregarTudo();
+        await this.atualizarFila();
+        const r = await this.sincronizar();
+        if (r.enviados) this.avisar("Registo guardado");
+        else if (r.erro) this.avisar("Não foi possível guardar: " + r.erro, true);
+        else this.avisar("Sem ligação: registo guardado no telemóvel. Pendente de sincronização com o PC.", true);
       } catch (e) {
         this.erro(e);
       } finally {
         fm.aGuardar = false;
       }
     },
+
+    async enviarFicheiro(tabela, id, ficheiro, nome) {
+      const corpo = new FormData();
+      corpo.append("ficheiro", ficheiro, nome || ficheiro.name || "comprovativo.jpg");
+      return api(`/api/registos/${tabela}/${id}/comprovativo`, { method: "POST", body: corpo });
+    },
+
+    // ------------------------------------------------ sincronização offline
+    async atualizarFila() {
+      try {
+        this.filaItens = (await fila.todos()).sort((a, b) => a.criado.localeCompare(b.criado));
+      } catch (_) { this.filaItens = []; }
+    },
+
+    async sincronizar() {
+      const res = { enviados: 0, erro: null };
+      if (this.aSincronizar || !this.sessao.perfil) return res;
+      await this.atualizarFila();
+      if (!this.filaItens.length) return res;
+      this.aSincronizar = true;
+      try {
+        await api("/api/health");
+        this.online = true;
+        for (const item of [...this.filaItens]) {
+          try {
+            if (!item.registoId) {
+              const reg = await api(`/api/registos/${item.tabela}`, json("POST", item.dados));
+              item.registoId = reg.id;
+              await fila.guardar(item);
+            }
+            if (item.ficheiro) {
+              await this.enviarFicheiro(item.tabela, item.registoId, item.ficheiro, item.nomeFicheiro);
+            }
+            await fila.apagar(item.client_uuid);
+            res.enviados += 1;
+          } catch (e) {
+            if (e instanceof ErroRede || e.status === 401) throw e;
+            // Dados recusados pelo servidor (ex.: valor inválido): fica na fila com o motivo
+            item.erro = e.message;
+            res.erro = e.message;
+            await fila.guardar(item);
+          }
+        }
+      } catch (e) {
+        if (e instanceof ErroRede) this.online = false;
+      } finally {
+        this.aSincronizar = false;
+        await this.atualizarFila();
+      }
+      if (res.enviados) {
+        if (!this.form.aberto) await this.recarregarTudo().catch(() => {});
+        if (res.enviados > 1) this.avisar(`${res.enviados} registos sincronizados com o PC`);
+      }
+      return res;
+    },
+
+    async descartarPendente(item) {
+      if (!confirm("Apagar este registo que ainda não foi enviado para o PC?")) return;
+      await fila.apagar(item.client_uuid);
+      await this.atualizarFila();
+    },
+
+    // ------------------------------------------------ ligar telemóvel
+    async abrirAcesso() {
+      this.acesso = { carregando: true };
+      try { this.acesso = await api("/api/acesso"); } catch (e) { this.acesso = null; this.erro(e); }
+    },
+
+    async copiarTexto(texto) {
+      try { await navigator.clipboard.writeText(texto); this.avisar("Copiado"); } catch (_) { prompt("Copie:", texto); }
+    },
+
+    // ------------------------------------------------ prazos das viaturas
+    PRAZOS: [
+      { campo: "validade_seguro", nome: "Seguro" }, { campo: "validade_ipo", nome: "Inspeção (IPO)" },
+      { campo: "validade_iuc", nome: "IUC" }, { campo: "validade_tacografo", nome: "Tacógrafo" },
+    ],
+    textoAlerta(a) {
+      if (a.dias < 0) return `expirou há ${-a.dias} dia(s)`;
+      if (a.dias === 0) return "expira hoje";
+      return `expira em ${a.dias} dia(s)`;
+    },
+    kmFmt(v) { return v === null || v === undefined ? "—" : fmtInt.format(v) + " km"; },
+    eurKm(v) { return v === null || v === undefined ? "—" : fmt4.format(v) + " €/km"; },
 
     async removerComprovativo() {
       if (!confirm("Remover o comprovativo deste registo?")) return;
@@ -427,16 +687,29 @@ window.kaventra = function () {
       } catch (e) { this.erro(e); }
     },
 
-    async editarViatura(v) {
-      const matricula = prompt("Matrícula:", v.matricula);
-      if (matricula === null) return;
-      const descricao = prompt("Descrição:", v.descricao || "");
-      if (descricao === null) return;
+    editarViatura(v) {
+      const f = { original: v.matricula, matricula: v.matricula, descricao: v.descricao || "" };
+      for (const p of this.PRAZOS) f[p.campo] = v[p.campo] || "";
+      this.viaturaForm = f;
+    },
+
+    async guardarViatura() {
+      const f = this.viaturaForm;
+      const dados = { matricula: f.matricula, descricao: f.descricao };
+      for (const p of this.PRAZOS) dados[p.campo] = f[p.campo] || null;
       try {
-        await api(`/api/viaturas/${encodeURIComponent(v.matricula)}`, json("PUT", { matricula, descricao }));
+        await api(`/api/viaturas/${encodeURIComponent(f.original)}`, json("PUT", dados));
+        this.viaturaForm = null;
         this.avisar("Viatura atualizada");
         await this.recarregarTudo();
       } catch (e) { this.erro(e); }
+    },
+
+    proximoPrazo(v) {
+      const datas = this.PRAZOS.filter((p) => v[p.campo]).map((p) => ({ ...p, data: v[p.campo] }));
+      if (!datas.length) return "";
+      datas.sort((a, b) => a.data.localeCompare(b.data));
+      return `${datas[0].nome}: ${this.dataPT(datas[0].data)}`;
     },
 
     async alternarViatura(v) {

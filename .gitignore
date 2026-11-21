@@ -11,6 +11,9 @@ dados/
 *.sqlite
 *.sqlite3
 
+# Executáveis descarregados (cloudflared.exe, etc.)
+bin/
+
 # Ambientes virtuais
 venv/
 .venv/
@@ -24,6 +27,7 @@ __pycache__/
 # Segredos e configurações locais
 .env
 .env.*
+!.env.example
 .claude/
 
 # Sistema / editores
