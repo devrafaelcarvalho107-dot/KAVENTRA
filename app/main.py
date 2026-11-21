@@ -18,6 +18,7 @@ from . import auth
 from . import database as db
 from . import demo
 from . import excel
+from . import fiscal
 from . import importacao
 from . import relatorios as rel
 from . import tunel
@@ -64,7 +65,7 @@ async def lifespan(_app: FastAPI):
         tarefa.cancel()
 
 
-app = FastAPI(title="KAVENTRA", version="2.0.0", lifespan=lifespan)
+app = FastAPI(title="KAVENTRA", version="2.1.0", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -104,6 +105,11 @@ def conexao():
 @app.exception_handler(ValueError)
 async def _erro_valor(_request: Request, exc: ValueError):
     return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@app.exception_handler(LookupError)
+async def _erro_nao_encontrado(_request: Request, exc: LookupError):
+    return JSONResponse(status_code=404, content={"detail": str(exc) or "Não encontrado"})
 
 
 @app.exception_handler(sqlite3.IntegrityError)
@@ -185,6 +191,9 @@ def config():
         "estados_oficina": list(db.ESTADOS_OFICINA),
         "categorias_outros": list(db.CATEGORIAS_OUTROS),
         "estados_outros": list(db.ESTADOS_OUTROS),
+        "tipos_viatura": list(db.TIPOS_VIATURA),
+        "prestacoes_iuc": list(db.PRESTACOES_IUC),
+        "estados_iuc": list(db.ESTADOS_IUC),
         "taxa_iva_padrao": TAXA_IVA_PADRAO,
         "matricula_geral": db.MATRICULA_GERAL,
         "url_rede": f"http://{ip_local()}:8000",
@@ -192,22 +201,61 @@ def config():
 
 
 # ---------------------------------------------------------------- viaturas
+CAMPOS_FISCAIS_VIATURA = ("tipo_viatura", "mes_matricula", "valor_iuc_anual")
+
+
 @app.get("/api/viaturas")
-def listar_viaturas():
+def listar_viaturas(request: Request):
     contagens = " + ".join(
         f"(SELECT COUNT(*) FROM {t} x WHERE x.matricula = v.matricula)" for t in rel.TABELAS
     )
     with conexao() as con:
         rows = con.execute(
             f"SELECT v.matricula, v.descricao, v.ativa, v.demo, {', '.join('v.' + c for c in db.PRAZOS_VIATURA)}, "
+            f"{', '.join('v.' + c for c in CAMPOS_FISCAIS_VIATURA)}, "
             f"{contagens} AS n_registos "
             "FROM viaturas v ORDER BY v.matricula = ?, v.ativa DESC, v.matricula",
             (db.MATRICULA_GERAL,),
         ).fetchall()
-    return [
-        {**dict(r), "ativa": bool(r["ativa"]), "demo": bool(r["demo"]), "geral": r["matricula"] == db.MATRICULA_GERAL}
-        for r in rows
-    ]
+    admin = _perfil(request) == "admin"
+    out = []
+    for r in rows:
+        d = {**dict(r), "ativa": bool(r["ativa"]), "demo": bool(r["demo"]), "geral": r["matricula"] == db.MATRICULA_GERAL}
+        d["tipo_viatura"] = d["tipo_viatura"] or db.TIPO_VIATURA_PADRAO
+        if not admin:  # o motorista não precisa de valores de impostos
+            d.pop("valor_iuc_anual", None)
+        out.append(d)
+    return out
+
+
+def _campos_fiscais(dados: dict, atual=None) -> dict:
+    """Tipo de viatura (dedução do IVA do gasóleo), mês da matrícula e valor anual do IUC."""
+    def atual_ou(campo, padrao=None):
+        return atual[campo] if atual is not None and atual[campo] is not None else padrao
+
+    out = {}
+    if "tipo_viatura" in dados:
+        tipo = _texto(dados["tipo_viatura"]) or db.TIPO_VIATURA_PADRAO
+        if tipo not in db.TIPOS_VIATURA:
+            raise ValueError("Tipo de viatura inválido")
+        out["tipo_viatura"] = tipo
+    else:
+        out["tipo_viatura"] = atual_ou("tipo_viatura", db.TIPO_VIATURA_PADRAO)
+    if "mes_matricula" in dados:
+        mes = parse_numero(dados["mes_matricula"])
+        if mes is not None and (mes != int(mes) or not 1 <= mes <= 12):
+            raise ValueError("Mês da matrícula inválido (1 a 12)")
+        out["mes_matricula"] = int(mes) if mes is not None else None
+    else:
+        out["mes_matricula"] = atual_ou("mes_matricula")
+    if "valor_iuc_anual" in dados:
+        valor = parse_numero(dados["valor_iuc_anual"])
+        if valor is not None and valor < 0:
+            raise ValueError("O valor do IUC não pode ser negativo")
+        out["valor_iuc_anual"] = round(valor, 2) if valor is not None else None
+    else:
+        out["valor_iuc_anual"] = atual_ou("valor_iuc_anual")
+    return out
 
 
 def _prazos(dados: dict, atual=None) -> dict:
@@ -230,7 +278,7 @@ def criar_viatura(dados: dict = Body(...)):
     with conexao() as con:
         if con.execute("SELECT 1 FROM viaturas WHERE matricula = ?", (m,)).fetchone():
             raise ValueError(f"A matrícula {m} já existe")
-        prazos = _prazos(dados)
+        prazos = {**_prazos(dados), **_campos_fiscais(dados)}
         con.execute(
             f"INSERT INTO viaturas (matricula, descricao, ativa, {', '.join(prazos)}) "
             f"VALUES (?, ?, ?{', ?' * len(prazos)})",
@@ -254,7 +302,7 @@ def editar_viatura(matricula: str, dados: dict = Body(...)):
         descricao = _texto(dados["descricao"]) if "descricao" in dados else atual["descricao"]
         ativa = (1 if dados["ativa"] else 0) if "ativa" in dados else atual["ativa"]
         # ON UPDATE CASCADE propaga a mudança de matrícula para todos os registos
-        prazos = _prazos(dados, atual)
+        prazos = {**_prazos(dados, atual), **_campos_fiscais(dados, atual)}
         con.execute(
             "UPDATE viaturas SET matricula = ?, descricao = ?, ativa = ?, "
             + ", ".join(f"{c} = ?" for c in prazos) + " WHERE matricula = ?",
@@ -457,6 +505,19 @@ async def enviar_comprovativo(tabela: str, id_: int, request: Request, ficheiro:
     cfg = _tabela(tabela)
     if not cfg["comprovativo"]:
         raise HTTPException(400, "Este tipo de registo não tem comprovativo")
+    ext, conteudo = await _ler_comprovativo(ficheiro)
+    nome = f"{tabela}_{id_}_{uuid.uuid4().hex[:12]}{ext}"
+    with conexao() as con:
+        atual = _obter(con, tabela, id_)
+        if _perfil(request) == "motorista" and not _motorista_pode_anexar(atual):
+            raise HTTPException(403, "Só pode anexar fotografias aos seus registos recentes")
+        (db.comprovativos_dir() / nome).write_bytes(conteudo)
+        con.execute(f"UPDATE {tabela} SET comprovativo_path = ? WHERE id = ?", (nome, id_))
+    _apagar_ficheiro(atual.get("comprovativo_path"))
+    return {"comprovativo_path": nome}
+
+
+async def _ler_comprovativo(ficheiro: UploadFile) -> tuple[str, bytes]:
     ext = Path(ficheiro.filename or "").suffix.lower()
     if ext not in EXTENSOES_COMPROVATIVO:
         ext = mimetypes.guess_extension(ficheiro.content_type or "") or ""
@@ -468,17 +529,8 @@ async def enviar_comprovativo(tabela: str, id_: int, request: Request, ficheiro:
         raise HTTPException(413, "O ficheiro excede 20 MB")
     if not conteudo:
         raise HTTPException(400, "Ficheiro vazio")
-
     db.garantir_pastas()
-    nome = f"{tabela}_{id_}_{uuid.uuid4().hex[:12]}{ext}"
-    with conexao() as con:
-        atual = _obter(con, tabela, id_)
-        if _perfil(request) == "motorista" and not _motorista_pode_anexar(atual):
-            raise HTTPException(403, "Só pode anexar fotografias aos seus registos recentes")
-        (db.comprovativos_dir() / nome).write_bytes(conteudo)
-        con.execute(f"UPDATE {tabela} SET comprovativo_path = ? WHERE id = ?", (nome, id_))
-    _apagar_ficheiro(atual.get("comprovativo_path"))
-    return {"comprovativo_path": nome}
+    return ext, conteudo
 
 
 def _motorista_pode_anexar(registo: dict) -> bool:
@@ -510,6 +562,92 @@ def ver_comprovativo(nome: str):
     if caminho.parent != pasta or not caminho.is_file():
         raise HTTPException(404, "Comprovativo não encontrado")
     return FileResponse(caminho, headers={"Cache-Control": "private, max-age=86400"})
+
+
+# ---------------------------------------------------------------- IUC (só administrador)
+@app.get("/api/iuc")
+def listar_iuc(ano: int = Query(...)):
+    with conexao() as con:
+        return fiscal.listar_iuc(con, ano)
+
+
+@app.post("/api/iuc", status_code=201)
+def criar_iuc(dados: dict = Body(...)):
+    with conexao() as con:
+        return fiscal.criar_iuc(con, dados)
+
+
+@app.post("/api/iuc/gerar")
+def gerar_calendario_iuc(dados: dict = Body(...)):
+    ano = parse_numero(dados.get("ano"))
+    if ano is None or not 2000 <= ano <= 2100:
+        raise ValueError("Ano inválido")
+    with conexao() as con:
+        return fiscal.gerar_calendario(con, int(ano))
+
+
+@app.put("/api/iuc/{id_}")
+def editar_iuc(id_: int, dados: dict = Body(...)):
+    with conexao() as con:
+        return fiscal.editar_iuc(con, id_, dados)
+
+
+@app.delete("/api/iuc/{id_}")
+def apagar_iuc(id_: int):
+    with conexao() as con:
+        atual = fiscal.apagar_iuc(con, id_)
+    _apagar_ficheiro(atual.get("comprovativo_path"))
+    return {"ok": True}
+
+
+@app.post("/api/iuc/{id_}/comprovativo")
+async def comprovativo_iuc(id_: int, ficheiro: UploadFile = File(...)):
+    ext, conteudo = await _ler_comprovativo(ficheiro)
+    nome = f"iuc_{id_}_{uuid.uuid4().hex[:12]}{ext}"
+    with conexao() as con:
+        atual = fiscal.obter_iuc(con, id_)
+        if atual is None:
+            raise HTTPException(404, "IUC não encontrado")
+        (db.comprovativos_dir() / nome).write_bytes(conteudo)
+        con.execute("UPDATE iuc_registos SET comprovativo_path = ? WHERE id = ?", (nome, id_))
+    _apagar_ficheiro(atual.get("comprovativo_path"))
+    return {"comprovativo_path": nome}
+
+
+@app.delete("/api/iuc/{id_}/comprovativo")
+def apagar_comprovativo_iuc(id_: int):
+    with conexao() as con:
+        atual = fiscal.obter_iuc(con, id_)
+        if atual is None:
+            raise HTTPException(404, "IUC não encontrado")
+        con.execute("UPDATE iuc_registos SET comprovativo_path = NULL WHERE id = ?", (id_,))
+    _apagar_ficheiro(atual.get("comprovativo_path"))
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- impostos (só administrador)
+@app.get("/api/impostos/iva")
+def impostos_iva(ano: int = Query(...), mes: int | None = None, trimestre: int | None = None):
+    with conexao() as con:
+        return fiscal.apuramento_iva(con, ano, mes or None, trimestre or None)
+
+
+@app.get("/api/impostos/irc")
+def impostos_irc(ano: int = Query(...)):
+    with conexao() as con:
+        return fiscal.irc_anual(con, ano)
+
+
+@app.get("/api/configuracoes")
+def obter_configuracoes():
+    with conexao() as con:
+        return fiscal.ler_configuracoes(con)
+
+
+@app.put("/api/configuracoes")
+def guardar_configuracoes(dados: dict = Body(...)):
+    with conexao() as con:
+        return fiscal.guardar_configuracoes(con, dados)
 
 
 # ---------------------------------------------------------------- relatórios

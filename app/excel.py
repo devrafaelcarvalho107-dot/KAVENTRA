@@ -10,7 +10,7 @@ from openpyxl.formatting.rule import CellIsRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from . import relatorios
+from . import fiscal, relatorios
 
 MOEDA = '#,##0.00 "€"'
 DATA = "DD/MM/YYYY"
@@ -182,6 +182,128 @@ def gerar_excel(con: sqlite3.Connection, ano: int, mes: int | None) -> bytes:
         ws.column_dimensions[get_column_letter(i)].width = larg
     ws.freeze_panes = "A4"
 
+    _folha_iuc(wb, con, ano)
+    _folha_impostos(wb, con, ano, mes)
+
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+def _escrever_linha(ws, linha: int, valores: list, formatos: dict[int, str] | None = None,
+                    negrito: bool = False, preencher=None) -> None:
+    for i, v in enumerate(valores, start=1):
+        c = ws.cell(row=linha, column=i, value=v)
+        c.border = BORDA
+        if formatos and i in formatos:
+            c.number_format = formatos[i]
+        if negrito:
+            c.font = Font(bold=True)
+        if preencher is not None:
+            c.fill = preencher
+
+
+def _folha_iuc(wb: Workbook, con: sqlite3.Connection, ano: int) -> None:
+    ws = wb.create_sheet("IUC")
+    dados = fiscal.listar_iuc(con, ano)
+    titulos = ["Matrícula", "Viatura", "Ano", "Prestação", "Mês", "Data Limite", "Valor (isento IVA)",
+               "Estado", "Data Pagamento", "Comprovativo"]
+    _cabecalho(ws, 1, titulos)
+    cores = {
+        "pago": PatternFill("solid", fgColor="DCFCE7"),
+        "a_vencer": PatternFill("solid", fgColor="FEF9C3"),
+        "atraso": PatternFill("solid", fgColor="FEE2E2"),
+        "agendado": PatternFill("solid", fgColor="F1F5F9"),
+    }
+    formatos = {6: DATA, 7: MOEDA, 9: DATA}
+    for r, i in enumerate(dados["itens"], start=2):
+        _escrever_linha(ws, r, [
+            i["matricula"], i.get("viatura_descricao") or "", i["ano"], i["prestacao"], i["mes_vencimento"],
+            date.fromisoformat(i["data_limite"]), i["valor"], i["estado"],
+            date.fromisoformat(i["data_pagamento"]) if i["data_pagamento"] else None,
+            "Sim" if i["comprovativo_path"] else "",
+        ], formatos)
+        ws.cell(row=r, column=8).fill = cores[i["alerta"]]
+    ultima = max(len(dados["itens"]) + 1, 2)
+    tot = ultima + 1
+    _escrever_linha(ws, tot, ["TOTAL PREVISTO", "", "", "", "", "", f"=SUM(G2:G{ultima})", "", "", ""],
+                    {7: MOEDA}, negrito=True, preencher=TOT_FILL)
+    _escrever_linha(ws, tot + 1, ["TOTAL PAGO", "", "", "", "", "", f'=SUMIFS(G2:G{ultima},H2:H{ultima},"Pago")',
+                                  "", "", ""], {7: MOEDA}, negrito=True, preencher=TOT_FILL)
+    _escrever_linha(ws, tot + 2, ["PENDENTE / A VENCER", "", "", "", "", "", f"=G{tot}-G{tot + 1}", "", "", ""],
+                    {7: MOEDA}, negrito=True, preencher=TOT_FILL)
+    for i, larg in enumerate([12, 24, 7, 14, 6, 12, 16, 12, 14, 12], start=1):
+        ws.column_dimensions[get_column_letter(i)].width = larg
+    ws.freeze_panes = "A2"
+
+
+def _folha_impostos(wb: Workbook, con: sqlite3.Connection, ano: int, mes: int | None) -> None:
+    ws = wb.create_sheet("IMPOSTOS")
+    ws["A1"] = f"Resumo fiscal {ano} (estimativa interna de gestão)"
+    ws["A1"].font = Font(bold=True, size=14, color="1E3A8A")
+    ws.merge_cells("A1:E1")
+
+    # --- IVA do período exportado e por trimestre
+    iva = fiscal.apuramento_iva(con, ano, mes)
+    periodo_txt = f"{MESES[int(mes) - 1]} {ano}" if mes else f"Ano {ano}"
+    ws["A3"] = f"Apuramento de IVA · {periodo_txt}"
+    ws["A3"].font = Font(bold=True, size=12)
+    _cabecalho(ws, 4, ["Categoria", "Base Tributável S/IVA", "IVA Total", "IVA Dedutível",
+                       "IVA Não Dedutível / Retido"])
+    fm = {2: MOEDA, 3: MOEDA, 4: MOEDA, 5: MOEDA}
+    linha = 5
+    for d in iva["detalhe"]:
+        _escrever_linha(ws, linha, [d["categoria"], d["base"], d["iva_total"],
+                                    d["iva_dedutivel"] if d["categoria"] != "Faturação" else None,
+                                    d["iva_nao_dedutivel"] if d["categoria"] != "Faturação" else None], fm)
+        linha += 1
+    resumo_iva = [
+        ("IVA Liquidado (faturação)", iva["iva_liquidado"]),
+        ("IVA Dedutível Confirmado", iva["iva_dedutivel"]),
+        ("IVA Retido por Falta de Fatura", iva["iva_retido_falta_fatura"]),
+        ("IVA Estimado a Entregar ao Estado" if iva["saldo"] >= 0 else "Crédito de IVA a Recuperar",
+         abs(iva["saldo"])),
+    ]
+    linha += 1
+    for nome, valor in resumo_iva:
+        _escrever_linha(ws, linha, [nome, valor], {2: MOEDA}, negrito=True, preencher=TOT_FILL)
+        linha += 1
+
+    linha += 1
+    ws.cell(row=linha, column=1, value=f"IVA por trimestre · {ano}").font = Font(bold=True, size=12)
+    linha += 1
+    _cabecalho(ws, linha, ["Trimestre", "IVA Liquidado", "IVA Dedutível", "Retido (falta fatura)", "Saldo"])
+    linha += 1
+    for t in range(1, 5):
+        q = fiscal.apuramento_iva(con, ano, trimestre=t)
+        _escrever_linha(ws, linha, [f"{t}º Trimestre", q["iva_liquidado"], q["iva_dedutivel"],
+                                    q["iva_retido_falta_fatura"], q["saldo"]], fm)
+        linha += 1
+
+    # --- IRC estimado do ano
+    irc = fiscal.irc_anual(con, ano)
+    cfg = irc["configuracoes"]
+    linha += 1
+    ws.cell(row=linha, column=1, value=f"Estimativa de IRC · acumulado {ano}").font = Font(bold=True, size=12)
+    linha += 1
+    for nome, valor, fmt in (
+        ("Faturação S/IVA", irc["faturacao"], MOEDA),
+        ("Gastos S/IVA (inclui IUC pago)", irc["gastos"], MOEDA),
+        ("Lucro Acumulado (S/IVA)", irc["lucro"], MOEDA),
+        (f"IRC PME até 50 000 € ({cfg['taxa_irc_pme']:g} %)", irc["irc_escalao_pme"], MOEDA),
+        (f"IRC acima de 50 000 € ({cfg['taxa_irc_normal']:g} %)", irc["irc_escalao_normal"], MOEDA),
+        (f"Derrama Municipal ({cfg['derrama']:g} %)", irc["derrama"], MOEDA),
+        ("Reserva Estimada de IRC", irc["reserva_irc"], MOEDA),
+        ("Lucro Líquido Após IRC", irc["lucro_liquido"], MOEDA),
+    ):
+        destaque = nome.startswith(("Lucro", "Reserva"))
+        _escrever_linha(ws, linha, [nome, valor], {2: fmt}, negrito=destaque,
+                        preencher=TOT_FILL if destaque else None)
+        linha += 1
+    linha += 1
+    ws.cell(row=linha, column=1, value=(
+        "Nota: estimativa interna de gestão, sujeita a ajustes contabilísticos anuais "
+        "(amortizações, salários, tributações autónomas, etc.). Não substitui o apuramento do contabilista."
+    )).font = Font(italic=True, color="64748B")
+    for i, larg in enumerate([40, 20, 16, 16, 24], start=1):
+        ws.column_dimensions[get_column_letter(i)].width = larg

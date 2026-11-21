@@ -33,9 +33,33 @@ PRAZOS_VIATURA = {
     "validade_tacografo": "Tacógrafo",
 }
 
+# Tipo de viatura -> % do IVA do gasóleo que é dedutível (CIVA art. 21.º)
+TIPOS_VIATURA = {
+    "Pesado de Mercadorias": 100.0,
+    "Ligeiro de Mercadorias": 100.0,
+    "Ligeiro de Passageiros": 50.0,
+    "Reboque / Semirreboque": 100.0,
+}
+TIPO_VIATURA_PADRAO = "Pesado de Mercadorias"
+PRESTACOES_IUC = ("Única", "1ª Prestação", "2ª Prestação")
+ESTADOS_IUC = ("Agendado", "Pago", "Em Atraso")
+CATEGORIA_IUC = "IUC / Inspeção"
+
+# Parâmetros fiscais editáveis (tabela configuracoes)
+CONFIG_PADRAO = {
+    "taxa_irc_pme": "15.0",     # IRC PME até 50 000 €
+    "taxa_irc_normal": "19.0",  # IRC acima de 50 000 €
+    "derrama": "0.0",           # Derrama municipal (máx. 1,5 %)
+}
+
 # Colunas acrescentadas depois da 1.ª versão (bases de dados antigas são migradas no arranque)
 COLUNAS_NOVAS = {
-    "viaturas": {c: "DATE" for c in PRAZOS_VIATURA},
+    "viaturas": {
+        **{c: "DATE" for c in PRAZOS_VIATURA},
+        "tipo_viatura": f"TEXT DEFAULT '{TIPO_VIATURA_PADRAO}'",
+        "mes_matricula": "INTEGER",
+        "valor_iuc_anual": "REAL",
+    },
     **{t: {"client_uuid": "TEXT", "criado_por": "TEXT", "criado_em": "TEXT"} for t in TABELAS_REGISTOS},
 }
 
@@ -113,6 +137,27 @@ CREATE TABLE IF NOT EXISTS outros_gastos (
     demo              INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS iuc_registos (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    matricula         TEXT NOT NULL REFERENCES viaturas(matricula) ON UPDATE CASCADE ON DELETE CASCADE,
+    ano               INTEGER NOT NULL,
+    prestacao         TEXT NOT NULL DEFAULT 'Única' CHECK (prestacao IN ({_lista_sql(PRESTACOES_IUC)})),
+    mes_vencimento    INTEGER NOT NULL CHECK (mes_vencimento BETWEEN 1 AND 12),
+    data_limite       DATE NOT NULL,
+    valor             REAL NOT NULL CHECK (valor >= 0),
+    estado            TEXT NOT NULL DEFAULT 'Agendado' CHECK (estado IN ({_lista_sql(ESTADOS_IUC)})),
+    data_pagamento    DATE,
+    comprovativo_path TEXT,
+    outro_gasto_id    INTEGER REFERENCES outros_gastos(id) ON DELETE SET NULL,
+    UNIQUE (matricula, ano, prestacao)
+);
+
+CREATE TABLE IF NOT EXISTS configuracoes (
+    chave TEXT PRIMARY KEY,
+    valor TEXT
+);
+
+CREATE INDEX IF NOT EXISTS ix_iuc_ano ON iuc_registos(ano, data_limite);
 CREATE INDEX IF NOT EXISTS ix_gasoleo_mat_data   ON gasoleo(matricula, data);
 CREATE INDEX IF NOT EXISTS ix_oficina_mat_data   ON oficina(matricula, data);
 CREATE INDEX IF NOT EXISTS ix_faturacao_mat_data ON faturacao(matricula, data);
@@ -162,6 +207,9 @@ def inicializar() -> None:
         con.execute(
             "INSERT OR IGNORE INTO viaturas (matricula, descricao, ativa) VALUES (?, ?, 1)",
             (MATRICULA_GERAL, "Despesas gerais da empresa"),
+        )
+        con.executemany(
+            "INSERT OR IGNORE INTO configuracoes (chave, valor) VALUES (?, ?)", CONFIG_PADRAO.items()
         )
         con.commit()
     finally:

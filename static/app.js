@@ -74,6 +74,8 @@ const TABS = [
   { id: "faturacao", nome: "Faturação" },
   { id: "outros_gastos", nome: "Outros Gastos" },
   { id: "efatura", nome: "Faturas em Falta" },
+  { id: "iuc", nome: "IUC" },
+  { id: "impostos", nome: "Impostos" },
   { id: "definicoes", nome: "Definições" },
 ];
 
@@ -239,6 +241,10 @@ window.kaventra = function () {
     novaViatura: { matricula: "", descricao: "" },
     form: formVazio(),
     viewer: null,
+    iucAno: hoje.getFullYear(),
+    iuc: { itens: [], resumo: {} },
+    iucForm: null,
+    impostos: { modo: "trimestral", periodo: String(Math.floor(hoje.getMonth() / 3) + 1), iva: null, irc: null, cfg: null },
     aviso: { texto: "", erro: false },
     _avisoTimer: null,
 
@@ -367,6 +373,8 @@ window.kaventra = function () {
         else if (id === "efatura") await this.carregarPendentes();
         else if (id === "definicoes") await Promise.all([this.carregarViaturas(), this.carregarDemoEstado()]);
         else if (id === "meus") await this.carregarMeus();
+        else if (id === "iuc") await this.carregarIuc();
+        else if (id === "impostos") await this.carregarImpostos();
       } catch (e) { this.erro(e); }
     },
 
@@ -688,14 +696,23 @@ window.kaventra = function () {
     },
 
     editarViatura(v) {
-      const f = { original: v.matricula, matricula: v.matricula, descricao: v.descricao || "" };
+      const f = {
+        original: v.matricula, matricula: v.matricula, descricao: v.descricao || "",
+        tipo_viatura: v.tipo_viatura || "Pesado de Mercadorias",
+        mes_matricula: v.mes_matricula ? String(v.mes_matricula) : "",
+        valor_iuc_anual: v.valor_iuc_anual === null || v.valor_iuc_anual === undefined ? "" : String(v.valor_iuc_anual).replace(".", ","),
+      };
       for (const p of this.PRAZOS) f[p.campo] = v[p.campo] || "";
       this.viaturaForm = f;
     },
 
     async guardarViatura() {
       const f = this.viaturaForm;
-      const dados = { matricula: f.matricula, descricao: f.descricao };
+      const dados = {
+        matricula: f.matricula, descricao: f.descricao, tipo_viatura: f.tipo_viatura,
+        mes_matricula: f.mes_matricula ? Number(f.mes_matricula) : null,
+        valor_iuc_anual: f.valor_iuc_anual === "" ? null : f.valor_iuc_anual,
+      };
       for (const p of this.PRAZOS) dados[p.campo] = f[p.campo] || null;
       try {
         await api(`/api/viaturas/${encodeURIComponent(f.original)}`, json("PUT", dados));
@@ -725,6 +742,175 @@ window.kaventra = function () {
         await api(`/api/viaturas/${encodeURIComponent(v.matricula)}`, { method: "DELETE" });
         this.avisar("Viatura apagada");
         await this.carregarViaturas();
+      } catch (e) { this.erro(e); }
+    },
+
+    // ------------------------------------------------ IUC
+    anosIuc() {
+      const a = new Date().getFullYear();
+      return [...new Set([...this.anos, a, a + 1, this.iucAno])].sort((x, y) => y - x);
+    },
+    async carregarIuc() { this.iuc = await api(`/api/iuc?ano=${this.iucAno}`); },
+
+    classeIuc(i) {
+      return { pago: "bg-green-100 text-green-800", a_vencer: "bg-amber-100 text-amber-900",
+        atraso: "bg-red-100 text-red-800" }[i.alerta] || "bg-slate-100 text-slate-700";
+    },
+    bordaIuc(i) {
+      return { pago: "border-green-500", a_vencer: "border-amber-400", atraso: "border-red-500" }[i.alerta] || "border-slate-300";
+    },
+    textoIuc(i) {
+      if (i.alerta === "pago") return "Pago" + (i.data_pagamento ? " a " + this.dataPT(i.data_pagamento) : "");
+      if (i.alerta === "atraso") return `Em Atraso há ${-i.dias} dia(s)`;
+      if (i.alerta === "a_vencer") return i.dias === 0 ? "Vence hoje" : `Vence em ${i.dias} dia(s)`;
+      return "Agendado";
+    },
+
+    async gerarIuc() {
+      try {
+        const r = await api("/api/iuc/gerar", json("POST", { ano: this.iucAno }));
+        let msg = `${r.criados.length} IUC criado(s) para ${r.ano}`;
+        if (r.existentes.length) msg += ` · ${r.existentes.length} já existiam`;
+        if (r.sem_dados.length) msg += ` · sem mês/valor na viatura: ${r.sem_dados.join(", ")}`;
+        this.avisar(msg, r.sem_dados.length > 0 && !r.criados.length);
+        await this.carregarIuc();
+      } catch (e) { this.erro(e); }
+    },
+
+    novoIuc() {
+      const ativas = this.viaturasPara("gasoleo");
+      this.iucForm = {
+        id: null, matricula: ativas.length === 1 ? ativas[0].matricula : "", ano: this.iucAno,
+        prestacao: "Única", mes_vencimento: String(new Date().getMonth() + 1), data_limite: "",
+        valor: "", estado: "Agendado", data_pagamento: "", comprovativo_path: null, ficheiro: null, aGuardar: false,
+      };
+    },
+
+    iucViaturaMudou() {
+      const v = this.viaturas.find((x) => x.matricula === this.iucForm.matricula);
+      if (!v || this.iucForm.id) return;
+      if (v.mes_matricula) this.iucForm.mes_vencimento = String(v.mes_matricula);
+      if (v.valor_iuc_anual !== null && v.valor_iuc_anual !== undefined && this.iucForm.valor === "")
+        this.iucForm.valor = String(v.valor_iuc_anual).replace(".", ",");
+    },
+
+    editarIuc(i) {
+      this.iucForm = {
+        id: i.id, matricula: i.matricula, ano: i.ano, prestacao: i.prestacao,
+        mes_vencimento: String(i.mes_vencimento), data_limite: i.data_limite || "",
+        valor: String(i.valor).replace(".", ","), estado: i.estado === "Em Atraso" ? "Agendado" : i.estado,
+        data_pagamento: i.data_pagamento || "", comprovativo_path: i.comprovativo_path, ficheiro: null, aGuardar: false,
+      };
+    },
+
+    escolherFicheiroIuc(ev) {
+      const f = ev.target.files && ev.target.files[0];
+      ev.target.value = "";
+      if (f) this.iucForm.ficheiro = f;
+    },
+
+    async enviarComprovativoIuc(id, ficheiro) {
+      const corpo = new FormData();
+      const f = await comprimirImagem(ficheiro);
+      corpo.append("ficheiro", f, f.name || "comprovativo.jpg");
+      return api(`/api/iuc/${id}/comprovativo`, { method: "POST", body: corpo });
+    },
+
+    async guardarIuc() {
+      const f = this.iucForm;
+      if (!f.matricula) return this.avisar("Escolha a matrícula", true);
+      const dados = {
+        matricula: f.matricula, ano: Number(f.ano), prestacao: f.prestacao,
+        mes_vencimento: Number(f.mes_vencimento), data_limite: f.data_limite || null,
+        valor: f.valor, estado: f.estado, data_pagamento: f.estado === "Pago" ? f.data_pagamento || null : null,
+      };
+      f.aGuardar = true;
+      try {
+        const reg = f.id ? await api(`/api/iuc/${f.id}`, json("PUT", dados)) : await api("/api/iuc", json("POST", dados));
+        if (f.ficheiro) await this.enviarComprovativoIuc(reg.id, f.ficheiro);
+        this.iucForm = null;
+        this.avisar(f.id ? "IUC atualizado" : "IUC adicionado");
+        await this.carregarIuc();
+      } catch (e) { this.erro(e); } finally { f.aGuardar = false; }
+    },
+
+    async marcarIucPago(i) {
+      try {
+        await api(`/api/iuc/${i.id}`, json("PUT", { estado: "Pago", data_pagamento: hojeISO() }));
+        this.avisar(`IUC de ${i.matricula} marcado como pago (lançado em Outros Gastos)`);
+        await this.carregarIuc();
+      } catch (e) { this.erro(e); }
+    },
+
+    async carregarComprovativoIuc(i, ev) {
+      const f = ev.target.files && ev.target.files[0];
+      ev.target.value = "";
+      if (!f) return;
+      try {
+        await this.enviarComprovativoIuc(i.id, f);
+        this.avisar("Comprovativo guardado");
+        await this.carregarIuc();
+      } catch (e) { this.erro(e); }
+    },
+
+    async removerComprovativoIuc() {
+      if (!confirm("Remover o comprovativo deste IUC?")) return;
+      try {
+        await api(`/api/iuc/${this.iucForm.id}/comprovativo`, { method: "DELETE" });
+        this.iucForm.comprovativo_path = null;
+        this.avisar("Comprovativo removido");
+        await this.carregarIuc();
+      } catch (e) { this.erro(e); }
+    },
+
+    async apagarIuc(i) {
+      if (!confirm(`Apagar o IUC ${i.ano} de ${i.matricula} (${this.eur(i.valor)})?`
+        + (i.estado === "Pago" ? " O lançamento em Outros Gastos também é removido." : ""))) return;
+      try {
+        await api(`/api/iuc/${i.id}`, { method: "DELETE" });
+        this.avisar("IUC apagado");
+        await this.carregarIuc();
+      } catch (e) { this.erro(e); }
+    },
+
+    // ------------------------------------------------ impostos (IVA e IRC)
+    mudarModoImpostos(modo) {
+      const h = new Date();
+      this.impostos.modo = modo;
+      this.impostos.periodo = modo === "mensal" ? String(h.getMonth() + 1) : String(Math.floor(h.getMonth() / 3) + 1);
+      this.carregarImpostos().catch((e) => this.erro(e));
+    },
+
+    periodosImpostos() {
+      return this.impostos.modo === "mensal"
+        ? MESES.map((n, i) => ({ v: String(i + 1), n }))
+        : [1, 2, 3, 4].map((t) => ({ v: String(t), n: `${t}º Trimestre` }));
+    },
+    periodoImpostosTexto() {
+      const p = this.impostos.periodo;
+      if (!p) return `Ano ${this.ano}`;
+      return this.impostos.modo === "mensal" ? `${MESES[Number(p) - 1]} ${this.ano}` : `${p}º Trimestre ${this.ano}`;
+    },
+
+    async carregarImpostos() {
+      const p = new URLSearchParams({ ano: this.ano });
+      if (this.impostos.periodo) p.set(this.impostos.modo === "mensal" ? "mes" : "trimestre", this.impostos.periodo);
+      const [iva, irc] = await Promise.all([api("/api/impostos/iva?" + p), api(`/api/impostos/irc?ano=${this.ano}`)]);
+      this.impostos.iva = iva;
+      this.impostos.irc = irc;
+      const c = irc.configuracoes;
+      this.impostos.cfg = {
+        taxa_irc_pme: String(c.taxa_irc_pme).replace(".", ","),
+        taxa_irc_normal: String(c.taxa_irc_normal).replace(".", ","),
+        derrama: String(c.derrama).replace(".", ","),
+      };
+    },
+
+    async guardarConfigFiscal() {
+      try {
+        await api("/api/configuracoes", json("PUT", { ...this.impostos.cfg }));
+        this.avisar("Taxas de IRC guardadas");
+        await this.carregarImpostos();
       } catch (e) { this.erro(e); }
     },
 

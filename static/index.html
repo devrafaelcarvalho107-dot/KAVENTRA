@@ -43,14 +43,14 @@
 </div>
 
 <header x-show="sessao.perfil" x-cloak class="bg-blue-900 text-white sticky top-0 z-30 shadow" style="padding-top: env(safe-area-inset-top)">
-  <div class="max-w-7xl mx-auto px-4 py-3 flex items-center gap-3">
+  <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center gap-x-3 gap-y-2">
     <div class="font-black text-xl tracking-widest">KAVENTRA</div>
     <div class="text-blue-200 text-sm hidden sm:block">Rafael Transportes</div>
     <span x-show="!online" class="text-xs bg-red-500 rounded-full px-2 py-0.5">Sem ligação</span>
     <span x-show="filaItens.length" @click="abrirTab(ehAdmin() ? tab : 'meus')"
           class="text-xs bg-amber-400 text-amber-950 rounded-full px-2 py-0.5 cursor-pointer"
           x-text="filaItens.length + ' por sincronizar'"></span>
-    <div class="ml-auto flex items-center gap-2 text-sm">
+    <div class="ml-auto flex flex-wrap justify-end items-center gap-2 text-sm">
       <button x-show="ehAdmin()" @click="abrirAcesso()" class="bg-blue-700 rounded px-2 py-1 whitespace-nowrap">📱<span class="hidden sm:inline"> Ligar Telemóvel</span></button>
       <span x-show="!ehAdmin()" class="text-blue-200 text-xs">Motorista</span>
       <button x-show="sessao.auth_ativa" @click="sair()" class="bg-blue-800 rounded px-2 py-1" title="Terminar sessão">Sair</button>
@@ -343,6 +343,192 @@
     </div>
   </section>
 
+  <!-- ===================== IUC ===================== -->
+  <section x-show="tab === 'iuc'" x-cloak>
+    <div class="flex flex-wrap items-center gap-2 mb-3">
+      <h1 class="text-lg font-bold">IUC · Imposto Único de Circulação</h1>
+      <select x-model.number="iucAno" @change="carregarIuc().catch((e) => erro(e))" class="border rounded px-2 py-1.5 text-sm bg-white">
+        <template x-for="a in anosIuc()" :key="a"><option :value="a" x-text="a" :selected="a === iucAno"></option></template>
+      </select>
+      <div class="ml-auto flex gap-2">
+        <button @click="gerarIuc()" class="bg-blue-700 text-white text-sm px-3 py-1.5 rounded" x-text="'📅 Gerar Calendário IUC de ' + iucAno"></button>
+        <button @click="novoIuc()" class="bg-slate-700 text-white text-sm px-3 py-1.5 rounded">+ IUC manual</button>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
+      <div class="bg-white rounded-xl shadow p-3 border-l-4 border-blue-600">
+        <div class="text-xs text-slate-500">Total IUC Anual Previsto</div>
+        <div class="text-xl font-bold num" x-text="eur(iuc.resumo.previsto || 0)"></div>
+      </div>
+      <div class="bg-white rounded-xl shadow p-3 border-l-4 border-green-500">
+        <div class="text-xs text-slate-500">Já Pago</div>
+        <div class="text-xl font-bold num text-green-700" x-text="eur(iuc.resumo.pago || 0)"></div>
+      </div>
+      <div class="bg-white rounded-xl shadow p-3 border-l-4" :class="iuc.resumo.em_atraso ? 'border-red-500' : 'border-amber-400'">
+        <div class="text-xs text-slate-500">Pendente</div>
+        <div class="text-xl font-bold num" :class="iuc.resumo.em_atraso ? 'text-red-700' : 'text-amber-700'" x-text="eur(iuc.resumo.pendente || 0)"></div>
+        <div class="text-xs text-red-700" x-show="iuc.resumo.em_atraso" x-text="'Em atraso: ' + eur(iuc.resumo.em_atraso)"></div>
+        <div class="text-xs text-amber-700" x-show="iuc.resumo.a_vencer_30d" x-text="'A vencer (30 dias): ' + eur(iuc.resumo.a_vencer_30d)"></div>
+      </div>
+    </div>
+
+    <div class="flex flex-wrap gap-2 text-xs mb-2 text-slate-600">
+      <span class="px-2 py-0.5 rounded-full bg-green-100 text-green-800">Pago</span>
+      <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900">Vence em ≤ 30 dias</span>
+      <span class="px-2 py-0.5 rounded-full bg-red-100 text-red-800">Em Atraso</span>
+      <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">Agendado</span>
+    </div>
+
+    <div class="grid gap-2">
+      <template x-for="i in iuc.itens" :key="i.id">
+        <div class="bg-white rounded-xl shadow p-3 flex flex-wrap items-center gap-3 border-l-4" :class="bordaIuc(i)">
+          <div class="min-w-[120px]">
+            <div class="font-semibold" x-text="i.matricula"></div>
+            <div class="text-xs text-slate-500" x-text="i.viatura_descricao || ''"></div>
+          </div>
+          <div class="flex-1 min-w-[160px] text-sm">
+            <div x-text="i.prestacao + ' · ' + MESES[i.mes_vencimento - 1]"></div>
+            <div class="text-xs text-slate-500" x-text="'Data limite: ' + dataPT(i.data_limite)"></div>
+          </div>
+          <div class="text-right font-semibold num" x-text="eur(i.valor)"></div>
+          <span class="text-xs px-2 py-1 rounded-full" :class="classeIuc(i)" x-text="textoIuc(i)"></span>
+          <div class="flex flex-wrap gap-1">
+            <button x-show="i.estado !== 'Pago'" @click="marcarIucPago(i)" class="px-2 py-1 rounded bg-emerald-600 text-white text-xs">✓ Marcar pago</button>
+            <button x-show="i.comprovativo_path" @click="verComprovativo(i.comprovativo_path)" class="px-2 py-1 rounded bg-slate-200 text-xs">Comprovativo</button>
+            <label x-show="!i.comprovativo_path" class="px-2 py-1 rounded bg-slate-200 text-xs cursor-pointer">📎 Comprovativo
+              <input type="file" accept="image/*,application/pdf" class="hidden" @change="carregarComprovativoIuc(i, $event)">
+            </label>
+            <button @click="editarIuc(i)" class="px-2 py-1 rounded bg-slate-200 text-xs">Editar</button>
+            <button @click="apagarIuc(i)" class="px-2 py-1 rounded bg-red-100 text-red-700 text-xs">Apagar</button>
+          </div>
+        </div>
+      </template>
+      <div x-show="!iuc.itens.length" class="bg-white rounded-xl shadow p-6 text-center text-slate-500 text-sm">
+        Ainda não há IUC registado para <b x-text="iucAno"></b>. Indique o mês da matrícula e o valor anual em
+        <b>Definições → Viaturas → Editar</b> e carregue em <b>Gerar Calendário IUC</b>.
+      </div>
+    </div>
+    <p class="text-xs text-slate-500 mt-3">Quando um IUC é marcado como <b>Pago</b> é lançado automaticamente em Outros Gastos
+      (categoria "IUC / Inspeção", isento de IVA) e entra nos resultados e no IRC. Se voltar a Agendado ou for apagado, esse lançamento é removido.</p>
+  </section>
+
+  <!-- ===================== IMPOSTOS ===================== -->
+  <section x-show="tab === 'impostos'" x-cloak>
+    <div class="flex flex-wrap items-center gap-2 mb-3">
+      <h1 class="text-lg font-bold" x-text="'Impostos · ' + periodoImpostosTexto()"></h1>
+      <span class="text-xs text-slate-500">(valores S/IVA)</span>
+      <div class="ml-auto flex flex-wrap gap-2 items-center text-sm">
+        <select x-model.number="ano" @change="carregarImpostos().catch((e) => erro(e))" class="border rounded px-2 py-1.5 bg-white">
+          <template x-for="a in anos" :key="a"><option :value="a" x-text="a" :selected="a === ano"></option></template>
+        </select>
+        <div class="flex rounded overflow-hidden border">
+          <button @click="mudarModoImpostos('trimestral')" :class="impostos.modo === 'trimestral' ? 'bg-blue-900 text-white' : 'bg-white'" class="px-3 py-1.5">Trimestral</button>
+          <button @click="mudarModoImpostos('mensal')" :class="impostos.modo === 'mensal' ? 'bg-blue-900 text-white' : 'bg-white'" class="px-3 py-1.5">Mensal</button>
+        </div>
+        <select x-model="impostos.periodo" @change="carregarImpostos().catch((e) => erro(e))" class="border rounded px-2 py-1.5 bg-white">
+          <option value="">Ano completo</option>
+          <template x-for="o in periodosImpostos()" :key="impostos.modo + o.v"><option :value="o.v" x-text="o.n" :selected="o.v === impostos.periodo"></option></template>
+        </select>
+      </div>
+    </div>
+
+    <template x-if="impostos.iva">
+      <div>
+        <h2 class="font-bold mb-2">IVA</h2>
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-3">
+          <div class="bg-white rounded-xl shadow p-3 border-l-4 border-blue-600">
+            <div class="text-xs text-slate-500">IVA Liquidado (faturação)</div>
+            <div class="text-xl font-bold num" x-text="eur(impostos.iva.iva_liquidado)"></div>
+          </div>
+          <div class="bg-white rounded-xl shadow p-3 border-l-4 border-emerald-500">
+            <div class="text-xs text-slate-500">IVA Dedutível Confirmado</div>
+            <div class="text-xl font-bold num" x-text="eur(impostos.iva.iva_dedutivel)"></div>
+            <div class="text-xs text-slate-500" x-show="impostos.iva.iva_nao_dedutivel_gasoleo"
+                 x-text="eur(impostos.iva.iva_nao_dedutivel_gasoleo) + ' de gasóleo não dedutível (ligeiros de passageiros)'"></div>
+          </div>
+          <div class="rounded-xl shadow p-3 border-l-4"
+               :class="impostos.iva.iva_retido_falta_fatura ? 'bg-amber-50 border-amber-500' : 'bg-white border-slate-300'">
+            <div class="text-xs" :class="impostos.iva.iva_retido_falta_fatura ? 'text-amber-800 font-semibold' : 'text-slate-500'">⚠ IVA Retido (falta de fatura)</div>
+            <div class="text-xl font-bold num" :class="impostos.iva.iva_retido_falta_fatura && 'text-amber-800'" x-text="eur(impostos.iva.iva_retido_falta_fatura)"></div>
+            <div class="text-xs text-amber-800" x-show="impostos.iva.iva_retido_falta_fatura">
+              Despesas "Pedir 2ª Via" / "Sem Fatura": não é dedutível até a fatura estar no e-Fatura.
+              <button @click="abrirTab('efatura')" class="underline">Ver faturas em falta</button>
+            </div>
+          </div>
+          <div class="rounded-xl shadow p-3 border-l-4"
+               :class="impostos.iva.situacao === 'a_entregar' ? 'bg-orange-50 border-red-500' : impostos.iva.situacao === 'credito' ? 'bg-green-50 border-green-500' : 'bg-white border-slate-300'">
+            <div class="text-xs font-semibold"
+                 :class="impostos.iva.situacao === 'a_entregar' ? 'text-red-700' : impostos.iva.situacao === 'credito' ? 'text-green-700' : 'text-slate-500'"
+                 x-text="impostos.iva.situacao === 'a_entregar' ? 'IVA Estimado a Entregar ao Estado' : impostos.iva.situacao === 'credito' ? 'Crédito de IVA a Recuperar' : 'Saldo de IVA'"></div>
+            <div class="text-2xl font-bold num"
+                 :class="impostos.iva.situacao === 'a_entregar' ? 'text-red-700' : impostos.iva.situacao === 'credito' ? 'text-green-700' : ''"
+                 x-text="eur(Math.abs(impostos.iva.saldo))"></div>
+          </div>
+        </div>
+
+        <div class="bg-white rounded-xl shadow overflow-x-auto mb-6">
+          <table class="w-full text-sm">
+            <thead class="bg-slate-100 text-slate-600 text-xs">
+              <tr><th class="text-left p-2">Categoria</th><th class="text-right p-2">Base Tributável S/IVA</th>
+                <th class="text-right p-2">IVA Total</th><th class="text-right p-2">IVA Dedutível</th>
+                <th class="text-right p-2">IVA Não Dedutível / Retido</th></tr>
+            </thead>
+            <tbody class="divide-y num">
+              <template x-for="d in impostos.iva.detalhe" :key="d.categoria">
+                <tr><td class="p-2 font-medium" x-text="d.categoria"></td><td class="p-2 text-right" x-text="eur(d.base)"></td>
+                  <td class="p-2 text-right" x-text="eur(d.iva_total)"></td><td class="p-2 text-right text-emerald-700" x-text="eur(d.iva_dedutivel)"></td>
+                  <td class="p-2 text-right" :class="d.iva_nao_dedutivel && 'text-amber-700 font-semibold'" x-text="eur(d.iva_nao_dedutivel)"></td></tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </template>
+
+    <template x-if="impostos.irc">
+      <div>
+        <h2 class="font-bold mb-2" x-text="'IRC · estimativa acumulada de ' + impostos.irc.ano"></h2>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-3">
+          <div class="bg-white rounded-xl shadow p-3 border-l-4" :class="impostos.irc.lucro < 0 ? 'border-red-500' : 'border-blue-600'">
+            <div class="text-xs text-slate-500">Lucro Acumulado (S/IVA)</div>
+            <div class="text-xl font-bold num" :class="cor(impostos.irc.lucro)" x-text="eur(impostos.irc.lucro)"></div>
+            <div class="text-xs text-slate-500" x-text="'Faturação ' + eur(impostos.irc.faturacao) + ' − Gastos ' + eur(impostos.irc.gastos)"></div>
+            <div class="text-xs text-slate-500" x-show="impostos.irc.iuc_pago" x-text="'(inclui IUC pago: ' + eur(impostos.irc.iuc_pago) + ')'"></div>
+          </div>
+          <div class="bg-orange-50 rounded-xl shadow p-3 border-l-4 border-orange-500">
+            <div class="text-xs text-orange-800 font-semibold">Reserva Estimada de IRC</div>
+            <div class="text-xl font-bold num text-orange-700" x-text="eur(impostos.irc.reserva_irc)"></div>
+            <div class="text-xs text-slate-600" x-text="'Taxa efetiva ' + pct(impostos.irc.taxa_efetiva)
+              + (impostos.irc.derrama ? ' · derrama ' + eur(impostos.irc.derrama) : '')"></div>
+          </div>
+          <div class="bg-white rounded-xl shadow p-3 border-l-4 border-green-500">
+            <div class="text-xs text-slate-500">Lucro Líquido Após IRC</div>
+            <div class="text-xl font-bold num" :class="cor(impostos.irc.lucro_liquido)" x-text="eur(impostos.irc.lucro_liquido)"></div>
+          </div>
+        </div>
+
+        <div class="bg-white rounded-xl shadow p-3 mb-3 text-sm">
+          <div class="font-semibold mb-2">Taxas usadas na estimativa</div>
+          <form @submit.prevent="guardarConfigFiscal()" class="flex flex-wrap items-end gap-3" x-show="impostos.cfg">
+            <div><label class="text-xs text-slate-500 block">IRC PME (até 50 000 €) %</label>
+              <input x-model="impostos.cfg.taxa_irc_pme" inputmode="decimal" class="border rounded px-2 py-1.5 w-28"></div>
+            <div><label class="text-xs text-slate-500 block">IRC normal (acima) %</label>
+              <input x-model="impostos.cfg.taxa_irc_normal" inputmode="decimal" class="border rounded px-2 py-1.5 w-28"></div>
+            <div><label class="text-xs text-slate-500 block">Derrama municipal % (máx. 1,5)</label>
+              <input x-model="impostos.cfg.derrama" inputmode="decimal" class="border rounded px-2 py-1.5 w-28"></div>
+            <button class="bg-blue-700 text-white px-3 py-1.5 rounded">Guardar taxas</button>
+          </form>
+        </div>
+        <p class="text-xs text-slate-600 bg-slate-100 rounded p-3">
+          ℹ Estimativa de gestão: o IRC final é apurado pelo contabilista e pode diferir (amortizações das viaturas,
+          salários e encargos, tributações autónomas, pagamentos por conta e outros ajustamentos não estão aqui incluídos).
+          Cálculo progressivo: taxa PME sobre os primeiros 50 000 € de lucro e taxa normal sobre o excedente; com lucro ≤ 0 não há IRC.
+        </p>
+      </div>
+    </template>
+  </section>
+
   <!-- ===================== DEFINIÇÕES ===================== -->
   <section x-show="tab === 'definicoes'" x-cloak class="grid lg:grid-cols-2 gap-4">
     <div class="bg-white rounded-xl shadow p-4">
@@ -519,7 +705,7 @@
 <!-- ===================== MODAL VIATURA ===================== -->
 <div x-show="viaturaForm" x-cloak class="fixed inset-0 z-40 bg-black/50 flex items-end sm:items-center justify-center" @keydown.escape.window="viaturaForm = null">
   <template x-if="viaturaForm">
-    <form @submit.prevent="guardarViatura()" class="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl p-4 grid gap-3" @click.outside="viaturaForm = null">
+    <form @submit.prevent="guardarViatura()" class="bg-white w-full sm:max-w-md max-h-[95vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl p-4 grid gap-3" @click.outside="viaturaForm = null">
       <div class="flex items-center">
         <h2 class="font-bold text-lg" x-text="'Viatura · ' + viaturaForm.original"></h2>
         <button type="button" @click="viaturaForm = null" class="ml-auto text-2xl leading-none text-slate-500">&times;</button>
@@ -530,6 +716,20 @@
         <div><label class="text-xs text-slate-500">Descrição</label>
           <input x-model="viaturaForm.descricao" class="w-full border rounded px-2 py-2"></div>
       </div>
+      <div class="text-xs font-semibold text-slate-600 mt-1">Dados fiscais</div>
+      <div><label class="text-xs text-slate-500">Tipo de viatura (dedução do IVA do gasóleo)</label>
+        <select x-model="viaturaForm.tipo_viatura" class="w-full border rounded px-2 py-2 bg-white">
+          <template x-for="t in config.tipos_viatura || []" :key="t"><option :value="t" x-text="t + (t === 'Ligeiro de Passageiros' ? ' (IVA gasóleo 50%)' : '')" :selected="t === viaturaForm.tipo_viatura"></option></template>
+        </select></div>
+      <div class="grid grid-cols-2 gap-2">
+        <div><label class="text-xs text-slate-500">Mês da matrícula (IUC)</label>
+          <select x-model="viaturaForm.mes_matricula" class="w-full border rounded px-2 py-2 bg-white">
+            <option value="">—</option>
+            <template x-for="(nome, i) in MESES" :key="i"><option :value="String(i + 1)" x-text="nome" :selected="String(i + 1) === viaturaForm.mes_matricula"></option></template>
+          </select></div>
+        <div><label class="text-xs text-slate-500">Valor anual do IUC (€)</label>
+          <input x-model="viaturaForm.valor_iuc_anual" inputmode="decimal" class="w-full border rounded px-2 py-2"></div>
+      </div>
       <div class="text-xs font-semibold text-slate-600 mt-1">Datas de validade (alerta 30 dias antes)</div>
       <div class="grid grid-cols-2 gap-2">
         <template x-for="p in PRAZOS" :key="p.campo">
@@ -538,6 +738,59 @@
         </template>
       </div>
       <button class="bg-orange-500 text-white font-bold rounded-xl py-3">Guardar</button>
+    </form>
+  </template>
+</div>
+
+<!-- ===================== MODAL IUC ===================== -->
+<div x-show="iucForm" x-cloak class="fixed inset-0 z-40 bg-black/50 flex items-end sm:items-center justify-center" @keydown.escape.window="iucForm = null">
+  <template x-if="iucForm">
+    <form @submit.prevent="guardarIuc()" class="bg-white w-full sm:max-w-md max-h-[95vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl p-4 grid gap-3" @click.outside="iucForm = null">
+      <div class="flex items-center">
+        <h2 class="font-bold text-lg" x-text="iucForm.id ? 'Editar IUC · ' + iucForm.matricula : 'Novo IUC'"></h2>
+        <button type="button" @click="iucForm = null" class="ml-auto text-2xl leading-none text-slate-500">&times;</button>
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <div><label class="text-xs text-slate-500">Matrícula</label>
+          <select x-model="iucForm.matricula" @change="iucViaturaMudou()" required class="w-full border rounded px-2 py-2 bg-white">
+            <option value="">—</option>
+            <template x-for="v in viaturasPara('gasoleo', true)" :key="v.matricula"><option :value="v.matricula" x-text="v.matricula" :selected="v.matricula === iucForm.matricula"></option></template>
+          </select></div>
+        <div><label class="text-xs text-slate-500">Ano</label>
+          <input type="number" x-model.number="iucForm.ano" min="2000" max="2100" required class="w-full border rounded px-2 py-2"></div>
+        <div><label class="text-xs text-slate-500">Prestação</label>
+          <select x-model="iucForm.prestacao" class="w-full border rounded px-2 py-2 bg-white">
+            <template x-for="p in config.prestacoes_iuc || []" :key="p"><option :value="p" x-text="p" :selected="p === iucForm.prestacao"></option></template>
+          </select></div>
+        <div><label class="text-xs text-slate-500">Mês de vencimento</label>
+          <select x-model="iucForm.mes_vencimento" required class="w-full border rounded px-2 py-2 bg-white">
+            <template x-for="(nome, i) in MESES" :key="i"><option :value="String(i + 1)" x-text="nome" :selected="String(i + 1) === iucForm.mes_vencimento"></option></template>
+          </select></div>
+        <div><label class="text-xs text-slate-500">Data limite (vazio = fim do mês)</label>
+          <input type="date" x-model="iucForm.data_limite" class="w-full border rounded px-2 py-2"></div>
+        <div><label class="text-xs text-slate-500">Valor (€, isento de IVA)</label>
+          <input x-model="iucForm.valor" inputmode="decimal" required class="w-full border rounded px-2 py-2"></div>
+        <div><label class="text-xs text-slate-500">Estado</label>
+          <select x-model="iucForm.estado" class="w-full border rounded px-2 py-2 bg-white">
+            <option value="Agendado">Agendado</option><option value="Pago">Pago</option>
+          </select></div>
+        <div x-show="iucForm.estado === 'Pago'"><label class="text-xs text-slate-500">Data de pagamento</label>
+          <input type="date" x-model="iucForm.data_pagamento" class="w-full border rounded px-2 py-2"></div>
+      </div>
+      <p class="text-xs text-slate-500">"Em Atraso" é atribuído automaticamente quando a data limite passa sem pagamento.</p>
+      <div class="grid gap-2">
+        <label class="text-xs text-slate-500">Comprovativo de pagamento (foto ou PDF)</label>
+        <label class="text-center bg-slate-200 rounded py-2 cursor-pointer text-sm">📎 Escolher ficheiro
+          <input type="file" accept="image/*,application/pdf" class="hidden" @change="escolherFicheiroIuc($event)"></label>
+        <div x-show="iucForm.ficheiro" class="text-sm" x-text="iucForm.ficheiro?.name"></div>
+        <div x-show="iucForm.id && iucForm.comprovativo_path && !iucForm.ficheiro" class="text-sm flex gap-2 items-center">
+          <span>Já tem comprovativo.</span>
+          <button type="button" @click="verComprovativo(iucForm.comprovativo_path)" class="text-blue-700 underline">Ver</button>
+          <button type="button" @click="removerComprovativoIuc()" class="text-red-700 underline">Remover</button>
+        </div>
+      </div>
+      <button :disabled="iucForm.aGuardar" class="bg-orange-500 disabled:opacity-50 text-white font-bold rounded-xl py-3"
+              x-text="iucForm.aGuardar ? 'A guardar…' : 'Guardar'"></button>
     </form>
   </template>
 </div>

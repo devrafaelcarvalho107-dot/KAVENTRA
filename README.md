@@ -13,7 +13,9 @@ Funciona como aplicação web (PWA) servida a partir de um PC da empresa, que fi
 - **Dois níveis de acesso**: administrador (tudo) e motorista (só lança gastos e vê os últimos lançamentos).
 - **Separadores** Gasóleo, Oficina, Faturação e Outros Gastos, com filtros, pesquisa, edição, eliminação e visualizador de comprovativos.
 - **Faturas em Falta / Pedir 2ª Via**: despesas ainda por confirmar no e-Fatura, com lista pronta a copiar para pedir as faturas.
-- **Exportação para Excel**: 5 folhas (Resultados, GASOLEO, OFICINA, FATURACAO, OUTROS_GASTOS) com fórmulas dinâmicas (SUMIFS).
+- **IUC** (só administrador): calendário anual gerado a partir do mês da matrícula e do valor anual de cada viatura, cartões de Previsto / Pago / Pendente, cores (verde pago, amarelo a vencer em 30 dias, vermelho em atraso, cinzento agendado) e comprovativo de pagamento. Um IUC pago é lançado automaticamente em Outros Gastos ("IUC / Inspeção", isento de IVA); se voltar a Agendado ou for apagado, o lançamento é removido.
+- **Impostos** (só administrador): apuramento de IVA mensal ou trimestral (liquidado, dedutível confirmado, IVA retido por falta de fatura e saldo a entregar ou a recuperar) e estimativa de IRC do ano com taxas configuráveis.
+- **Exportação para Excel**: 7 folhas (Resultados, GASOLEO, OFICINA, FATURACAO, OUTROS_GASTOS, IUC, IMPOSTOS) com fórmulas dinâmicas (SUMIFS).
 - **Importação de CSV** do cartão de frota, com cabeçalho `Matrícula;DATA;Produto;Km;Quantidade;Valor S/IVA;Valor Final;Iva;Pr. Base;Pr. Acordado`. Os duplicados são ignorados e as viaturas novas são criadas automaticamente.
 - **Backups**: diário automático em `dados/backups/` e backup manual completo (base de dados + fotografias) num ZIP, para uma pasta à escolha (ex.: OneDrive).
 - **Dados de exemplo** que se carregam e limpam com um botão, sem mexer nos dados reais.
@@ -129,6 +131,9 @@ Para restaurar: pare o servidor (ícone → Sair), extraia o ZIP do backup para 
 - **Custo por km (€/km)** = Total de Gastos S/IVA ÷ km percorridos no período. Os km são a maior menos a menor leitura do conta-quilómetros nos abastecimentos de gasóleo (precisa de pelo menos 2). O total do painel usa só as viaturas com km.
 - Consumo médio (L/100 km), de atesto a atesto: somam-se os litros depois do primeiro abastecimento com km e dividem-se pelos km percorridos.
 - **Alertas**: datas de validade (Seguro, IPO, IUC, Tacógrafo) das viaturas ativas, expiradas ou a vencer nos próximos 30 dias. Edite-as em Definições → Viaturas → Editar.
+- **Tipo de viatura** (Definições → Viaturas → Editar): Pesado de Mercadorias, Ligeiro de Mercadorias e Reboque deduzem 100 % do IVA do gasóleo; Ligeiro de Passageiros deduz 50 %.
+- **IVA a entregar** = IVA liquidado na faturação − IVA dedutível confirmado. O IVA de despesas em "Pedir 2ª Via" ou "Sem Fatura" fica retido (não dedutível) até a fatura ser confirmada no e-Fatura. Saldo negativo = crédito de IVA a recuperar.
+- **IRC estimado**: Lucro = Faturação S/IVA − todos os gastos S/IVA (incluindo o IUC pago). Taxa PME (15 %) sobre os primeiros 50 000 € e taxa normal (19 %) sobre o excedente, mais derrama municipal (0 a 1,5 %) sobre o lucro; lucro ≤ 0 não tem IRC. É uma estimativa de gestão: amortizações, salários, tributações autónomas e outros ajustamentos ficam para o contabilista.
 - A matrícula **GERAL** serve para despesas da empresa sem viatura (contabilidade, etc.) e só pode ser usada em Outros Gastos.
 
 ## Testes
@@ -137,7 +142,7 @@ Para restaurar: pare o servidor (ícone → Sair), extraia o ZIP do backup para 
 .\venv\Scripts\python.exe -m pytest -q
 ```
 
-Os testes usam uma base de dados temporária e nunca tocam na pasta `dados/` nem no `.env`. Cobrem cálculos de IVA, permissões por perfil, idempotência (`client_uuid`), €/km, alertas de prazos e o backup ZIP.
+Os testes usam uma base de dados temporária e nunca tocam na pasta `dados/` nem no `.env`. Cobrem cálculos de IVA, permissões por perfil, idempotência (`client_uuid`), €/km, alertas de prazos, o backup ZIP e o módulo fiscal: exclusão do IVA retido, dedução de 50 % nos ligeiros de passageiros, crédito de IVA, IRC abaixo e acima de 50 000 € com derrama, sincronização do IUC pago com Outros Gastos, geração do calendário, estados em atraso, comprovativos, folhas IUC/IMPOSTOS do Excel e migração de bases de dados antigas.
 
 ## Estrutura
 
