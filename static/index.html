@@ -600,7 +600,7 @@
       <table class="w-full text-sm">
         <thead class="bg-blue-900 text-white text-xs">
           <tr><th class="p-2 text-left">Matrícula</th><th class="p-2 text-left">Categoria</th><th class="p-2 text-left">Descrição</th>
-            <th class="p-2 text-right">S/IVA</th><th class="p-2 text-right">IVA %</th><th class="p-2 text-right">Final</th>
+            <th class="p-2 text-right">Custo Mensal (S/ IVA)</th>
             <th class="p-2 text-right">Dia</th><th class="p-2 text-left">Desde</th><th class="p-2 text-right">Meses lançados</th>
             <th class="p-2 text-left">Estado</th><th class="p-2"></th></tr>
         </thead>
@@ -608,11 +608,12 @@
           <template x-for="c in custos.itens" :key="c.id">
             <tr class="border-t hover:bg-slate-50" :class="c.ativo ? '' : 'opacity-50'">
               <td class="p-2 font-semibold whitespace-nowrap" x-text="c.matricula"></td>
-              <td class="p-2" x-text="c.categoria"></td>
+              <td class="p-2"><span x-text="c.categoria"></span>
+                <span x-show="categoriaAntiga(c.categoria)" class="ml-1 text-xs rounded bg-amber-100 text-amber-800 px-1"
+                      title="Categoria antiga: edite e escolha Leasing / ALD ou Crédito / Financiamento">antiga</span></td>
               <td class="p-2" x-text="c.descricao || ''"></td>
-              <td class="p-2 text-right num" x-text="eur(c.valor_sem_iva)"></td>
-              <td class="p-2 text-right num" x-text="num(c.taxa_iva)"></td>
-              <td class="p-2 text-right num" x-text="eur(c.valor_final)"></td>
+              <td class="p-2 text-right num whitespace-nowrap"><b x-text="eur(c.valor_sem_iva)"></b>
+                <span class="text-xs text-slate-500" x-text="c.taxa_iva > 0 ? '(' + eur(c.valor_final) + ' c/ IVA)' : '(Isento IVA)'"></span></td>
               <td class="p-2 text-right num" x-text="c.dia_vencimento"></td>
               <td class="p-2 whitespace-nowrap" x-text="c.inicio || '—'"></td>
               <td class="p-2 text-right num" x-text="c.meses_lancados"></td>
@@ -625,7 +626,7 @@
               </td>
             </tr>
           </template>
-          <tr x-show="!custos.itens.length"><td colspan="11" class="p-6 text-center text-slate-500">
+          <tr x-show="!custos.itens.length"><td colspan="9" class="p-6 text-center text-slate-500">
             Ainda não há custos fixos (salários, TSU, leasing, seguros, rendas, contabilidade…).</td></tr>
         </tbody>
       </table>
@@ -999,39 +1000,69 @@
   <template x-if="custoForm">
     <form @submit.prevent="guardarCusto()" class="bg-white w-full sm:max-w-md max-h-[95vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl p-4 grid gap-3">
       <div class="flex items-center">
-        <h2 class="font-bold text-lg" x-text="custoForm.id ? 'Editar custo fixo' : 'Novo custo fixo'"></h2>
+        <h2 class="font-bold text-lg" x-text="custoForm?.id ? 'Editar custo fixo' : 'Novo custo fixo'"></h2>
         <button type="button" @click="custoForm = null" class="ml-auto text-2xl leading-none text-slate-500">&times;</button>
       </div>
       <div>
-        <label class="text-xs text-slate-500">Matrícula (GERAL = custo da empresa)</label>
-        <select x-model="custoForm.matricula" class="w-full border rounded px-2 py-2 bg-white">
-          <option :value="config.matricula_geral || 'GERAL'" x-text="config.matricula_geral || 'GERAL'"></option>
-          <template x-for="v in viaturasPara('outros_gastos')" :key="v.matricula">
-            <option x-show="v.matricula !== (config.matricula_geral || 'GERAL')" :value="v.matricula" x-text="v.matricula" :selected="v.matricula === custoForm.matricula"></option>
+        <label class="text-xs text-slate-500">Categoria</label>
+        <select x-model="custoForm.categoria" @change="categoriaCustoMudou()" class="w-full border rounded px-2 py-2 bg-white">
+          <template x-for="c in categoriasCustoForm()" :key="c">
+            <option :value="c" x-text="categoriaAntiga(c) ? c + ' (antiga)' : c" :selected="c === custoForm?.categoria"></option>
           </template>
         </select>
+        <p x-show="categoriaAntiga(custoForm?.categoria)" class="text-xs text-amber-700 mt-1">
+          Categoria antiga. Pode mantê-la, mas é melhor escolher "Leasing / ALD Viatura" (com IVA) ou "Crédito / Financiamento Viatura" (sem IVA).</p>
       </div>
       <div>
-        <label class="text-xs text-slate-500">Categoria</label>
-        <select x-model="custoForm.categoria" class="w-full border rounded px-2 py-2 bg-white">
-          <template x-for="c in config.categorias_fixos || []" :key="c"><option :value="c" x-text="c" :selected="c === custoForm.categoria"></option></template>
+        <label class="text-xs text-slate-500">Matrícula (GERAL = custo da empresa)</label>
+        <select x-model="custoForm.matricula" @change="custoForm.matriculaManual = true"
+                class="w-full border rounded px-2 py-2 bg-white"
+                :class="realcarMatriculaCusto() ? 'border-amber-500 ring-2 ring-amber-300 bg-amber-50' : ''">
+          <option :value="config.matricula_geral || 'GERAL'" x-text="config.matricula_geral || 'GERAL'"></option>
+          <template x-for="v in viaturasPara('outros_gastos')" :key="v.matricula">
+            <option x-show="v.matricula !== (config.matricula_geral || 'GERAL')" :value="v.matricula" x-text="v.matricula" :selected="v.matricula === custoForm?.matricula"></option>
+          </template>
         </select>
+        <p x-show="realcarMatriculaCusto()" class="text-xs text-amber-700 mt-1">
+          Associe ao camião respetivo para o custo entrar no €/km dessa viatura. Deixe GERAL só se for global (ex.: apólice de frota).</p>
       </div>
       <div><label class="text-xs text-slate-500">Descrição</label>
-        <input x-model="custoForm.descricao" class="w-full border rounded px-2 py-2" placeholder="ex.: Salário motorista João"></div>
+        <input x-model="custoForm.descricao" class="w-full border rounded px-2 py-2"
+               :placeholder="regraCusto().exemplo || 'ex: descrição do custo'"></div>
+      <div>
+        <label class="text-xs text-slate-500">Regime de IVA</label>
+        <div class="grid grid-cols-2 rounded-lg border overflow-hidden text-sm mt-1" role="radiogroup">
+          <button type="button" role="radio" :aria-checked="custoForm?.regime !== 'sujeito'" @click="mudarRegimeCusto('isento')"
+                  class="py-2" :class="custoForm?.regime !== 'sujeito' ? 'bg-blue-900 text-white font-semibold' : 'bg-white text-slate-600'">Isento (0%)</button>
+          <button type="button" role="radio" :aria-checked="custoForm?.regime === 'sujeito'" @click="mudarRegimeCusto('sujeito')"
+                  class="py-2 border-l" :class="custoForm?.regime === 'sujeito' ? 'bg-blue-900 text-white font-semibold' : 'bg-white text-slate-600'"
+                  x-text="'Sujeito a IVA (' + pct(custoForm?.taxa) + '%)'"></button>
+        </div>
+      </div>
+      <div>
+        <label class="text-xs text-slate-500">Valor Mensal (€)</label>
+        <div class="flex gap-2">
+          <input x-model="custoForm.valor" inputmode="decimal" required placeholder="0,00"
+                 class="flex-1 min-w-0 border rounded px-2 py-2 text-right">
+          <select x-show="custoForm?.regime === 'sujeito'" x-model="custoForm.base" class="border rounded px-2 py-2 bg-white text-sm">
+            <option value="sem">Valor S/ IVA</option>
+            <option value="com">Valor C/ IVA</option>
+          </select>
+        </div>
+        <p x-show="custoForm?.regime !== 'sujeito'" class="text-xs text-slate-500 mt-1">
+          Isento de IVA — o valor total entra diretamente nos resultados e no €/km.</p>
+        <p x-show="custoForm?.regime === 'sujeito' && resumoCusto()" class="text-xs text-slate-600 mt-1 num"
+           x-text="resumoCusto() ? 'Custo para Resultados (S/ IVA): ' + eur(resumoCusto().sem) + '  •  IVA Dedutível (' + pct(resumoCusto().taxa) + '%): ' + eur(resumoCusto().iva) + '  •  Total a Pagar: ' + eur(resumoCusto().final) : ''"></p>
+      </div>
       <div class="grid grid-cols-2 gap-2">
-        <div><label class="text-xs text-slate-500">Valor mensal S/IVA (€)</label>
-          <input x-model="custoForm.valor" inputmode="decimal" required class="w-full border rounded px-2 py-2"></div>
-        <div><label class="text-xs text-slate-500">IVA %</label>
-          <input x-model="custoForm.taxa" inputmode="decimal" class="w-full border rounded px-2 py-2"></div>
         <div><label class="text-xs text-slate-500">Dia do mês (1–28)</label>
           <input x-model="custoForm.dia_vencimento" inputmode="numeric" class="w-full border rounded px-2 py-2"></div>
         <div><label class="text-xs text-slate-500">Desde (mês)</label>
           <input type="month" x-model="custoForm.inicio" class="w-full border rounded px-2 py-2"></div>
       </div>
       <label class="flex items-center gap-2 text-sm"><input type="checkbox" x-model="custoForm.ativo"> Ativo (lançar todos os meses)</label>
-      <button :disabled="custoForm.aGuardar" class="bg-orange-500 disabled:opacity-50 text-white font-bold rounded-xl py-3"
-              x-text="custoForm.aGuardar ? 'A guardar…' : 'Guardar'"></button>
+      <button :disabled="custoForm?.aGuardar" class="bg-orange-500 disabled:opacity-50 text-white font-bold rounded-xl py-3"
+              x-text="custoForm?.aGuardar ? 'A guardar…' : 'Guardar'"></button>
     </form>
   </template>
 </div>

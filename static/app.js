@@ -94,7 +94,22 @@ const TABS = [
   { id: "definicoes", nome: "Definições" },
 ];
 
-const fmtEur = new Intl.NumberFormat("pt-PT", { style: "currency", currency: "EUR" });
+// Euros como na contabilidade portuguesa: 1.250,00 € (o pt-PT do browser usa espaço e não agrupa 4 dígitos)
+const _fmtEurBase = new Intl.NumberFormat("pt-PT", { style: "currency", currency: "EUR", useGrouping: "always" });
+const fmtEur = {
+  format: (v) => _fmtEurBase.formatToParts(v).map((p) => (p.type === "group" ? "." : p.value)).join(""),
+};
+
+// "1.250,50", "450,5", "450.50" -> número (null se vazio ou inválido)
+function paraNumero(v) {
+  if (v === null || v === undefined) return null;
+  let t = String(v).trim().replace(/[\s€]/g, "");
+  if (!t) return null;
+  if (t.includes(",")) t = t.replace(/\./g, "").replace(",", ".");
+  const n = Number(t);
+  return Number.isFinite(n) ? n : null;
+}
+const arred2 = (x) => Math.round((x + (x >= 0 ? 1e-9 : -1e-9)) * 100) / 100;
 const fmtNum = new Intl.NumberFormat("pt-PT", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const fmtInt = new Intl.NumberFormat("pt-PT", { maximumFractionDigits: 0 });
 const fmt4 = new Intl.NumberFormat("pt-PT", { minimumFractionDigits: 3, maximumFractionDigits: 4 });
@@ -1198,29 +1213,90 @@ window.kaventra = function () {
       } catch (e) { this.erro(e); }
     },
 
+    pct(t) { return String(Number(t) || 0).replace(".", ","); },
+
+    regraCusto(cat) { return (this.config.regras_custos_fixos || {})[cat ?? this.custoForm?.categoria] || {}; },
+
+    // categorias do formulário: as atuais e, ao editar um registo antigo, a categoria antiga dele
+    categoriasCustoForm() {
+      const lista = [...(this.config.categorias_fixos || [])];
+      const atual = this.custoForm?.categoria;
+      if (atual && !lista.includes(atual)) lista.push(atual);
+      return lista;
+    },
+
+    categoriaAntiga(cat) { return (this.config.categorias_fixos_antigas || []).includes(cat); },
+
+    // Ao mudar a categoria: IVA habitual e matrícula sugerida (GERAL), sem desfazer uma escolha manual da matrícula
+    categoriaCustoMudou() {
+      const f = this.custoForm, r = this.regraCusto(f.categoria);
+      if (r.taxa_iva !== undefined) {
+        f.regime = r.taxa_iva > 0 ? "sujeito" : "isento";
+        if (r.taxa_iva > 0) f.taxa = r.taxa_iva;
+      }
+      const geral = this.config.matricula_geral || "GERAL";
+      if (r.matricula === "GERAL" && !f.matriculaManual) f.matricula = geral;
+    },
+
+    // leasing, crédito e seguro ficam em GERAL só se for mesmo global: destaca o seletor para lembrar o camião
+    realcarMatriculaCusto() {
+      const f = this.custoForm;
+      return !!f && this.regraCusto(f.categoria).matricula === "viatura" && f.matricula === (this.config.matricula_geral || "GERAL");
+    },
+
+    mudarRegimeCusto(regime) {
+      const f = this.custoForm;
+      f.regime = regime;
+      if (regime === "sujeito" && !(Number(f.taxa) > 0)) f.taxa = 23;
+    },
+
+    // valores que vão ser gravados (iguais ao cálculo do servidor)
+    resumoCusto() {
+      const f = this.custoForm;
+      const v = paraNumero(f?.valor);
+      if (v === null || v < 0) return null;
+      if (f.regime !== "sujeito") return { sem: arred2(v), iva: 0, final: arred2(v), taxa: 0 };
+      const t = Number(f.taxa) || 0;
+      if (f.base === "com") {
+        const sem = arred2(v / (1 + t / 100));
+        return { sem, iva: arred2(v - sem), final: arred2(v), taxa: t };
+      }
+      const iva = arred2(v * t / 100);
+      return { sem: arred2(v), iva, final: arred2(v + iva), taxa: t };
+    },
+
     novoCusto() {
       const h = new Date();
       this.custoForm = {
-        id: null, matricula: this.config.matricula_geral || "GERAL", categoria: (this.config.categorias_fixos || [""])[0],
-        descricao: "", valor: "", taxa: "0", dia_vencimento: "1", ativo: true,
+        id: null, matricula: this.config.matricula_geral || "GERAL", matriculaManual: false,
+        categoria: (this.config.categorias_fixos || [""])[0], descricao: "",
+        regime: "isento", taxa: 23, base: "sem", valor: "", dia_vencimento: "1", ativo: true,
         inicio: `${h.getFullYear()}-${String(h.getMonth() + 1).padStart(2, "0")}`, aGuardar: false,
       };
+      this.categoriaCustoMudou();
     },
 
     editarCusto(c) {
+      const sujeito = Number(c.taxa_iva) > 0;
       this.custoForm = {
-        id: c.id, matricula: c.matricula, categoria: c.categoria, descricao: c.descricao || "",
-        valor: String(c.valor_sem_iva).replace(".", ","), taxa: String(c.taxa_iva).replace(".", ","),
+        id: c.id, matricula: c.matricula, matriculaManual: true, categoria: c.categoria, descricao: c.descricao || "",
+        regime: sujeito ? "sujeito" : "isento", taxa: sujeito ? Number(c.taxa_iva) : 23, base: "sem",
+        valor: String(c.valor_sem_iva).replace(".", ","),
         dia_vencimento: String(c.dia_vencimento), ativo: !!c.ativo, inicio: c.inicio || "", aGuardar: false,
       };
     },
 
     async guardarCusto() {
       const f = this.custoForm;
+      const v = paraNumero(f.valor);
+      if (v === null || v < 0) { this.erro(new Error("Indique um valor mensal válido")); return; }
       const dados = {
-        matricula: f.matricula, categoria: f.categoria, descricao: f.descricao, valor_sem_iva: f.valor,
-        taxa_iva: f.taxa, dia_vencimento: f.dia_vencimento, ativo: f.ativo, inicio: f.inicio,
+        matricula: f.matricula, categoria: f.categoria, descricao: f.descricao,
+        dia_vencimento: f.dia_vencimento, ativo: f.ativo, inicio: f.inicio,
       };
+      if (f.regime !== "sujeito") Object.assign(dados, { valor_sem_iva: v, taxa_iva: 0 });
+      else if (f.base === "com") Object.assign(dados, { valor_final: v, taxa_iva: Number(f.taxa) });
+      else Object.assign(dados, { valor_sem_iva: v, taxa_iva: Number(f.taxa) });
       f.aGuardar = true;
       try {
         if (f.id) await api(`/api/custos-fixos/${f.id}`, json("PUT", dados));

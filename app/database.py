@@ -20,11 +20,15 @@ ESTADOS_OFICINA = ("Confirmada e-Fatura", "Pedir 2ª Via", "Sem Fatura")
 CATEGORIAS_FIXOS = (
     "Salários / Ordenados",
     "Segurança Social (TSU)",
-    "Leasing / Crédito Viatura",
+    "Leasing / ALD Viatura",
+    "Crédito / Financiamento Viatura",
     "Seguro Frota",
     "Instalações / Escritório",
     "Outros Fixos",
 )
+# Categorias que já não se escolhem, mas que os registos antigos podem ter (continuam válidas na BD)
+CATEGORIAS_FIXOS_ANTIGAS = ("Leasing / Crédito Viatura",)
+CATEGORIAS_FIXOS_BD = (*CATEGORIAS_FIXOS, *CATEGORIAS_FIXOS_ANTIGAS)
 CATEGORIAS_OUTROS = (
     "Portagens / Via Verde",
     "Seguro",
@@ -33,6 +37,7 @@ CATEGORIAS_OUTROS = (
     "Outros",
     *CATEGORIAS_FIXOS,  # os custos fixos mensais são lançados em Outros Gastos
 )
+CATEGORIAS_OUTROS_BD = (*CATEGORIAS_OUTROS, *CATEGORIAS_FIXOS_ANTIGAS)
 CATEGORIA_PORTAGENS = "Portagens / Via Verde"
 ESTADOS_PAGAMENTO = ("Pendente", "Paga")
 PRAZO_PAGAMENTO_PADRAO = 30
@@ -154,7 +159,7 @@ CREATE TABLE IF NOT EXISTS outros_gastos (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
     matricula         TEXT NOT NULL REFERENCES viaturas(matricula) ON UPDATE CASCADE ON DELETE RESTRICT,
     data              DATE NOT NULL,
-    categoria         TEXT NOT NULL DEFAULT 'Outros' CHECK (categoria IN ({_lista_sql(CATEGORIAS_OUTROS)})),
+    categoria         TEXT NOT NULL DEFAULT 'Outros' CHECK (categoria IN ({_lista_sql(CATEGORIAS_OUTROS_BD)})),
     descricao         TEXT,
     valor_sem_iva     REAL NOT NULL,
     taxa_iva          REAL NOT NULL DEFAULT 23.0,
@@ -183,7 +188,7 @@ CREATE TABLE IF NOT EXISTS iuc_registos (
 CREATE TABLE IF NOT EXISTS custos_fixos (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     matricula      TEXT NOT NULL DEFAULT 'GERAL' REFERENCES viaturas(matricula) ON UPDATE CASCADE ON DELETE RESTRICT,
-    categoria      TEXT NOT NULL CHECK (categoria IN ({_lista_sql(CATEGORIAS_FIXOS)})),
+    categoria      TEXT NOT NULL CHECK (categoria IN ({_lista_sql(CATEGORIAS_FIXOS_BD)})),
     descricao      TEXT,
     valor_sem_iva  REAL NOT NULL CHECK (valor_sem_iva >= 0),
     taxa_iva       REAL NOT NULL DEFAULT 0.0,
@@ -270,35 +275,40 @@ def inicializar() -> None:
         con.close()
 
 
-def _alargar_categorias_outros(con: sqlite3.Connection) -> None:
-    """Bases de dados antigas: a restrição CHECK de outros_gastos.categoria não conhece as categorias
-    dos custos fixos. O SQLite não altera restrições, por isso a tabela é reconstruída (procedimento
-    oficial de 12 passos) numa transação, com verificação do número de linhas antes de confirmar."""
-    row = con.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'outros_gastos'").fetchone()
-    if not row or all(c in row[0] for c in CATEGORIAS_FIXOS):
+# Lista de valores entre plicas dentro de "categoria IN (...)"; as categorias podem ter parênteses, ex. "(TSU)"
+_RE_CHECK_CATEGORIA = re.compile(r"categoria\s+IN\s*\(\s*'(?:[^']|'')*'(?:\s*,\s*'(?:[^']|'')*')*\s*\)")
+
+
+def _alargar_categorias(con: sqlite3.Connection, tabela: str, categorias: tuple[str, ...]) -> None:
+    """Bases de dados antigas: a restrição CHECK de <tabela>.categoria não conhece todas as categorias
+    atuais. O SQLite não altera restrições, por isso a tabela é reconstruída (procedimento oficial de
+    12 passos) numa transação, com verificação do número de linhas antes de confirmar."""
+    row = con.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (tabela,)).fetchone()
+    if not row or all("'" + c.replace("'", "''") + "'" in row[0] for c in categorias):
         return
-    novo_sql, n = re.subn(r"categoria\s+IN\s*\([^)]*\)", f"categoria IN ({_lista_sql(CATEGORIAS_OUTROS)})", row[0])
+    novo_sql, n = _RE_CHECK_CATEGORIA.subn(f"categoria IN ({_lista_sql(categorias)})", row[0])
     if n != 1:
-        raise RuntimeError("Não foi possível migrar a tabela outros_gastos (esquema inesperado)")
-    novo_sql = re.sub(r"^CREATE TABLE( IF NOT EXISTS)?\s+[\"']?outros_gastos[\"']?", "CREATE TABLE outros_gastos_v4",
+        raise RuntimeError(f"Não foi possível migrar a tabela {tabela} (esquema inesperado)")
+    temp = f"{tabela}_migracao"
+    novo_sql = re.sub(rf"^CREATE TABLE( IF NOT EXISTS)?\s+[\"']?{tabela}[\"']?", f"CREATE TABLE {temp}",
                       novo_sql, count=1)
     indices = [r[0] for r in con.execute(
-        "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'outros_gastos' AND sql IS NOT NULL")]
-    colunas = ", ".join(r[1] for r in con.execute("PRAGMA table_info(outros_gastos)"))
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL", (tabela,))]
+    colunas = ", ".join(r[1] for r in con.execute(f"PRAGMA table_info({tabela})"))
     con.commit()
     con.execute("PRAGMA foreign_keys = OFF")  # só tem efeito fora de transações
     try:
         con.execute("BEGIN IMMEDIATE")
-        antes = con.execute("SELECT COUNT(*) FROM outros_gastos").fetchone()[0]
+        antes = con.execute(f"SELECT COUNT(*) FROM {tabela}").fetchone()[0]
         con.execute(novo_sql)
-        con.execute(f"INSERT INTO outros_gastos_v4 ({colunas}) SELECT {colunas} FROM outros_gastos")
-        con.execute("DROP TABLE outros_gastos")
-        con.execute("ALTER TABLE outros_gastos_v4 RENAME TO outros_gastos")
+        con.execute(f"INSERT INTO {temp} ({colunas}) SELECT {colunas} FROM {tabela}")
+        con.execute(f"DROP TABLE {tabela}")
+        con.execute(f"ALTER TABLE {temp} RENAME TO {tabela}")
         for sql in indices:
             con.execute(sql)
-        depois = con.execute("SELECT COUNT(*) FROM outros_gastos").fetchone()[0]
+        depois = con.execute(f"SELECT COUNT(*) FROM {tabela}").fetchone()[0]
         if antes != depois or con.execute("PRAGMA foreign_key_check").fetchall():
-            raise RuntimeError("Migração de outros_gastos abortada: verificação de integridade falhou")
+            raise RuntimeError(f"Migração de {tabela} abortada: verificação de integridade falhou")
         con.commit()
     except Exception:
         con.rollback()
@@ -319,7 +329,8 @@ def migrar(con: sqlite3.Connection) -> None:
             f"CREATE UNIQUE INDEX IF NOT EXISTS ux_{tabela}_client_uuid "
             f"ON {tabela}(client_uuid) WHERE client_uuid IS NOT NULL"
         )
-    _alargar_categorias_outros(con)
+    _alargar_categorias(con, "outros_gastos", CATEGORIAS_OUTROS_BD)
+    _alargar_categorias(con, "custos_fixos", CATEGORIAS_FIXOS_BD)
     for tabela in ("gasoleo", "oficina", "outros_gastos"):
         con.execute(
             f"CREATE UNIQUE INDEX IF NOT EXISTS ux_{tabela}_import_hash "

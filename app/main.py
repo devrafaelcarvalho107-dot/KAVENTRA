@@ -196,6 +196,8 @@ def config():
         "estados_oficina": list(db.ESTADOS_OFICINA),
         "categorias_outros": list(db.CATEGORIAS_OUTROS),
         "categorias_fixos": list(db.CATEGORIAS_FIXOS),
+        "categorias_fixos_antigas": list(db.CATEGORIAS_FIXOS_ANTIGAS),
+        "regras_custos_fixos": custos_fixos.REGRAS,
         "estados_pagamento": list(db.ESTADOS_PAGAMENTO),
         "prazo_pagamento_padrao": db.PRAZO_PAGAMENTO_PADRAO,
         "servicos_manutencao": list(manutencao.SERVICOS_SUGERIDOS),
@@ -399,7 +401,7 @@ def preparar_registo(con: sqlite3.Connection, tabela: str, dados: dict, atual: d
             raise ValueError("Estado e-Fatura inválido")
     elif tabela == "outros_gastos":
         reg["categoria"] = reg.get("categoria") or "Outros"
-        if reg["categoria"] not in db.CATEGORIAS_OUTROS:
+        if reg["categoria"] not in db.CATEGORIAS_OUTROS_BD:
             raise ValueError("Categoria inválida")
         reg["estado_efatura"] = reg.get("estado_efatura") or db.ESTADOS_OUTROS[0]
         if reg["estado_efatura"] not in db.ESTADOS_OUTROS:

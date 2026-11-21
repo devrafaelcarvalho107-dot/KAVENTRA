@@ -1,5 +1,5 @@
 /* Service worker do KAVENTRA: rede primeiro, cache como reserva. A API nunca é guardada em cache. */
-const CACHE = "kaventra-v4";
+const CACHE = "kaventra-v4-1";
 const ESSENCIAIS = ["/", "/index.html", "/app.js", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png"];
 
 self.addEventListener("install", (ev) => {

@@ -373,3 +373,121 @@ def test_excel_pagamentos_manutencao_e_custos_fixos(con):
     cf = wb["CUSTOS_FIXOS"]
     assert cf["B2"].value == "Salários / Ordenados" and cf["D2"].value == 1500
     assert cf["A3"].value == "TOTAL MENSAL (ativos)"
+
+
+# ---------------------------------------------------------------- custos fixos: regime de IVA por categoria
+ISENTAS = ("Salários / Ordenados", "Segurança Social (TSU)", "Crédito / Financiamento Viatura", "Seguro Frota")
+SUJEITAS_23 = ("Leasing / ALD Viatura", "Instalações / Escritório", "Outros Fixos")
+
+
+def test_categorias_custos_fixos_e_regras_no_config(cliente):
+    cfg = cliente.get("/api/config").json()
+    assert cfg["categorias_fixos"] == list(db.CATEGORIAS_FIXOS)
+    assert set(cfg["categorias_fixos"]) == set(ISENTAS) | set(SUJEITAS_23)
+    assert "Leasing / Crédito Viatura" not in cfg["categorias_fixos"]  # separada em Leasing/ALD e Crédito
+    assert cfg["categorias_fixos_antigas"] == ["Leasing / Crédito Viatura"]
+    regras = cfg["regras_custos_fixos"]
+    for cat in cfg["categorias_fixos"]:
+        assert regras[cat]["exemplo"].startswith("ex: ")
+    assert regras["Salários / Ordenados"]["exemplo"] == "ex: Salário Motorista João + Subsídio Alimentação"
+    for cat in ("Salários / Ordenados", "Segurança Social (TSU)", "Instalações / Escritório"):
+        assert regras[cat]["matricula"] == "GERAL"
+    for cat in ("Leasing / ALD Viatura", "Crédito / Financiamento Viatura", "Seguro Frota"):
+        assert regras[cat]["matricula"] == "viatura"
+
+
+@pytest.mark.parametrize("categoria", ISENTAS)
+def test_custo_fixo_isento_por_omissao(con, categoria):
+    c = custos_fixos.criar(con, {"categoria": categoria, "valor_sem_iva": "1.250,00"})
+    assert (c["taxa_iva"], c["valor_iva"], c["valor_sem_iva"], c["valor_final"]) == (0, 0, 1250, 1250)
+    custos_fixos.gerar_mes(con, int(c["inicio"][:4]), int(c["inicio"][5:]))
+    o = con.execute("SELECT * FROM outros_gastos WHERE custo_fixo_id = ?", (c["id"],)).fetchone()
+    assert o["valor_final"] == o["valor_sem_iva"] == 1250 and o["estado_efatura"] == "Isento IVA"
+
+
+@pytest.mark.parametrize("categoria", SUJEITAS_23)
+def test_custo_fixo_sujeito_a_23_por_omissao(con, categoria):
+    c = custos_fixos.criar(con, {"categoria": categoria, "valor_sem_iva": 450})
+    assert (c["taxa_iva"], c["valor_sem_iva"], c["valor_iva"], c["valor_final"]) == (23, 450, 103.5, 553.5)
+
+
+def test_custo_fixo_regime_escolhido_manda_sobre_a_categoria(cliente):
+    _viatura(cliente)
+    # valor C/ IVA: o servidor calcula o S/ IVA pelo método inverso
+    r = cliente.post("/api/custos-fixos", json={"categoria": "Leasing / ALD Viatura", "matricula": "12-AB-34",
+                                                "valor_final": 553.5, "taxa_iva": 23})
+    assert r.status_code == 201
+    c = r.json()
+    assert (c["valor_sem_iva"], c["valor_iva"], c["valor_final"]) == (450, 103.5, 553.5)
+    # leasing marcado à mão como isento
+    r = cliente.post("/api/custos-fixos", json={"categoria": "Leasing / ALD Viatura", "valor_sem_iva": 300,
+                                                "taxa_iva": 0})
+    assert (r.json()["taxa_iva"], r.json()["valor_final"]) == (0, 300)
+    # seguro (isento por omissão) passado a 23 %
+    r = cliente.post("/api/custos-fixos", json={"categoria": "Seguro Frota", "valor_sem_iva": 100, "taxa_iva": 23})
+    assert r.json()["valor_final"] == 123
+    # editar: passar de 23 % a isento, e depois a 23 % indicando o valor C/ IVA
+    r = cliente.put(f"/api/custos-fixos/{c['id']}", json={"taxa_iva": 0, "valor_sem_iva": 500})
+    assert (r.json()["taxa_iva"], r.json()["valor_iva"], r.json()["valor_final"]) == (0, 0, 500)
+    r = cliente.put(f"/api/custos-fixos/{c['id']}", json={"taxa_iva": 23, "valor_final": 615})
+    assert (r.json()["valor_sem_iva"], r.json()["valor_final"]) == (500, 615)
+    assert cliente.post("/api/custos-fixos", json={"categoria": "Outros Fixos", "valor_sem_iva": 1,
+                                                   "taxa_iva": 150}).status_code == 400
+
+
+def test_categoria_antiga_leasing_credito_continua_valida(tmp_path):
+    """BD da v4.0: CHECK com a categoria antiga 'Leasing / Crédito Viatura' (e '(TSU)' com parênteses)."""
+    antigas = ("'Salários / Ordenados','Segurança Social (TSU)','Leasing / Crédito Viatura','Seguro Frota',"
+               "'Instalações / Escritório','Outros Fixos'")
+    pasta = tmp_path / "dados"
+    pasta.mkdir()
+    c = sqlite3.connect(pasta / "transportes.db")
+    c.executescript(f"""
+    CREATE TABLE viaturas (matricula TEXT PRIMARY KEY, descricao TEXT, ativa INTEGER NOT NULL DEFAULT 1);
+    INSERT INTO viaturas VALUES ('GERAL','Geral',1), ('12-AB-34','Camião',1);
+    CREATE TABLE outros_gastos (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        matricula TEXT NOT NULL REFERENCES viaturas(matricula) ON UPDATE CASCADE,
+        data DATE NOT NULL,
+        categoria TEXT NOT NULL CHECK (categoria IN ('Portagens / Via Verde','Seguro','Outros',{antigas})),
+        descricao TEXT, valor_sem_iva REAL NOT NULL, taxa_iva REAL, valor_iva REAL, valor_final REAL,
+        estado_efatura TEXT NOT NULL DEFAULT 'Confirmada e-Fatura');
+    CREATE TABLE custos_fixos (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        matricula TEXT NOT NULL DEFAULT 'GERAL' REFERENCES viaturas(matricula) ON UPDATE CASCADE ON DELETE RESTRICT,
+        categoria TEXT NOT NULL CHECK (categoria IN ({antigas})),
+        descricao TEXT, valor_sem_iva REAL NOT NULL CHECK (valor_sem_iva >= 0), taxa_iva REAL NOT NULL DEFAULT 0.0,
+        valor_iva REAL, valor_final REAL,
+        dia_vencimento INTEGER NOT NULL DEFAULT 1 CHECK (dia_vencimento BETWEEN 1 AND 28),
+        ativo INTEGER NOT NULL DEFAULT 1, inicio TEXT, criado_em TEXT);
+    INSERT INTO custos_fixos (matricula, categoria, descricao, valor_sem_iva, taxa_iva, valor_iva, valor_final, inicio)
+        VALUES ('12-AB-34', 'Leasing / Crédito Viatura', 'Leasing camião', 450, 23, 103.5, 553.5, '2026-01');
+    INSERT INTO outros_gastos (matricula, data, categoria, valor_sem_iva, taxa_iva, valor_iva, valor_final)
+        VALUES ('12-AB-34', '2026-01-01', 'Leasing / Crédito Viatura', 450, 23, 103.5, 553.5);
+    """)
+    c.commit()
+    c.close()
+    db.configurar(pasta)
+    db.inicializar()
+    db.inicializar()
+    con = db.ligar()
+    try:
+        assert con.execute("SELECT COUNT(*) FROM custos_fixos").fetchone()[0] == 1
+        assert con.execute("SELECT COUNT(*) FROM outros_gastos").fetchone()[0] == 1
+        antigo = custos_fixos.listar(con)["itens"][0]
+        assert antigo["categoria"] == "Leasing / Crédito Viatura" and antigo["valor_final"] == 553.5
+        # o registo antigo pode ser editado mantendo a categoria, e gera meses normalmente
+        assert custos_fixos.editar(con, antigo["id"], {"descricao": "Leasing camião 2"})["categoria"] == antigo["categoria"]
+        assert custos_fixos.gerar_mes(con, 2026, 2)["criados"] == 1
+        # ...e pode passar para uma das categorias novas (que a BD migrada já aceita)
+        assert custos_fixos.editar(con, antigo["id"], {"categoria": "Leasing / ALD Viatura"})["taxa_iva"] == 23
+        assert custos_fixos.criar(con, {"categoria": "Crédito / Financiamento Viatura", "valor_sem_iva": 800})
+        con.execute("INSERT INTO outros_gastos (matricula, data, categoria, valor_sem_iva) "
+                    "VALUES ('GERAL','2026-03-01','Crédito / Financiamento Viatura',10)")
+        # mas já não se criam custos novos com a categoria antiga
+        with pytest.raises(ValueError):
+            custos_fixos.criar(con, {"categoria": "Leasing / Crédito Viatura", "valor_sem_iva": 1})
+        assert con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert con.execute("PRAGMA foreign_key_check").fetchall() == []
+    finally:
+        con.close()

@@ -12,6 +12,32 @@ from datetime import date, datetime
 from . import database as db
 from .calculos import arred, completar_valores, parse_numero
 
+# Por categoria: IVA por omissão, matrícula sugerida ("GERAL" ou "viatura") e exemplo da descrição.
+# Salários, TSU, prestações de crédito e seguros não têm IVA; leasing/ALD, rendas e serviços têm 23 %.
+REGRAS: dict[str, dict] = {
+    "Salários / Ordenados": {"taxa_iva": 0, "matricula": "GERAL",
+                             "exemplo": "ex: Salário Motorista João + Subsídio Alimentação"},
+    "Segurança Social (TSU)": {"taxa_iva": 0, "matricula": "GERAL",
+                               "exemplo": "ex: TSU Empresa - Motoristas e Gerência"},
+    "Leasing / ALD Viatura": {"taxa_iva": 23, "matricula": "viatura",
+                              "exemplo": "ex: Prestação Leasing / ALD Camião (Locadora)"},
+    "Crédito / Financiamento Viatura": {"taxa_iva": 0, "matricula": "viatura",
+                                        "exemplo": "ex: Prestação Crédito Bancário Camião"},
+    "Seguro Frota": {"taxa_iva": 0, "matricula": "viatura",
+                     "exemplo": "ex: Seguro Responsabilidade Civil / Frota (Apólice)"},
+    "Instalações / Escritório": {"taxa_iva": 23, "matricula": "GERAL",
+                                 "exemplo": "ex: Avença Contabilidade / Renda Escritório"},
+    "Outros Fixos": {"taxa_iva": 23, "matricula": None, "exemplo": "ex: Comunicações / Software de Gestão"},
+    # antiga (só aparece em registos de versões anteriores)
+    "Leasing / Crédito Viatura": {"taxa_iva": 23, "matricula": "viatura",
+                                  "exemplo": "Categoria antiga: escolha Leasing / ALD ou Crédito / Financiamento"},
+}
+
+
+def taxa_padrao(categoria: str) -> float:
+    return float(REGRAS.get(categoria, {}).get("taxa_iva", 0))
+
+
 CAMPOS = ("matricula", "categoria", "descricao", "valor_sem_iva", "taxa_iva", "valor_iva", "valor_final",
           "dia_vencimento", "ativo", "inicio")
 
@@ -63,9 +89,16 @@ def preparar(con: sqlite3.Connection, dados: dict, atual: dict | None = None) ->
     if not con.execute("SELECT 1 FROM viaturas WHERE matricula = ?", (m,)).fetchone():
         raise ValueError(f"A matrícula {m} não existe")
     categoria = base.get("categoria")
-    if categoria not in db.CATEGORIAS_FIXOS:
+    antiga_mantida = (atual is not None and categoria == atual.get("categoria")
+                      and categoria in db.CATEGORIAS_FIXOS_ANTIGAS)
+    if categoria not in db.CATEGORIAS_FIXOS and not antiga_mantida:
         raise ValueError("Categoria de custo fixo inválida")
+    # IVA: o indicado; num custo novo sem IVA indicado, o regime habitual da categoria
     taxa = parse_numero(base.get("taxa_iva"))
+    if taxa is None and atual is None:
+        taxa = taxa_padrao(categoria)
+    if taxa is not None and not 0 <= taxa <= 100:
+        raise ValueError("Taxa de IVA inválida")
     valores = completar_valores({
         "valor_sem_iva": base.get("valor_sem_iva"),
         "valor_final": base.get("valor_final"),
