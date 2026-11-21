@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 from calendar import monthrange
-from datetime import date
+from datetime import date, timedelta
 from random import Random
 
 from . import database as db
@@ -77,10 +77,17 @@ def carregar(con: sqlite3.Connection) -> dict:
 
             # faturação: 3 a 5 faturas
             for _ in range(rnd.randint(3, 5)):
+                emissao = dia()
+                venc = date.fromisoformat(emissao) + timedelta(days=db.PRAZO_PAGAMENTO_PADRAO)
+                # 3 em cada 4 faturas já vencidas foram pagas (no dia do vencimento); as outras ficam em atraso
+                paga = venc < hoje and n_fatura % 4 != 0
                 _inserir(con, "faturacao", {
-                    "matricula": m, "data": dia(), "cliente": rnd.choice(CLIENTES),
+                    "matricula": m, "data": emissao, "cliente": rnd.choice(CLIENTES),
                     "descricao": "Serviço de transporte", "num_fatura": f"FT {ano}/{n_fatura:04d}",
                     "valor_sem_iva": arred(rnd.uniform(1_100, 2_300)), "taxa_iva": 23,
+                    "prazo_dias": db.PRAZO_PAGAMENTO_PADRAO, "data_vencimento": venc.isoformat(),
+                    "estado_pagamento": "Paga" if paga else "Pendente",
+                    "data_recebimento": venc.isoformat() if paga else None,
                 })
                 n_fatura += 1
 

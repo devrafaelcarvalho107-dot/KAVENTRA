@@ -65,14 +65,15 @@ def test_demo_carregar_e_limpar(con):
     assert con.execute("SELECT COUNT(*) FROM faturacao").fetchone()[0] == 1  # dados reais intactos
 
 
-def test_excel_tem_7_folhas_e_formulas(con):
+def test_excel_tem_9_folhas_e_formulas(con):
     from app.excel import gerar_excel
 
     demo.carregar(con)
     from datetime import date
 
     wb = load_workbook(io.BytesIO(gerar_excel(con, date.today().year, None)))
-    assert wb.sheetnames == ["Resultados", "GASOLEO", "OFICINA", "FATURACAO", "OUTROS_GASTOS", "IUC", "IMPOSTOS"]
+    assert wb.sheetnames == ["Resultados", "GASOLEO", "OFICINA", "FATURACAO", "OUTROS_GASTOS", "IUC", "IMPOSTOS",
+                             "MANUTENCAO", "CUSTOS_FIXOS"]
     res = wb["Resultados"]
     assert str(res["C4"].value).startswith("=SUMIFS(")
     assert str(res["H4"].value) == "=C4-G4"

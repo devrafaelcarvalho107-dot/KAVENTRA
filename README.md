@@ -15,8 +15,13 @@ Funciona como aplicação web (PWA) servida a partir de um PC da empresa, que fi
 - **Faturas em Falta / Pedir 2ª Via**: despesas ainda por confirmar no e-Fatura, com lista pronta a copiar para pedir as faturas.
 - **IUC** (só administrador): calendário anual gerado a partir do mês da matrícula e do valor anual de cada viatura, cartões de Previsto / Pago / Pendente, cores (verde pago, amarelo a vencer em 30 dias, vermelho em atraso, cinzento agendado) e comprovativo de pagamento. Um IUC pago é lançado automaticamente em Outros Gastos ("IUC / Inspeção", isento de IVA); se voltar a Agendado ou for apagado, o lançamento é removido.
 - **Impostos** (só administrador): apuramento de IVA mensal ou trimestral (liquidado, dedutível confirmado, IVA retido por falta de fatura e saldo a entregar ou a recuperar) e estimativa de IRC do ano com taxas configuráveis.
-- **Exportação para Excel**: 7 folhas (Resultados, GASOLEO, OFICINA, FATURACAO, OUTROS_GASTOS, IUC, IMPOSTOS) com fórmulas dinâmicas (SUMIFS).
-- **Importação de CSV** do cartão de frota, com cabeçalho `Matrícula;DATA;Produto;Km;Quantidade;Valor S/IVA;Valor Final;Iva;Pr. Base;Pr. Acordado`. Os duplicados são ignorados e as viaturas novas são criadas automaticamente.
+- **Custos Fixos** (só administrador): salários, TSU, leasing, seguros, rendas, contabilidade… com valor mensal, IVA, dia do mês e mês de início. Cada mês é lançado **uma única vez** em Outros Gastos (automaticamente ao abrir o Painel, ou com o botão **"Gerar Custos Fixos do Mês"**). O lançamento fica editável nesse mês e conta para o resultado, €/km, IVA e IRC.
+- **Cobranças**: cada fatura emitida tem prazo de pagamento (30 dias por omissão), data de vencimento automática, estado **Pendente / Paga** e data de recebimento. As faturas em atraso mostram o selo vermelho **"Vencida · N d"**, há o botão **"Marcar como Paga"** e o filtro **Todas / Pendentes / Vencidas / Pagas**. O Painel mostra a barra de **Tesouraria** (S/IVA): Recebido em Caixa, Por Receber Dentro do Prazo e Faturas Vencidas em Atraso, com alerta quando há faturas vencidas.
+- **QR Code das faturas (AT)**: o botão **"📷 Ler QR Code da Fatura (AT)"** nos formulários de Gasóleo, Oficina e Outros Gastos lê o código com a câmara (BarcodeDetector, ou jsQR nos browsers sem suporte) ou a partir de uma fotografia. Preenche data, NIF do emitente, nº do documento/ATCUD, valor sem IVA (I2+I3+I5+I7…), IVA (N), total (O) e marca a despesa como **Confirmada e-Fatura**. O servidor volta a validar o QR.
+- **Importar Extratos (CSV / Excel)**: Via Verde / Portagens, Cartão Frota / Gasóleo ou CSV Personalizado (para qualquer separador). As colunas são reconhecidas automaticamente e confirmadas numa pré-visualização antes de gravar. As linhas repetidas são bloqueadas por uma impressão digital (`import_hash`) e o resultado indica "X registos importados com sucesso, Y duplicados ignorados, Z matrículas desconhecidas".
+- **Manutenção preventiva**: planos por viatura (ex.: óleo a cada 30 000 km) com os **km restantes** calculados a partir da última leitura de km. Alerta amarelo a 2 500 km ou menos e vermelho quando passa o limite, no Painel e no separador Manutenção. Ao gravar uma fatura de oficina com km pode marcar **"Atualizar plano de manutenção com esta quilometragem"**.
+- **Exportação para Excel**: 9 folhas (Resultados, GASOLEO, OFICINA, FATURACAO com estado do pagamento e vencimento, OUTROS_GASTOS, IUC, IMPOSTOS, MANUTENCAO, CUSTOS_FIXOS) com fórmulas dinâmicas (SUMIFS).
+- **Importação de CSV** do cartão de frota em Definições, com cabeçalho `Matrícula;DATA;Produto;Km;Quantidade;Valor S/IVA;Valor Final;Iva;Pr. Base;Pr. Acordado`. Os duplicados são ignorados e as viaturas novas são criadas automaticamente.
 - **Backups**: diário automático em `dados/backups/` e backup manual completo (base de dados + fotografias) num ZIP, para uma pasta à escolha (ex.: OneDrive).
 - **Dados de exemplo** que se carregam e limpam com um botão, sem mexer nos dados reais.
 
@@ -41,9 +46,12 @@ Clique com o botão direito no ícone **K**:
 | Iniciar com o Windows | Liga/desliga o arranque automático (atalho em `shell:startup`) |
 | Backup Manual Agora | Cria um ZIP com a base de dados e as fotografias |
 | Escolher Pasta de Backup… | Escolhe onde ficam os ZIP (ex.: pasta do OneDrive ou Google Drive) |
+| Abrir Log do Servidor | Abre `dados/servidor.log` no Bloco de Notas |
 | Sair / Parar Servidor | Para o servidor e o acesso pela Internet |
 
-Fechar o browser **não** para o servidor. Enquanto o KAVENTRA corre, o Windows não entra em suspensão (o ecrã pode desligar-se normalmente). O registo de erros fica em `dados/kaventra.log`.
+Fechar o browser **não** para o servidor. Enquanto o KAVENTRA corre, o Windows não entra em suspensão (o ecrã pode desligar-se normalmente).
+
+**Registo e vigilante (watchdog)**: arranques, erros, backups e falhas ficam em `dados/servidor.log`, com rotação automática (5 MB, 3 cópias antigas). A cada 60 segundos o vigilante confirma que `/api/health` responde no PC e no endereço público; depois de 2 falhas seguidas do endereço público reinicia o túnel sozinho e regista o ocorrido.
 
 ### Modo consola (alternativa)
 
@@ -117,7 +125,7 @@ Tudo fica **apenas no PC servidor**, na pasta `dados/`:
 | `dados/backups/` | Cópias diárias (`transportes_AAAA-MM-DD.db`) e ZIP manuais (se não escolher outra pasta) |
 | `dados/comprovativos/` | Fotografias e PDFs das faturas |
 | `dados/segredo.key` | Chave que assina as sessões |
-| `dados/kaventra.log` | Registo do servidor em segundo plano |
+| `dados/servidor.log` | Registo do servidor e do vigilante (rotação 5 MB × 3) |
 
 A pasta `dados/`, o `.env` e `bin/` estão no `.gitignore`. Os dados financeiros e as fotografias das faturas **nunca são enviados para o GitHub**. Mantenha o repositório **privado**.
 
@@ -135,6 +143,9 @@ Para restaurar: pare o servidor (ícone → Sair), extraia o ZIP do backup para 
 - **IVA a entregar** = IVA liquidado na faturação − IVA dedutível confirmado. O IVA de despesas em "Pedir 2ª Via" ou "Sem Fatura" fica retido (não dedutível) até a fatura ser confirmada no e-Fatura. Saldo negativo = crédito de IVA a recuperar.
 - **IRC estimado**: Lucro = Faturação S/IVA − todos os gastos S/IVA (incluindo o IUC pago). Taxa PME (15 %) sobre os primeiros 50 000 € e taxa normal (19 %) sobre o excedente, mais derrama municipal (0 a 1,5 %) sobre o lucro; lucro ≤ 0 não tem IRC. É uma estimativa de gestão: amortizações, salários, tributações autónomas e outros ajustamentos ficam para o contabilista.
 - A matrícula **GERAL** serve para despesas da empresa sem viatura (contabilidade, etc.) e só pode ser usada em Outros Gastos.
+- **Custos fixos**: entram em Outros Gastos no dia escolhido de cada mês (1 a 28), desde o mês de início e nunca em meses futuros. Cada mês fica ligado ao custo fixo (`custo_fixo_id` + `periodo_ref`), por isso abrir o Painel várias vezes não cria duplicados. Alterar o valor de um custo fixo só afeta os meses ainda não lançados. Os custos da matrícula GERAL entram no **€/km global** do Painel ("Incl. custos gerais"), mas não no €/km de cada viatura.
+- **Vencimento** = data da fatura + prazo (dias), a não ser que indique outra data. Uma fatura está **vencida** quando continua Pendente depois da data de vencimento. Na Tesouraria, "Recebido em Caixa" conta as faturas recebidas no período (pela data de recebimento) e as outras duas barras mostram tudo o que está por receber hoje, seja qual for a data da fatura.
+- **Manutenção**: km restantes = (km da última revisão + intervalo) − km atual, sendo o km atual a maior leitura registada em Gasóleo, Oficina ou no próprio plano.
 
 ## Testes
 
@@ -144,10 +155,13 @@ Para restaurar: pare o servidor (ícone → Sair), extraia o ZIP do backup para 
 
 Os testes usam uma base de dados temporária e nunca tocam na pasta `dados/` nem no `.env`. Cobrem cálculos de IVA, permissões por perfil, idempotência (`client_uuid`), €/km, alertas de prazos, o backup ZIP e o módulo fiscal: exclusão do IVA retido, dedução de 50 % nos ligeiros de passageiros, crédito de IVA, IRC abaixo e acima de 50 000 € com derrama, sincronização do IUC pago com Outros Gastos, geração do calendário, estados em atraso, comprovativos, folhas IUC/IMPOSTOS do Excel e migração de bases de dados antigas.
 
+Da v4: geração idempotente dos custos fixos e o seu efeito no resultado e no €/km, vencimento automático, "Marcar como Paga", filtros Vencidas/Pendentes/Pagas e tesouraria, leitura do QR Code AT (taxa única e mista) e confirmação e-Fatura, importação de extratos Via Verde, cartão frota (.xlsx) e personalizados com bloqueio de duplicados, km restantes e alertas de manutenção, atualização do plano a partir da oficina, rotas novas vedadas ao motorista, migração de uma base v2/v3 sem perda de dados, vigilante que reinicia o túnel após 2 falhas e as folhas novas do Excel.
+
 ## Estrutura
 
 ```
-app/                  Backend FastAPI (API, autenticação, cálculos, base de dados, túnel, backups, Excel)
+app/                  Backend FastAPI (API, autenticação, cálculos, base de dados, túnel, backups, Excel,
+                      custos fixos, extratos, QR Code AT, manutenção e vigilante)
 static/               Frontend PWA (HTML + Tailwind + Alpine.js + Chart.js, sem build)
 tests/                Testes pytest
 servidor_tray.py      Servidor em segundo plano com ícone junto ao relógio

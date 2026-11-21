@@ -115,6 +115,13 @@ class GestorTunel:
                 proc.kill()
         _definir(ativo=False)
 
+    def reiniciar(self) -> None:
+        """Usado pelo vigilante quando o endereço público deixa de responder."""
+        self.parar()
+        if self._thread is not None:
+            self._thread.join(timeout=15)
+        self.iniciar()
+
     def _arrancar(self) -> None:
         modo = (config.obter("KAVENTRA_TUNEL", "auto") or "auto").lower()
         _definir(tipo=None, url=None, fixo=False, ativo=False, aviso=None, erro=None)

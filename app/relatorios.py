@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 from calendar import monthrange
-from datetime import date
+from datetime import date, timedelta
 
 from . import database as db
 from .calculos import arred, consumo_medio, custo_por_km, km_percorridos, resumo_matricula
@@ -12,31 +12,47 @@ from .calculos import arred, consumo_medio, custo_por_km, km_percorridos, resumo
 TABELAS: dict[str, dict] = {
     "gasoleo": {
         "campos": ["matricula", "data", "produto", "km", "quantidade", "valor_sem_iva", "taxa_iva",
-                   "valor_iva", "valor_final", "preco_base", "preco_acordado"],
-        "texto": ["produto"],
+                   "valor_iva", "valor_final", "preco_base", "preco_acordado", "nif_emitente", "documento_ref"],
+        "texto": ["produto", "nif_emitente", "documento_ref"],
         "comprovativo": True,
     },
     "oficina": {
-        "campos": ["matricula", "data", "fornecedor", "descricao", "valor_sem_iva", "taxa_iva",
-                   "valor_iva", "valor_final", "estado_efatura"],
-        "texto": ["fornecedor", "descricao", "estado_efatura"],
+        "campos": ["matricula", "data", "fornecedor", "descricao", "km", "valor_sem_iva", "taxa_iva",
+                   "valor_iva", "valor_final", "estado_efatura", "nif_emitente", "documento_ref"],
+        "texto": ["fornecedor", "descricao", "estado_efatura", "nif_emitente", "documento_ref"],
         "comprovativo": True,
     },
     "faturacao": {
         "campos": ["matricula", "data", "cliente", "descricao", "num_fatura", "valor_sem_iva",
-                   "taxa_iva", "valor_iva", "valor_final"],
+                   "taxa_iva", "valor_iva", "valor_final", "prazo_dias", "data_vencimento",
+                   "estado_pagamento", "data_recebimento"],
         "texto": ["cliente", "descricao", "num_fatura"],
         "comprovativo": False,
     },
     "outros_gastos": {
         "campos": ["matricula", "data", "categoria", "descricao", "valor_sem_iva", "taxa_iva",
-                   "valor_iva", "valor_final", "estado_efatura"],
-        "texto": ["categoria", "descricao", "estado_efatura"],
+                   "valor_iva", "valor_final", "estado_efatura", "nif_emitente", "documento_ref"],
+        "texto": ["categoria", "descricao", "estado_efatura", "nif_emitente", "documento_ref"],
         "comprovativo": True,
     },
 }
 
 ESTADOS_PENDENTES = ("Pedir 2ª Via", "Sem Fatura")
+FILTROS_COBRANCA = ("Pendentes", "Vencidas", "Pagas")
+# vencimento efetivo de uma fatura (as linhas antigas/demonstração podem não ter data_vencimento)
+SQL_VENCIMENTO = "COALESCE(data_vencimento, date(data, '+' || COALESCE(prazo_dias, 30) || ' days'))"
+
+
+def vencimento(data: str, prazo_dias) -> str:
+    return (date.fromisoformat(str(data)[:10]) + timedelta(days=int(prazo_dias or 0))).isoformat()
+
+
+def _cobranca(item: dict, hoje: date) -> dict:
+    """Acrescenta vencida / dias_atraso a uma fatura emitida."""
+    venc = item.get("data_vencimento") or vencimento(item["data"], item.get("prazo_dias") or db.PRAZO_PAGAMENTO_PADRAO)
+    atraso = (hoje - date.fromisoformat(venc[:10])).days
+    vencida = item.get("estado_pagamento", "Pendente") != "Paga" and atraso > 0
+    return {**item, "data_vencimento": venc, "vencida": vencida, "dias_atraso": atraso if vencida else 0}
 
 
 def periodo(ano: int, mes: int | None) -> tuple[str, str]:
@@ -58,8 +74,10 @@ def listar(
     data_fim: str | None = None,
     q: str | None = None,
     estado: str | None = None,
+    hoje: date | None = None,
 ) -> list[dict]:
     cfg = TABELAS[tabela]
+    hoje = hoje or date.today()
     where, args = [], []
     if matricula:
         where.append("matricula = ?")
@@ -73,6 +91,16 @@ def listar(
     if estado and "estado_efatura" in cfg["campos"]:
         where.append("estado_efatura = ?")
         args.append(estado)
+    if estado and tabela == "faturacao":
+        if estado not in FILTROS_COBRANCA:
+            raise ValueError("Filtro inválido (Pendentes, Vencidas ou Pagas)")
+        if estado == "Pagas":
+            where.append("estado_pagamento = 'Paga'")
+        else:
+            where.append("estado_pagamento != 'Paga'")
+            if estado == "Vencidas":
+                where.append(f"{SQL_VENCIMENTO} < ?")
+                args.append(hoje.isoformat())
     if q:
         campos = ["matricula", *cfg["texto"]]
         where.append("(" + " OR ".join(f"COALESCE({c},'') LIKE ?" for c in campos) + ")")
@@ -81,7 +109,36 @@ def listar(
     if where:
         sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY data DESC, id DESC"
-    return [dict(r) for r in con.execute(sql, args)]
+    itens = [dict(r) for r in con.execute(sql, args)]
+    if tabela == "faturacao":
+        itens = [_cobranca(i, hoje) for i in itens]
+    return itens
+
+
+def tesouraria(con: sqlite3.Connection, ini: str, fim: str, hoje: date | None = None) -> dict:
+    """Recebido no período (pela data de recebimento) e o que está por receber hoje (todas as datas).
+    Valores sem IVA, como o resto do Dashboard."""
+    hoje_s = (hoje or date.today()).isoformat()
+    rec = con.execute(
+        "SELECT COUNT(*) AS n, COALESCE(SUM(valor_sem_iva), 0) AS s, COALESCE(SUM(valor_final), 0) AS f "
+        "FROM faturacao WHERE estado_pagamento = 'Paga' AND COALESCE(data_recebimento, data) BETWEEN ? AND ?",
+        (ini, fim)).fetchone()
+    pend = con.execute(
+        f"SELECT {SQL_VENCIMENTO} < :h AS vencida, COUNT(*) AS n, COALESCE(SUM(valor_sem_iva), 0) AS s, "
+        "COALESCE(SUM(valor_final), 0) AS f FROM faturacao WHERE estado_pagamento != 'Paga' GROUP BY 1",
+        {"h": hoje_s}).fetchall()
+    grupos = {bool(r["vencida"]): r for r in pend}
+
+    def g(chave, campo):
+        r = grupos.get(chave)
+        return (r[campo] or 0) if r else 0
+
+    return {
+        "recebido": arred(rec["s"]), "recebido_final": arred(rec["f"]), "n_recebidas": rec["n"],
+        "por_receber": arred(g(False, "s")), "por_receber_final": arred(g(False, "f")), "n_por_receber": g(False, "n"),
+        "vencidas": arred(g(True, "s")), "vencidas_final": arred(g(True, "f")), "n_vencidas": g(True, "n"),
+        "alerta": g(True, "n") > 0,
+    }
 
 
 def _somas(con: sqlite3.Connection, tabela: str, ini: str, fim: str) -> dict[str, float]:
@@ -167,6 +224,7 @@ def dashboard(con: sqlite3.Connection, ano: int, mes: int | None) -> dict:
     com_km = [ln for ln in linhas if ln["km_percorridos"]]
     km_total = sum(ln["km_percorridos"] for ln in com_km)
     gastos_com_km = arred(sum(ln["total_gastos"] for ln in com_km))
+    from . import manutencao  # import local: manutencao depende de database apenas
     return {
         "ano": int(ano),
         "mes": int(mes) if mes else None,
@@ -182,9 +240,13 @@ def dashboard(con: sqlite3.Connection, ano: int, mes: int | None) -> dict:
             "outros": tot["outros"],
             "km_total": km_total or None,
             "custo_km": custo_por_km(gastos_com_km, km_total),
+            # inclui custos de estrutura (GERAL, salários, seguros...) repartidos pelos km da frota
+            "custo_km_global": custo_por_km(tot["total_gastos"], km_total),
         },
         "linhas": linhas,
         "alertas": alertas_prazos(con),
+        "tesouraria": tesouraria(con, ini, fim),
+        "alertas_manutencao": manutencao.alertas(con),
     }
 
 

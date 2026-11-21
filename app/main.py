@@ -2,24 +2,29 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import mimetypes
 import re
 import sqlite3
 import uuid
 from contextlib import asynccontextmanager, contextmanager
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
-from fastapi import Body, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import auth
+from . import custos_fixos
 from . import database as db
 from . import demo
 from . import excel
+from . import extratos
 from . import fiscal
 from . import importacao
+from . import manutencao
+from . import qr_at
 from . import relatorios as rel
 from . import tunel
 from .calculos import (
@@ -65,7 +70,7 @@ async def lifespan(_app: FastAPI):
         tarefa.cancel()
 
 
-app = FastAPI(title="KAVENTRA", version="2.1.0", lifespan=lifespan)
+app = FastAPI(title="KAVENTRA", version="4.0.0", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -190,6 +195,11 @@ def config():
         "produtos": list(db.PRODUTOS),
         "estados_oficina": list(db.ESTADOS_OFICINA),
         "categorias_outros": list(db.CATEGORIAS_OUTROS),
+        "categorias_fixos": list(db.CATEGORIAS_FIXOS),
+        "estados_pagamento": list(db.ESTADOS_PAGAMENTO),
+        "prazo_pagamento_padrao": db.PRAZO_PAGAMENTO_PADRAO,
+        "servicos_manutencao": list(manutencao.SERVICOS_SUGERIDOS),
+        "tipos_extrato": {k: v["nome"] for k, v in extratos.TIPOS.items()},
         "estados_outros": list(db.ESTADOS_OUTROS),
         "tipos_viatura": list(db.TIPOS_VIATURA),
         "prestacoes_iuc": list(db.PRESTACOES_IUC),
@@ -339,6 +349,20 @@ def preparar_registo(con: sqlite3.Connection, tabela: str, dados: dict, atual: d
     base.update(entrada)
     reg = {k: base.get(k) for k in cfg["campos"]}
 
+    qr = None
+    if dados.get("qr_at") and tabela in ("gasoleo", "oficina", "outros_gastos"):
+        # Fatura lida pelo QR Code da AT: os valores do documento prevalecem sobre o formulário
+        qr = qr_at.interpretar(str(dados["qr_at"]))
+        reg.update(data=qr["data"], valor_sem_iva=qr["valor_sem_iva"], valor_final=None,
+                   taxa_iva=qr["taxa_iva"], nif_emitente=qr["nif_emitente"],
+                   documento_ref=qr["referencia"])
+        if "estado_efatura" in reg:
+            reg["estado_efatura"] = qr["estado_efatura"]
+        if tabela == "oficina" and not _texto(reg.get("fornecedor")):
+            reg["fornecedor"] = f"NIF {qr['nif_emitente']}"
+        if "descricao" in reg and qr["referencia"] and qr["referencia"] not in (reg.get("descricao") or ""):
+            reg["descricao"] = " · ".join(p for p in (_texto(reg.get("descricao")), qr["referencia"]) if p)
+
     m = db.normalizar_matricula(reg.get("matricula"))
     if not m:
         raise ValueError("Indique a matrícula")
@@ -382,9 +406,37 @@ def preparar_registo(con: sqlite3.Connection, tabela: str, dados: dict, atual: d
             raise ValueError("Estado e-Fatura inválido")
         if reg["estado_efatura"] == "Isento IVA" and reg.get("taxa_iva") is None:
             reg["taxa_iva"] = 0.0
+    elif tabela == "faturacao":
+        _preparar_cobranca(reg, atual)
 
     reg = completar_valores(reg)
+    if qr:  # manter os cêntimos exatos do documento (faturas com várias taxas)
+        reg["valor_iva"], reg["valor_final"] = qr["valor_iva"], qr["valor_final"]
     return {k: reg[k] for k in cfg["campos"]}
+
+
+def _preparar_cobranca(reg: dict, atual: dict | None) -> None:
+    """Prazo de pagamento, vencimento automático e estado (Pendente / Paga)."""
+    prazo = parse_numero(reg.get("prazo_dias"))
+    prazo = db.PRAZO_PAGAMENTO_PADRAO if prazo is None else int(prazo)
+    if not 0 <= prazo <= 365:
+        raise ValueError("O prazo de pagamento tem de estar entre 0 e 365 dias")
+    reg["prazo_dias"] = prazo
+    venc = reg.get("data_vencimento")
+    mudou = atual is not None and (atual.get("data") != reg["data"] or atual.get("prazo_dias") != prazo)
+    if venc in (None, "") or (mudou and venc == atual.get("data_vencimento")):
+        reg["data_vencimento"] = rel.vencimento(reg["data"], prazo)
+    else:
+        reg["data_vencimento"] = parse_data(venc)
+    estado = reg.get("estado_pagamento") or "Pendente"
+    if estado not in db.ESTADOS_PAGAMENTO:
+        raise ValueError("Estado de pagamento inválido (Pendente ou Paga)")
+    reg["estado_pagamento"] = estado
+    if estado == "Paga":
+        rec = reg.get("data_recebimento")
+        reg["data_recebimento"] = parse_data(rec) if rec else date.today().isoformat()
+    else:
+        reg["data_recebimento"] = None
 
 
 def _obter(con: sqlite3.Connection, tabela: str, id_: int) -> dict:
@@ -472,11 +524,22 @@ def criar_registo(tabela: str, request: Request, dados: dict = Body(...)):
             if uid and (existente := _por_uuid(con, tabela, uid)):
                 return _ja_existe(existente, perfil)
             raise
-        return {**_obter(con, tabela, cur.lastrowid), "duplicado": False}
+        planos = _atualizar_planos(con, tabela, dados, reg, perfil)
+        return {**_obter(con, tabela, cur.lastrowid), "duplicado": False, "planos_atualizados": planos}
+
+
+def _atualizar_planos(con: sqlite3.Connection, tabela: str, dados: dict, reg: dict, perfil: str) -> list[int]:
+    """Oficina: o administrador pode marcar planos de manutenção como feitos nestes km."""
+    ids = dados.get("atualizar_planos")
+    if tabela != "oficina" or not ids or perfil != "admin":
+        return []
+    if not isinstance(ids, list):
+        raise ValueError("atualizar_planos tem de ser uma lista")
+    return manutencao.registar_revisao(con, ids, reg["matricula"], reg.get("km"), reg["data"])
 
 
 @app.put("/api/registos/{tabela}/{id_}")
-def editar_registo(tabela: str, id_: int, dados: dict = Body(...)):
+def editar_registo(tabela: str, id_: int, request: Request, dados: dict = Body(...)):
     _tabela(tabela)
     with conexao() as con:
         atual = _obter(con, tabela, id_)
@@ -485,7 +548,25 @@ def editar_registo(tabela: str, id_: int, dados: dict = Body(...)):
             f"UPDATE {tabela} SET {', '.join(f'{c} = ?' for c in reg)}, demo = 0 WHERE id = ?",
             [*reg.values(), id_],
         )
-        return _obter(con, tabela, id_)
+        planos = _atualizar_planos(con, tabela, dados, reg, _perfil(request))
+        return {**_obter(con, tabela, id_), "planos_atualizados": planos}
+
+
+@app.post("/api/faturacao/{id_}/pagar")
+def marcar_paga(id_: int, dados: dict | None = Body(None)):
+    """Marcar como Paga (data de recebimento = hoje, salvo indicação)."""
+    rec = (dados or {}).get("data_recebimento")
+    with conexao() as con:
+        _obter(con, "faturacao", id_)
+        data_rec = parse_data(rec) if rec else date.today().isoformat()
+        con.execute("UPDATE faturacao SET estado_pagamento = 'Paga', data_recebimento = ?, demo = 0 WHERE id = ?",
+                    (data_rec, id_))
+        return rel._cobranca(_obter(con, "faturacao", id_), date.today())
+
+
+@app.post("/api/qr-at/interpretar")
+def interpretar_qr(dados: dict = Body(...)):
+    return qr_at.interpretar(str(dados.get("texto") or ""))
 
 
 @app.delete("/api/registos/{tabela}/{id_}")
@@ -654,7 +735,8 @@ def guardar_configuracoes(dados: dict = Body(...)):
 @app.get("/api/dashboard")
 def dashboard(ano: int = Query(...), mes: int | None = None):
     with conexao() as con:
-        return rel.dashboard(con, ano, mes or None)
+        gerados = custos_fixos.gerar_periodo(con, ano, mes or None)
+        return {**rel.dashboard(con, ano, mes or None), "custos_fixos_gerados": gerados["criados"]}
 
 
 @app.get("/api/alertas")
@@ -700,6 +782,7 @@ def calcular_iva(valor: str, taxa: str | None = None, modo: str = "sem_iva"):
 def exportar_excel(ano: int = Query(...), mes: int | None = None):
     mes = mes or None
     with conexao() as con:
+        custos_fixos.gerar_periodo(con, ano, mes)
         conteudo = excel.gerar_excel(con, ano, mes)
     nome = f"KAVENTRA_{ano}-{mes:02d}.xlsx" if mes else f"KAVENTRA_{ano}.xlsx"
     return Response(
@@ -707,6 +790,109 @@ def exportar_excel(ano: int = Query(...), mes: int | None = None):
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{nome}"'},
     )
+
+
+async def _ler_extrato(ficheiro: UploadFile) -> bytes:
+    conteudo = await ficheiro.read(MAX_UPLOAD + 1)
+    if len(conteudo) > MAX_UPLOAD:
+        raise HTTPException(413, "O ficheiro excede 20 MB")
+    return conteudo
+
+
+def _mapa_json(mapeamento: str | None) -> dict | None:
+    if not mapeamento:
+        return None
+    try:
+        mapa = json.loads(mapeamento)
+    except json.JSONDecodeError:
+        raise ValueError("Mapeamento de colunas inválido") from None
+    if not isinstance(mapa, dict):
+        raise ValueError("Mapeamento de colunas inválido")
+    return mapa
+
+
+@app.post("/api/importar/extrato/analisar")
+async def analisar_extrato(ficheiro: UploadFile = File(...), tipo: str = Form(...),
+                           destino: str | None = Form(None), categoria: str | None = Form(None),
+                           mapeamento: str | None = Form(None)):
+    conteudo = await _ler_extrato(ficheiro)
+    with conexao() as con:
+        return extratos.processar(con, conteudo, ficheiro.filename or "", tipo, _mapa_json(mapeamento),
+                                  destino, categoria, gravar=False)
+
+
+@app.post("/api/importar/extrato/confirmar")
+async def confirmar_extrato(ficheiro: UploadFile = File(...), tipo: str = Form(...),
+                            mapeamento: str = Form(...), destino: str | None = Form(None),
+                            categoria: str | None = Form(None)):
+    conteudo = await _ler_extrato(ficheiro)
+    with conexao() as con:
+        r = extratos.processar(con, conteudo, ficheiro.filename or "", tipo, _mapa_json(mapeamento),
+                               destino, categoria, gravar=True)
+        if r["em_falta"]:
+            raise ValueError("Faltam colunas obrigatórias: " + ", ".join(r["em_falta"]))
+        return r
+
+
+# ---------------------------------------------------------------- custos fixos (só administrador)
+@app.get("/api/custos-fixos")
+def listar_custos_fixos():
+    with conexao() as con:
+        return custos_fixos.listar(con)
+
+
+@app.post("/api/custos-fixos", status_code=201)
+def criar_custo_fixo(dados: dict = Body(...)):
+    with conexao() as con:
+        return custos_fixos.criar(con, dados)
+
+
+@app.post("/api/custos-fixos/gerar")
+def gerar_custos_fixos(dados: dict = Body(...)):
+    ano, mes = parse_numero(dados.get("ano")), parse_numero(dados.get("mes"))
+    if ano is None or not 2000 <= ano <= 2100 or mes is None:
+        raise ValueError("Indique o ano e o mês")
+    with conexao() as con:
+        return custos_fixos.gerar_mes(con, int(ano), int(mes))
+
+
+@app.put("/api/custos-fixos/{id_}")
+def editar_custo_fixo(id_: int, dados: dict = Body(...)):
+    with conexao() as con:
+        return custos_fixos.editar(con, id_, dados)
+
+
+@app.delete("/api/custos-fixos/{id_}")
+def apagar_custo_fixo(id_: int):
+    with conexao() as con:
+        custos_fixos.apagar(con, id_)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- manutenção (só administrador)
+@app.get("/api/manutencao")
+def listar_manutencao(matricula: str | None = None):
+    with conexao() as con:
+        return {"itens": manutencao.listar(con, matricula), "limiar_aviso_km": manutencao.LIMIAR_AVISO_KM}
+
+
+@app.post("/api/manutencao", status_code=201)
+def criar_manutencao(dados: dict = Body(...)):
+    with conexao() as con:
+        return manutencao.criar(con, dados)
+
+
+@app.put("/api/manutencao/{id_}")
+def editar_manutencao(id_: int, dados: dict = Body(...)):
+    with conexao() as con:
+        return manutencao.editar(con, id_, dados)
+
+
+@app.delete("/api/manutencao/{id_}")
+def apagar_manutencao(id_: int):
+    with conexao() as con:
+        manutencao.apagar(con, id_)
+    return {"ok": True}
 
 
 @app.post("/api/importar/gasoleo-csv")

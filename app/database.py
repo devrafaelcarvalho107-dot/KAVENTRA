@@ -17,13 +17,25 @@ BACKUPS_A_MANTER = 30
 
 PRODUTOS = ("Gasóleo", "AdBlue")
 ESTADOS_OFICINA = ("Confirmada e-Fatura", "Pedir 2ª Via", "Sem Fatura")
+CATEGORIAS_FIXOS = (
+    "Salários / Ordenados",
+    "Segurança Social (TSU)",
+    "Leasing / Crédito Viatura",
+    "Seguro Frota",
+    "Instalações / Escritório",
+    "Outros Fixos",
+)
 CATEGORIAS_OUTROS = (
     "Portagens / Via Verde",
     "Seguro",
     "IUC / Inspeção",
     "Lavagem / Consumíveis",
     "Outros",
+    *CATEGORIAS_FIXOS,  # os custos fixos mensais são lançados em Outros Gastos
 )
+CATEGORIA_PORTAGENS = "Portagens / Via Verde"
+ESTADOS_PAGAMENTO = ("Pendente", "Paga")
+PRAZO_PAGAMENTO_PADRAO = 30
 ESTADOS_OUTROS = ("Confirmada e-Fatura", "Pedir 2ª Via", "Isento IVA")
 TABELAS_REGISTOS = ("gasoleo", "oficina", "faturacao", "outros_gastos")
 PRAZOS_VIATURA = {
@@ -62,6 +74,22 @@ COLUNAS_NOVAS = {
     },
     **{t: {"client_uuid": "TEXT", "criado_por": "TEXT", "criado_em": "TEXT"} for t in TABELAS_REGISTOS},
 }
+# v4: cobranças, custos fixos, QR Code AT, importação de extratos e km na oficina
+COLUNAS_V4 = {
+    "faturacao": {
+        "prazo_dias": f"INTEGER DEFAULT {PRAZO_PAGAMENTO_PADRAO}",
+        "data_vencimento": "DATE",
+        "estado_pagamento": "TEXT NOT NULL DEFAULT 'Pendente' CHECK (estado_pagamento IN ('Pendente', 'Paga'))",
+        "data_recebimento": "DATE",
+    },
+    "outros_gastos": {"custo_fixo_id": "INTEGER", "periodo_ref": "TEXT", "import_hash": "TEXT",
+                      "nif_emitente": "TEXT", "documento_ref": "TEXT"},
+    "gasoleo": {"import_hash": "TEXT", "nif_emitente": "TEXT", "documento_ref": "TEXT"},
+    "oficina": {"km": "INTEGER CHECK (km IS NULL OR km >= 0)", "import_hash": "TEXT",
+                "nif_emitente": "TEXT", "documento_ref": "TEXT"},
+}
+for _t, _cols in COLUNAS_V4.items():
+    COLUNAS_NOVAS.setdefault(_t, {}).update(_cols)
 
 
 def _lista_sql(valores: tuple[str, ...]) -> str:
@@ -152,12 +180,38 @@ CREATE TABLE IF NOT EXISTS iuc_registos (
     UNIQUE (matricula, ano, prestacao)
 );
 
+CREATE TABLE IF NOT EXISTS custos_fixos (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    matricula      TEXT NOT NULL DEFAULT 'GERAL' REFERENCES viaturas(matricula) ON UPDATE CASCADE ON DELETE RESTRICT,
+    categoria      TEXT NOT NULL CHECK (categoria IN ({_lista_sql(CATEGORIAS_FIXOS)})),
+    descricao      TEXT,
+    valor_sem_iva  REAL NOT NULL CHECK (valor_sem_iva >= 0),
+    taxa_iva       REAL NOT NULL DEFAULT 0.0,
+    valor_iva      REAL,
+    valor_final    REAL,
+    dia_vencimento INTEGER NOT NULL DEFAULT 1 CHECK (dia_vencimento BETWEEN 1 AND 28),
+    ativo          INTEGER NOT NULL DEFAULT 1,
+    inicio         TEXT,
+    criado_em      TEXT
+);
+
+CREATE TABLE IF NOT EXISTS manutencao_planos (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    matricula           TEXT NOT NULL REFERENCES viaturas(matricula) ON UPDATE CASCADE ON DELETE CASCADE,
+    tipo_servico        TEXT NOT NULL,
+    km_ultima_revisao   INTEGER NOT NULL CHECK (km_ultima_revisao >= 0),
+    data_ultima_revisao DATE,
+    intervalo_km        INTEGER NOT NULL CHECK (intervalo_km > 0),
+    notas               TEXT
+);
+
 CREATE TABLE IF NOT EXISTS configuracoes (
     chave TEXT PRIMARY KEY,
     valor TEXT
 );
 
 CREATE INDEX IF NOT EXISTS ix_iuc_ano ON iuc_registos(ano, data_limite);
+CREATE INDEX IF NOT EXISTS ix_manutencao_mat ON manutencao_planos(matricula);
 CREATE INDEX IF NOT EXISTS ix_gasoleo_mat_data   ON gasoleo(matricula, data);
 CREATE INDEX IF NOT EXISTS ix_oficina_mat_data   ON oficina(matricula, data);
 CREATE INDEX IF NOT EXISTS ix_faturacao_mat_data ON faturacao(matricula, data);
@@ -216,8 +270,45 @@ def inicializar() -> None:
         con.close()
 
 
+def _alargar_categorias_outros(con: sqlite3.Connection) -> None:
+    """Bases de dados antigas: a restrição CHECK de outros_gastos.categoria não conhece as categorias
+    dos custos fixos. O SQLite não altera restrições, por isso a tabela é reconstruída (procedimento
+    oficial de 12 passos) numa transação, com verificação do número de linhas antes de confirmar."""
+    row = con.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'outros_gastos'").fetchone()
+    if not row or all(c in row[0] for c in CATEGORIAS_FIXOS):
+        return
+    novo_sql, n = re.subn(r"categoria\s+IN\s*\([^)]*\)", f"categoria IN ({_lista_sql(CATEGORIAS_OUTROS)})", row[0])
+    if n != 1:
+        raise RuntimeError("Não foi possível migrar a tabela outros_gastos (esquema inesperado)")
+    novo_sql = re.sub(r"^CREATE TABLE( IF NOT EXISTS)?\s+[\"']?outros_gastos[\"']?", "CREATE TABLE outros_gastos_v4",
+                      novo_sql, count=1)
+    indices = [r[0] for r in con.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'outros_gastos' AND sql IS NOT NULL")]
+    colunas = ", ".join(r[1] for r in con.execute("PRAGMA table_info(outros_gastos)"))
+    con.commit()
+    con.execute("PRAGMA foreign_keys = OFF")  # só tem efeito fora de transações
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        antes = con.execute("SELECT COUNT(*) FROM outros_gastos").fetchone()[0]
+        con.execute(novo_sql)
+        con.execute(f"INSERT INTO outros_gastos_v4 ({colunas}) SELECT {colunas} FROM outros_gastos")
+        con.execute("DROP TABLE outros_gastos")
+        con.execute("ALTER TABLE outros_gastos_v4 RENAME TO outros_gastos")
+        for sql in indices:
+            con.execute(sql)
+        depois = con.execute("SELECT COUNT(*) FROM outros_gastos").fetchone()[0]
+        if antes != depois or con.execute("PRAGMA foreign_key_check").fetchall():
+            raise RuntimeError("Migração de outros_gastos abortada: verificação de integridade falhou")
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.execute("PRAGMA foreign_keys = ON")
+
+
 def migrar(con: sqlite3.Connection) -> None:
-    """Acrescenta as colunas novas e os índices de idempotência (client_uuid)."""
+    """Acrescenta as colunas novas e os índices de idempotência (client_uuid, custos fixos, importações)."""
     for tabela, colunas in COLUNAS_NOVAS.items():
         existentes = {r[1] for r in con.execute(f"PRAGMA table_info({tabela})")}
         for coluna, tipo in colunas.items():
@@ -228,6 +319,22 @@ def migrar(con: sqlite3.Connection) -> None:
             f"CREATE UNIQUE INDEX IF NOT EXISTS ux_{tabela}_client_uuid "
             f"ON {tabela}(client_uuid) WHERE client_uuid IS NOT NULL"
         )
+    _alargar_categorias_outros(con)
+    for tabela in ("gasoleo", "oficina", "outros_gastos"):
+        con.execute(
+            f"CREATE UNIQUE INDEX IF NOT EXISTS ux_{tabela}_import_hash "
+            f"ON {tabela}(import_hash) WHERE import_hash IS NOT NULL"
+        )
+    con.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_outros_custo_fixo_periodo "
+        "ON outros_gastos(custo_fixo_id, periodo_ref) WHERE custo_fixo_id IS NOT NULL"
+    )
+    # Faturas antigas sem vencimento: data da fatura + prazo (30 dias por omissão)
+    con.execute(
+        "UPDATE faturacao SET prazo_dias = COALESCE(prazo_dias, ?), "
+        "data_vencimento = date(data, '+' || COALESCE(prazo_dias, ?) || ' days') WHERE data_vencimento IS NULL",
+        (PRAZO_PAGAMENTO_PADRAO, PRAZO_PAGAMENTO_PADRAO),
+    )
 
 
 def normalizar_matricula(valor: str | None) -> str:

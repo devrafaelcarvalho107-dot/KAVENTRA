@@ -26,6 +26,7 @@ const TABELAS = {
     campos: [
       { campo: "fornecedor", titulo: "Fornecedor" },
       { campo: "descricao", titulo: "Descrição" },
+      { campo: "km", titulo: "Km (conta-quilómetros)", tipo: "int" },
       { campo: "estado_efatura", titulo: "Estado e-Fatura", opcoes: "estados_oficina" },
     ],
     colunas: [
@@ -41,12 +42,18 @@ const TABELAS = {
       { campo: "cliente", titulo: "Cliente" },
       { campo: "descricao", titulo: "Descrição" },
       { campo: "num_fatura", titulo: "Nº Fatura" },
+      { campo: "prazo_dias", titulo: "Prazo de pagamento (dias)", tipo: "int" },
+      { campo: "data_vencimento", titulo: "Data de vencimento (vazio = data + prazo)", tipo: "date" },
+      { campo: "estado_pagamento", titulo: "Estado do pagamento", opcoes: "estados_pagamento" },
+      { campo: "data_recebimento", titulo: "Data de recebimento (se Paga)", tipo: "date" },
     ],
+    cobranca: true,
     colunas: [
       { campo: "data", titulo: "Data", tipo: "data" }, { campo: "matricula", titulo: "Matrícula" },
       { campo: "cliente", titulo: "Cliente" }, { campo: "num_fatura", titulo: "Nº Fatura" },
       { campo: "descricao", titulo: "Descrição" }, { campo: "valor_sem_iva", titulo: "S/IVA", tipo: "eur" },
       { campo: "valor_final", titulo: "Final", tipo: "eur" },
+      { campo: "data_vencimento", titulo: "Vencimento", tipo: "data" }, { campo: "estado_pagamento", titulo: "Pagamento" },
     ],
   },
   outros_gastos: {
@@ -66,6 +73,11 @@ const TABELAS = {
 };
 
 const TIPOS_MOTORISTA = ["gasoleo", "oficina", "outros_gastos"];
+const TIPOS_QR = ["gasoleo", "oficina", "outros_gastos"];
+const FILTROS_COBRANCA = [
+  { v: "", n: "Todas" }, { v: "Pendentes", n: "Pendentes" }, { v: "Vencidas", n: "Vencidas" }, { v: "Pagas", n: "Pagas" },
+];
+const JSQR_URL = "https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js";
 const TABS_MOTORISTA = [{ id: "meus", nome: "Os meus registos" }];
 const TABS = [
   { id: "dashboard", nome: "Painel" },
@@ -73,9 +85,12 @@ const TABS = [
   { id: "oficina", nome: "Oficina" },
   { id: "faturacao", nome: "Faturação" },
   { id: "outros_gastos", nome: "Outros Gastos" },
+  { id: "custos_fixos", nome: "Custos Fixos" },
   { id: "efatura", nome: "Faturas em Falta" },
+  { id: "manutencao", nome: "Manutenção" },
   { id: "iuc", nome: "IUC" },
   { id: "impostos", nome: "Impostos" },
+  { id: "importar", nome: "Importar Extratos" },
   { id: "definicoes", nome: "Definições" },
 ];
 
@@ -85,6 +100,103 @@ const fmtInt = new Intl.NumberFormat("pt-PT", { maximumFractionDigits: 0 });
 const fmt4 = new Intl.NumberFormat("pt-PT", { minimumFractionDigits: 3, maximumFractionDigits: 4 });
 
 let grafico = null; // fora do Alpine para não ser envolvido em Proxy
+const leitor = { stream: null, ativo: false, detetor: null, canvas: null }; // câmara do leitor de QR
+
+/** Interpreta o QR Code das faturas portuguesas (AT). Igual a app/qr_at.py (pré-visualização no telemóvel). */
+function interpretarQrAT(texto) {
+  const c = {};
+  for (const parte of String(texto || "").trim().split("*")) {
+    const i = parte.indexOf(":");
+    if (i > 0) c[parte.slice(0, i).trim().toUpperCase()] = parte.slice(i + 1).trim();
+  }
+  if (!c.A || !c.F || !c.O) throw new Error("Este QR Code não é de uma fatura portuguesa (faltam os campos A, F ou O)");
+  const num = (k) => {
+    if (c[k] === undefined || c[k] === "") return 0;
+    const n = Number(String(c[k]).replace(",", "."));
+    if (!Number.isFinite(n)) throw new Error(`Valor inválido no campo ${k} do QR Code`);
+    return n;
+  };
+  const f = c.F;
+  const data = `${f.slice(0, 4)}-${f.slice(4, 6)}-${f.slice(6, 8)}`;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(data) || Number.isNaN(Date.parse(data))) throw new Error("Data inválida no QR Code (campo F)");
+  const bases = ["I2", "I3", "I5", "I7", "J2", "J3", "J5", "J7", "K2", "K3", "K5", "K7", "L"];
+  let base = arred(bases.reduce((s, k) => s + num(k), 0));
+  const total = arred(num("O"));
+  const iva = arred(num("N") - num("M"));
+  if (base <= 0 && total > 0) base = arred(total - iva);
+  let taxa = 0, mista = false;
+  if (base > 0) {
+    const ef = iva / base * 100;
+    const legal = [0, 6, 13, 23].find((t) => Math.abs(ef - t) <= 0.15);
+    if (legal !== undefined) taxa = legal; else { taxa = arred(ef); mista = true; }
+  }
+  const partes = [c.G || c.D, c.H && c.H !== "0" ? `ATCUD ${c.H}` : ""].filter(Boolean);
+  return {
+    data, nif_emitente: c.A, documento: c.G || null, valor_sem_iva: base, valor_iva: iva, valor_final: total,
+    taxa_iva: taxa, taxa_mista: mista, estado_efatura: "Confirmada e-Fatura", referencia: partes.join(" · ") || null,
+  };
+}
+
+let _jsqr = null;
+function carregarJsQR() {
+  if (window.jsQR) return Promise.resolve(window.jsQR);
+  if (!_jsqr) {
+    _jsqr = new Promise((ok, falha) => {
+      const sc = document.createElement("script");
+      sc.src = JSQR_URL;
+      sc.onload = () => (window.jsQR ? ok(window.jsQR) : falha(new Error("jsQR indisponível")));
+      sc.onerror = () => { _jsqr = null; falha(new Error("Sem ligação para carregar o leitor de QR")); };
+      document.head.appendChild(sc);
+    });
+  }
+  return _jsqr;
+}
+
+async function detetorNativo() {
+  if (leitor.detetor !== null) return leitor.detetor;
+  leitor.detetor = false;
+  try {
+    if ("BarcodeDetector" in window) {
+      const formatos = await window.BarcodeDetector.getSupportedFormats();
+      if (formatos.includes("qr_code")) leitor.detetor = new window.BarcodeDetector({ formats: ["qr_code"] });
+    }
+  } catch (_) { leitor.detetor = false; }
+  return leitor.detetor;
+}
+
+/** Lê um QR Code de um vídeo, imagem ou canvas. Devolve o texto ou null. */
+async function lerQrDe(fonte, largura, altura) {
+  const nativo = await detetorNativo();
+  if (nativo) {
+    try {
+      const r = await nativo.detect(fonte);
+      if (r.length) return r[0].rawValue;
+      return null;
+    } catch (_) { /* tenta com jsQR */ }
+  }
+  const jsQR = await carregarJsQR();
+  if (!leitor.canvas) leitor.canvas = document.createElement("canvas");
+  const escala = Math.min(1, 1280 / Math.max(largura, altura));
+  const cv = leitor.canvas;
+  cv.width = Math.round(largura * escala);
+  cv.height = Math.round(altura * escala);
+  const ctx = cv.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(fonte, 0, 0, cv.width, cv.height);
+  const img = ctx.getImageData(0, 0, cv.width, cv.height);
+  const r = jsQR(img.data, img.width, img.height, { inversionAttempts: "attemptBoth" });
+  return r ? r.data : null;
+}
+
+function pararCamara() {
+  leitor.ativo = false;
+  if (leitor.stream) leitor.stream.getTracks().forEach((t) => t.stop());
+  leitor.stream = null;
+}
+
+function novoExtrato() {
+  return { tipo: "via_verde", destino: "outros_gastos", categoria: "Outros", ficheiro: null, analise: null,
+    mapa: {}, aAnalisar: false, aGravar: false, resultado: null };
+}
 
 function hojeISO() {
   const d = new Date();
@@ -211,13 +323,14 @@ function formVazio(tabela = "gasoleo") {
   return {
     aberto: false, tabela, id: null, f: {}, modo: "sem_iva", valor: "", taxaModo: "23", taxaManual: "",
     ficheiro: null, preview: null, comprovativoAtual: null, aGuardar: false,
+    qr: null, qrInfo: null, planosSel: [],
   };
 }
 
 window.kaventra = function () {
   const hoje = new Date();
   return {
-    MESES, TABELAS,
+    MESES, TABELAS, FILTROS_COBRANCA, TIPOS_QR,
     tab: "dashboard",
     sessao: { verificada: false, auth_ativa: false, perfil: null },
     login: { password: "", erro: "", aEntrar: false },
@@ -232,7 +345,7 @@ window.kaventra = function () {
     anos: [hoje.getFullYear()],
     config: {},
     viaturas: [],
-    dash: { kpis: {}, linhas: [], alertas: [] },
+    dash: { kpis: {}, linhas: [], alertas: [], tesouraria: null, alertas_manutencao: [] },
     lista: { itens: [], total: 0, soma_sem_iva: 0, soma_final: 0 },
     filtros: { matricula: "", q: "", estado: "" },
     pendentes: { itens: [], total: 0, valor_sem_iva: 0 },
@@ -244,6 +357,12 @@ window.kaventra = function () {
     iucAno: hoje.getFullYear(),
     iuc: { itens: [], resumo: {} },
     iucForm: null,
+    custos: { itens: [], total_mensal_sem_iva: 0, total_mensal_final: 0 },
+    custoForm: null,
+    manut: { itens: [], limiar_aviso_km: 2500 },
+    manutForm: null,
+    extrato: novoExtrato(),
+    qr: { aberto: false, estado: "", erro: "", camara: false },
     impostos: { modo: "trimestral", periodo: String(Math.floor(hoje.getMonth() / 3) + 1), iva: null, irc: null, cfg: null },
     aviso: { texto: "", erro: false },
     _avisoTimer: null,
@@ -317,7 +436,7 @@ window.kaventra = function () {
       try { await api("/api/logout", { method: "POST" }); } catch (_) { /* */ }
       gravarLocal("kaventra.perfil", null);
       this.sessao.perfil = null;
-      this.dash = { kpis: {}, linhas: [], alertas: [] };
+      this.dash = { kpis: {}, linhas: [], alertas: [], tesouraria: null, alertas_manutencao: [] };
       this.lista = { itens: [], total: 0, soma_sem_iva: 0, soma_final: 0 };
     },
 
@@ -340,7 +459,20 @@ window.kaventra = function () {
         default: return v;
       }
     },
-    classeEstado(campo, v) {
+    celula(r, c) {
+      if (c.campo === "estado_pagamento") {
+        if (r.vencida) return `Vencida · ${r.dias_atraso} d`;
+        if (r.estado_pagamento === "Paga") return "Paga" + (r.data_recebimento ? " " + this.dataPT(r.data_recebimento) : "");
+        return r.estado_pagamento || "Pendente";
+      }
+      return this.formatar(r[c.campo], c.tipo);
+    },
+    classeEstado(campo, v, r) {
+      if (campo === "estado_pagamento") {
+        if (r && r.vencida) return "inline-block rounded-full px-2 py-0.5 text-xs font-bold bg-red-600 text-white whitespace-nowrap";
+        if (v === "Paga") return "inline-block rounded-full px-2 py-0.5 text-xs bg-green-100 text-green-800 whitespace-nowrap";
+        return "inline-block rounded-full px-2 py-0.5 text-xs bg-amber-100 text-amber-900 whitespace-nowrap";
+      }
       if (campo !== "estado_efatura") return "";
       if (v === "Sem Fatura") return "text-red-700 font-semibold";
       if (v === "Pedir 2ª Via") return "text-amber-700 font-semibold";
@@ -375,6 +507,8 @@ window.kaventra = function () {
         else if (id === "meus") await this.carregarMeus();
         else if (id === "iuc") await this.carregarIuc();
         else if (id === "impostos") await this.carregarImpostos();
+        else if (id === "custos_fixos") await this.carregarCustos();
+        else if (id === "manutencao") await this.carregarManutencao();
       } catch (e) { this.erro(e); }
     },
 
@@ -399,6 +533,7 @@ window.kaventra = function () {
 
     async carregarDashboard() {
       this.dash = await api("/api/dashboard?" + this.paramsPeriodo());
+      if (this.dash.custos_fixos_gerados) this.avisar(`${this.dash.custos_fixos_gerados} custo(s) fixo(s) lançado(s) automaticamente em Outros Gastos`);
       this.$nextTick(() => this.desenharGrafico());
     },
 
@@ -434,6 +569,30 @@ window.kaventra = function () {
       this.lista = await api(`/api/registos/${this.tab}?` + p);
     },
 
+    tesouraria() {
+      const t = this.dash.tesouraria || {};
+      const total = (t.recebido || 0) + (t.por_receber || 0) + (t.vencidas || 0);
+      const pct = (v) => (total > 0 ? Math.max(0, (v || 0) / total * 100) : 0);
+      return { ...t, total, p_recebido: pct(t.recebido), p_por_receber: pct(t.por_receber), p_vencidas: pct(t.vencidas) };
+    },
+
+    async verVencidas() {
+      this.filtros = { matricula: "", q: "", estado: "Vencidas" };
+      this.tab = "faturacao";
+      try { localStorage.setItem("kaventra.tab", "faturacao"); } catch (_) { /* */ }
+      try { await this.carregarLista(); } catch (e) { this.erro(e); }
+    },
+
+    async marcarPaga(r) {
+      const data = prompt(`Data do recebimento da fatura ${r.num_fatura || ""} (${this.eur(r.valor_final)}):`, hojeISO());
+      if (data === null) return;
+      try {
+        await api(`/api/faturacao/${r.id}/pagar`, json("POST", { data_recebimento: data || hojeISO() }));
+        this.avisar("Fatura marcada como paga");
+        await this.carregarLista();
+      } catch (e) { this.erro(e); }
+    },
+
     async carregarPendentes() {
       const p = this.filtros.matricula && this.tab === "efatura" ? "?matricula=" + encodeURIComponent(this.filtros.matricula) : "";
       this.pendentes = await api("/api/efatura/pendentes" + p);
@@ -446,11 +605,13 @@ window.kaventra = function () {
       this.form = formVazio(t);
       this.form.f = this.camposIniciais(t);
       this.form.aberto = true;
+      this.prepararPlanos();
     },
 
     camposIniciais(t) {
       const f = { matricula: "", data: hojeISO() };
       for (const c of TABELAS[t].campos) f[c.campo] = c.opcoes ? (this.config[c.opcoes] || [""])[0] : "";
+      if (t === "faturacao") f.prazo_dias = String(this.config.prazo_pagamento_padrao || 30);
       const ativas = this.viaturasPara(t);
       if (ativas.length === 1) f.matricula = ativas[0].matricula;
       return f;
@@ -461,7 +622,108 @@ window.kaventra = function () {
       this.form.tabela = t;
       this.form.f = { ...this.camposIniciais(t), data };
       if (this.viaturasPara(t).some((v) => v.matricula === matricula)) this.form.f.matricula = matricula;
+      this.form.planosSel = [];
+      if (this.form.qr && TIPOS_QR.includes(t)) this.aplicarQR(this.form.qr, false);
+      else { this.form.qr = null; this.form.qrInfo = null; }
+      this.prepararPlanos();
     },
+
+    // ------------------------------------------------ planos de manutenção no formulário da oficina
+    prepararPlanos() {
+      if (this.ehAdmin() && this.form.tabela === "oficina") this.carregarManutencao().catch(() => {});
+    },
+    planosDaViatura() {
+      if (this.form.tabela !== "oficina" || !this.ehAdmin()) return [];
+      return this.manut.itens.filter((p) => p.matricula === this.form.f.matricula);
+    },
+
+    // ------------------------------------------------ QR Code da fatura (AT)
+    async abrirQR() {
+      this.qr = { aberto: true, estado: "A abrir a câmara…", erro: "", camara: false };
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        this.qr.estado = "";
+        this.qr.erro = "Este endereço não permite usar a câmara em direto. Use \"Fotografar o QR Code\".";
+        return;
+      }
+      try {
+        leitor.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+      } catch (_) {
+        this.qr.estado = "";
+        this.qr.erro = "Sem acesso à câmara. Autorize a câmara ou use \"Fotografar o QR Code\".";
+        return;
+      }
+      if (!this.qr.aberto) return pararCamara();
+      const video = document.getElementById("qr-video");
+      video.srcObject = leitor.stream;
+      try { await video.play(); } catch (_) { /* */ }
+      this.qr.camara = true;
+      this.qr.estado = "Aponte a câmara ao QR Code da fatura";
+      leitor.ativo = true;
+      const ciclo = async () => {
+        if (!leitor.ativo) return;
+        try {
+          if (video.readyState >= 2 && video.videoWidth) {
+            const texto = await lerQrDe(video, video.videoWidth, video.videoHeight);
+            if (texto && leitor.ativo) return this.qrLido(texto);
+          }
+        } catch (e) {
+          this.qr.erro = e.message;
+        }
+        if (leitor.ativo) setTimeout(ciclo, 250);
+      };
+      ciclo();
+    },
+
+    fecharQR() {
+      pararCamara();
+      this.qr = { aberto: false, estado: "", erro: "", camara: false };
+    },
+
+    async lerQrFoto(ev) {
+      const f = ev.target.files && ev.target.files[0];
+      ev.target.value = "";
+      if (!f) return;
+      this.qr.erro = "";
+      this.qr.estado = "A procurar o QR Code na fotografia…";
+      try {
+        const img = await createImageBitmap(f, { imageOrientation: "from-image" });
+        const texto = await lerQrDe(img, img.width, img.height);
+        if (img.close) img.close();
+        if (!texto) throw new Error("Não foi encontrado nenhum QR Code. Tire a fotografia mais perto e com boa luz.");
+        this.qrLido(texto);
+      } catch (e) {
+        this.qr.estado = "";
+        this.qr.erro = e.message || "Não foi possível ler a fotografia";
+      }
+    },
+
+    qrLido(texto) {
+      try {
+        this.aplicarQR(texto, true);
+        this.fecharQR();
+      } catch (e) {
+        this.qr.erro = e.message;
+        if (this.qr.camara) setTimeout(() => { if (this.qr.aberto) { leitor.ativo = true; this.abrirQR(); } }, 1500);
+        pararCamara();
+      }
+    },
+
+    aplicarQR(texto, avisar) {
+      const q = interpretarQrAT(texto);
+      const fm = this.form;
+      fm.qr = texto;
+      fm.qrInfo = q;
+      fm.f.data = q.data;
+      fm.modo = "sem_iva";
+      fm.valor = String(q.valor_sem_iva).replace(".", ",");
+      if (q.taxa_iva === 23 || q.taxa_iva === 0) { fm.taxaModo = String(q.taxa_iva); fm.taxaManual = ""; }
+      else { fm.taxaModo = "manual"; fm.taxaManual = String(q.taxa_iva).replace(".", ","); }
+      if ("estado_efatura" in fm.f) fm.f.estado_efatura = q.estado_efatura;
+      if (fm.tabela === "oficina" && !fm.f.fornecedor) fm.f.fornecedor = `NIF ${q.nif_emitente}`;
+      if (avisar) this.avisar(`Fatura lida: ${this.eur(q.valor_final)} · NIF ${q.nif_emitente}`);
+    },
+
+    removerQR() { this.form.qr = null; this.form.qrInfo = null; },
 
     estadoMudou(campo) {
       if (campo === "estado_efatura" && this.form.f.estado_efatura === "Isento IVA") this.form.taxaModo = "0";
@@ -482,6 +744,7 @@ window.kaventra = function () {
       this.form.taxaManual = this.form.taxaModo === "manual" ? String(taxa).replace(".", ",") : "";
       this.form.comprovativoAtual = r.comprovativo_path || null;
       this.form.aberto = true;
+      this.prepararPlanos();
     },
 
     taxa() {
@@ -524,6 +787,11 @@ window.kaventra = function () {
       const dados = { ...fm.f, taxa_iva: t };
       for (const c of TABELAS[fm.tabela].campos) if (dados[c.campo] === "") dados[c.campo] = null;
       if (fm.modo === "final") dados.valor_final = v; else dados.valor_sem_iva = v;
+      if (fm.qr && TIPOS_QR.includes(fm.tabela)) dados.qr_at = fm.qr;
+      if (fm.tabela === "oficina" && fm.planosSel.length) {
+        if (lerNumero(fm.f.km) === null) return this.avisar("Indique os km para atualizar o plano de manutenção", true);
+        dados.atualizar_planos = [...fm.planosSel];
+      }
 
       fm.aGuardar = true;
       try {
@@ -532,7 +800,8 @@ window.kaventra = function () {
           // Edição (só administrador, com ligação ao PC)
           const reg = await api(`/api/registos/${fm.tabela}/${fm.id}`, json("PUT", dados));
           if (ficheiro) await this.enviarFicheiro(fm.tabela, reg.id, ficheiro);
-          this.avisar("Registo atualizado");
+          this.avisar("Registo atualizado" + (reg.planos_atualizados && reg.planos_atualizados.length
+            ? ` · ${reg.planos_atualizados.length} plano(s) de manutenção atualizado(s)` : ""));
           fm.aberto = false;
           await this.recarregarTudo();
           return;
@@ -912,6 +1181,197 @@ window.kaventra = function () {
         this.avisar("Taxas de IRC guardadas");
         await this.carregarImpostos();
       } catch (e) { this.erro(e); }
+    },
+
+    // ------------------------------------------------ custos fixos
+    async carregarCustos() { this.custos = await api("/api/custos-fixos"); },
+
+    mesGeracao() { return this.mes ? Number(this.mes) : new Date().getMonth() + 1; },
+
+    async gerarCustosMes() {
+      const mes = this.mesGeracao();
+      try {
+        const r = await api("/api/custos-fixos/gerar", json("POST", { ano: this.ano, mes }));
+        this.avisar(`${r.criados} custo(s) fixo(s) lançado(s) em Outros Gastos (${MESES[mes - 1]} ${this.ano})`
+          + (r.existentes ? ` · ${r.existentes} já estavam lançados` : ""));
+        await this.carregarCustos();
+      } catch (e) { this.erro(e); }
+    },
+
+    novoCusto() {
+      const h = new Date();
+      this.custoForm = {
+        id: null, matricula: this.config.matricula_geral || "GERAL", categoria: (this.config.categorias_fixos || [""])[0],
+        descricao: "", valor: "", taxa: "0", dia_vencimento: "1", ativo: true,
+        inicio: `${h.getFullYear()}-${String(h.getMonth() + 1).padStart(2, "0")}`, aGuardar: false,
+      };
+    },
+
+    editarCusto(c) {
+      this.custoForm = {
+        id: c.id, matricula: c.matricula, categoria: c.categoria, descricao: c.descricao || "",
+        valor: String(c.valor_sem_iva).replace(".", ","), taxa: String(c.taxa_iva).replace(".", ","),
+        dia_vencimento: String(c.dia_vencimento), ativo: !!c.ativo, inicio: c.inicio || "", aGuardar: false,
+      };
+    },
+
+    async guardarCusto() {
+      const f = this.custoForm;
+      const dados = {
+        matricula: f.matricula, categoria: f.categoria, descricao: f.descricao, valor_sem_iva: f.valor,
+        taxa_iva: f.taxa, dia_vencimento: f.dia_vencimento, ativo: f.ativo, inicio: f.inicio,
+      };
+      f.aGuardar = true;
+      try {
+        if (f.id) await api(`/api/custos-fixos/${f.id}`, json("PUT", dados));
+        else await api("/api/custos-fixos", json("POST", dados));
+        this.custoForm = null;
+        this.avisar(f.id ? "Custo fixo atualizado (os meses já lançados mantêm o valor)" : "Custo fixo adicionado");
+        await this.carregarCustos();
+      } catch (e) { this.erro(e); } finally { f.aGuardar = false; }
+    },
+
+    async alternarCusto(c) {
+      try {
+        await api(`/api/custos-fixos/${c.id}`, json("PUT", { ativo: !c.ativo }));
+        await this.carregarCustos();
+      } catch (e) { this.erro(e); }
+    },
+
+    async apagarCusto(c) {
+      if (!confirm(`Apagar o custo fixo "${c.descricao || c.categoria}"? Os meses já lançados ficam em Outros Gastos.`)) return;
+      try {
+        await api(`/api/custos-fixos/${c.id}`, { method: "DELETE" });
+        this.avisar("Custo fixo apagado");
+        await this.carregarCustos();
+      } catch (e) { this.erro(e); }
+    },
+
+    async verLancamentosFixos() {
+      this.filtros = { matricula: "", q: "", estado: "" };
+      await this.abrirTab("outros_gastos");
+    },
+
+    // ------------------------------------------------ manutenção preventiva
+    async carregarManutencao() { this.manut = await api("/api/manutencao"); },
+
+    classeManut(p) {
+      return { urgente: "bg-red-100 text-red-800 border-red-500", aviso: "bg-amber-100 text-amber-900 border-amber-400" }[p.alerta]
+        || "bg-green-50 text-green-800 border-green-500";
+    },
+    textoManut(p) {
+      if (p.km_restantes <= 0) return `Em atraso ${fmtInt.format(-p.km_restantes)} km`;
+      return `Faltam ${fmtInt.format(p.km_restantes)} km`;
+    },
+
+    novoPlano() {
+      const ativas = this.viaturasPara("gasoleo");
+      this.manutForm = {
+        id: null, matricula: ativas.length === 1 ? ativas[0].matricula : "", tipo_servico: "",
+        km_ultima_revisao: "", data_ultima_revisao: hojeISO(), intervalo_km: "", notas: "", aGuardar: false,
+      };
+    },
+
+    editarPlano(p) {
+      this.manutForm = {
+        id: p.id, matricula: p.matricula, tipo_servico: p.tipo_servico, km_ultima_revisao: String(p.km_ultima_revisao),
+        data_ultima_revisao: p.data_ultima_revisao || "", intervalo_km: String(p.intervalo_km), notas: p.notas || "", aGuardar: false,
+      };
+    },
+
+    async guardarPlano() {
+      const f = this.manutForm;
+      const dados = {
+        matricula: f.matricula, tipo_servico: f.tipo_servico, km_ultima_revisao: f.km_ultima_revisao,
+        data_ultima_revisao: f.data_ultima_revisao || null, intervalo_km: f.intervalo_km, notas: f.notas,
+      };
+      f.aGuardar = true;
+      try {
+        if (f.id) await api(`/api/manutencao/${f.id}`, json("PUT", dados));
+        else await api("/api/manutencao", json("POST", dados));
+        this.manutForm = null;
+        this.avisar(f.id ? "Plano de manutenção atualizado" : "Plano de manutenção criado");
+        await this.carregarManutencao();
+      } catch (e) { this.erro(e); } finally { f.aGuardar = false; }
+    },
+
+    async apagarPlano(p) {
+      if (!confirm(`Apagar o plano "${p.tipo_servico}" de ${p.matricula}?`)) return;
+      try {
+        await api(`/api/manutencao/${p.id}`, { method: "DELETE" });
+        this.avisar("Plano apagado");
+        await this.carregarManutencao();
+      } catch (e) { this.erro(e); }
+    },
+
+    // ------------------------------------------------ importar extratos (CSV / Excel)
+    escolherExtrato(ev) {
+      const f = ev.target.files && ev.target.files[0];
+      ev.target.value = "";
+      if (!f) return;
+      this.extrato.ficheiro = f;
+      this.extrato.resultado = null;
+      this.analisarExtrato(false);
+    },
+
+    tipoExtratoMudou() {
+      this.extrato.resultado = null;
+      if (this.extrato.tipo === "cartao_frota") this.extrato.destino = "gasoleo";
+      if (this.extrato.tipo === "via_verde") this.extrato.destino = "outros_gastos";
+      if (this.extrato.ficheiro) this.analisarExtrato(false);
+    },
+
+    _corpoExtrato(comMapa) {
+      const e = this.extrato;
+      const corpo = new FormData();
+      corpo.append("ficheiro", e.ficheiro, e.ficheiro.name);
+      corpo.append("tipo", e.tipo);
+      if (e.tipo === "personalizado") corpo.append("destino", e.destino);
+      if (e.tipo === "personalizado" && e.destino === "outros_gastos") corpo.append("categoria", e.categoria);
+      if (comMapa) {
+        const mapa = {};
+        for (const [campo, col] of Object.entries(e.mapa)) if (col !== "" && col !== null) mapa[campo] = Number(col);
+        corpo.append("mapeamento", JSON.stringify(mapa));
+      }
+      return corpo;
+    },
+
+    async analisarExtrato(comMapa) {
+      const e = this.extrato;
+      if (!e.ficheiro) return;
+      e.aAnalisar = true;
+      try {
+        const r = await api("/api/importar/extrato/analisar", { method: "POST", body: this._corpoExtrato(comMapa) });
+        e.analise = r;
+        const mapa = {};
+        for (const c of r.campos) mapa[c.campo] = r.mapeamento[c.campo] === undefined ? "" : String(r.mapeamento[c.campo]);
+        e.mapa = mapa;
+      } catch (err) { e.analise = null; this.erro(err); } finally { e.aAnalisar = false; }
+    },
+
+    async confirmarExtrato() {
+      const e = this.extrato;
+      if (!e.analise || e.analise.em_falta.length) return;
+      if (!confirm(`Importar ${e.analise.importados} registo(s) para ${TABELAS[e.analise.destino].nome}?`)) return;
+      e.aGravar = true;
+      try {
+        const r = await api("/api/importar/extrato/confirmar", { method: "POST", body: this._corpoExtrato(true) });
+        e.resultado = r;
+        e.analise = null;
+        e.ficheiro = null;
+        this.avisar(r.mensagem);
+        if (this.ehAdmin()) api("/api/anos").then((a) => (this.anos = a)).catch(() => {});
+      } catch (err) { this.erro(err); } finally { e.aGravar = false; }
+    },
+
+    limparExtrato() { this.extrato = novoExtrato(); },
+
+    estadoLinha(l) {
+      return {
+        novo: ["Novo", "bg-green-100 text-green-800"], duplicado: ["Duplicado", "bg-slate-200 text-slate-600"],
+        matricula_desconhecida: ["Matrícula desconhecida", "bg-amber-100 text-amber-900"],
+        erro: [l.mensagem || "Erro", "bg-red-100 text-red-700"],
+      }[l.estado] || [l.estado, ""];
     },
 
     // ------------------------------------------------ importação, demo e backups

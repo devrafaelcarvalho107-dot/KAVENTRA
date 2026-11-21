@@ -28,15 +28,34 @@ ATALHO_ARRANQUE = (
 )
 LANCADOR = BASE_DIR / "INICIAR_KAVENTRA.vbs"
 
-# pythonw.exe não tem consola: o registo vai para dados/kaventra.log
-(BASE_DIR / "dados").mkdir(exist_ok=True)
+# Registo com rotação em dados/servidor.log (5 MB x 3): arranques, erros, backups e reinícios do túnel
+from app.vigilante import configurar_log  # noqa: E402
+
+LOG_FICHEIRO = BASE_DIR / "dados" / "servidor.log"
+_logger = configurar_log(LOG_FICHEIRO)
+
+
+class _ParaLog:
+    """pythonw.exe não tem consola: tudo o que for escrito em stdout/stderr vai para o registo."""
+    def __init__(self, nivel: int) -> None:
+        self.nivel = nivel
+
+    def write(self, texto: str) -> int:
+        for linha in str(texto).rstrip().splitlines():
+            if linha.strip():
+                _logger.log(self.nivel, linha.rstrip())
+        return len(texto)
+
+    def flush(self) -> None:
+        pass
+
+
 if sys.stdout is None or sys.executable.lower().endswith("pythonw.exe"):
-    _log = open(BASE_DIR / "dados" / "kaventra.log", "a", encoding="utf-8", buffering=1)
-    sys.stdout = sys.stderr = _log
+    sys.stdout, sys.stderr = _ParaLog(20), _ParaLog(40)
 
 
-def log(msg: str) -> None:
-    print(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {msg}", flush=True)
+def log(msg: str, erro: bool = False) -> None:
+    (_logger.error if erro else _logger.info)(msg)
 
 
 # ---------------------------------------------------------------- Windows
@@ -111,7 +130,7 @@ class Servidor:
         try:
             self.uvicorn.run()
         except BaseException:  # noqa: BLE001
-            log("Servidor terminou com erro:\n" + traceback.format_exc())
+            log("Servidor terminou com erro:\n" + traceback.format_exc(), erro=True)
 
     def iniciar(self) -> bool:
         self._thread.start()
@@ -202,10 +221,16 @@ def backup_agora() -> None:
 
     try:
         zipf = backup_zip.criar_zip()
+        log(f"Backup manual criado: {zipf}")
         notificar(f"Backup criado: {zipf.name}\n{zipf.parent}")
     except Exception as exc:  # noqa: BLE001
-        log("Erro no backup:\n" + traceback.format_exc())
+        log("Erro no backup:\n" + traceback.format_exc(), erro=True)
         mensagem(f"Não foi possível criar o backup:\n{exc}", icone=0x10)
+
+
+def abrir_log() -> None:
+    LOG_FICHEIRO.touch(exist_ok=True)
+    subprocess.Popen(["notepad.exe", str(LOG_FICHEIRO)])
 
 
 def em_fundo(funcao):
@@ -215,7 +240,7 @@ def em_fundo(funcao):
             try:
                 funcao()
             except Exception as exc:  # noqa: BLE001
-                log(traceback.format_exc())
+                log(traceback.format_exc(), erro=True)
                 mensagem(f"Erro: {exc}", icone=0x10)
         threading.Thread(target=correr, daemon=True).start()
     return acao
@@ -239,10 +264,17 @@ def main() -> None:
     servidor = Servidor()
     if not servidor.iniciar():
         mensagem(f"O KAVENTRA não conseguiu arrancar. A porta {PORTA} pode estar ocupada por outro "
-                 f"programa (por exemplo o INICIAR_SERVIDOR.bat).\n\nVeja dados\\kaventra.log", icone=0x10)
+                 f"programa (por exemplo o INICIAR_SERVIDOR.bat).\n\nVeja dados\\servidor.log", icone=0x10)
+        log(f"Falha no arranque (porta {PORTA})", erro=True)
         return
     impedir_suspensao(True)
-    log("Servidor iniciado")
+    log(f"Servidor iniciado na porta {PORTA}")
+
+    from app import tunel
+    from app.vigilante import Vigilante
+
+    vigilante = Vigilante(URL_LOCAL, lambda: tunel.estado().get("url"), servidor.tunel.reiniciar, _logger)
+    vigilante.iniciar()
 
     if novas:
         copiar(novas["admin"])
@@ -261,6 +293,7 @@ def main() -> None:
 
     def sair(icon, _item):
         icon.visible = False
+        vigilante.parar()
         servidor.parar()
         impedir_suspensao(False)
         log("Servidor parado")
@@ -276,6 +309,8 @@ def main() -> None:
         pystray.MenuItem("Backup Manual Agora", em_fundo(backup_agora)),
         pystray.MenuItem("Escolher Pasta de Backup…", em_fundo(escolher_pasta_backup)),
         pystray.Menu.SEPARATOR,
+        pystray.MenuItem("Abrir Log do Servidor", em_fundo(abrir_log)),
+        pystray.Menu.SEPARATOR,
         pystray.MenuItem("Sair / Parar Servidor", sair),
     )
     _icone = pystray.Icon("KAVENTRA", desenhar_icone(), "KAVENTRA - servidor ativo", menu)
@@ -288,5 +323,5 @@ if __name__ == "__main__":
     try:
         main()
     except Exception:  # noqa: BLE001
-        log(traceback.format_exc())
+        log(traceback.format_exc(), erro=True)
         raise

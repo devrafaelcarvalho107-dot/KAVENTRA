@@ -154,6 +154,47 @@
       </div>
     </div>
 
+    <div x-show="dash.alertas_manutencao && dash.alertas_manutencao.length" class="mb-4 bg-white rounded-xl shadow border-l-4 border-amber-500 p-3">
+      <div class="font-semibold text-sm mb-2 flex items-center">🔧 Manutenção preventiva
+        <button @click="abrirTab('manutencao')" class="ml-auto text-xs text-blue-700 underline">Ver planos</button></div>
+      <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-2">
+        <template x-for="m in dash.alertas_manutencao" :key="m.id || (m.matricula + m.tipo_servico)">
+          <div class="rounded-lg px-3 py-2 text-sm flex items-center gap-2"
+               :class="m.alerta === 'urgente' ? 'bg-red-100 text-red-800' : 'bg-amber-100 text-amber-900'">
+            <b x-text="m.matricula"></b>
+            <span x-text="m.tipo_servico"></span>
+            <span class="ml-auto text-xs text-right font-semibold" x-text="textoManut(m)"></span>
+          </div>
+        </template>
+      </div>
+    </div>
+
+    <div x-show="dash.tesouraria" class="mb-4 bg-white rounded-xl shadow p-4">
+      <div class="flex flex-wrap items-center gap-2 mb-2">
+        <div class="font-semibold text-sm">💶 Tesouraria · faturas do período <span class="text-xs text-slate-500 font-normal">(S/IVA)</span></div>
+        <button x-show="tesouraria().n_vencidas" @click="verVencidas()" class="ml-auto text-xs text-red-700 underline">Ver faturas vencidas</button>
+      </div>
+      <div x-show="tesouraria().alerta" class="mb-2 bg-red-600 text-white text-sm rounded px-3 py-2"
+           x-text="'⚠ ' + tesouraria().n_vencidas + ' fatura(s) vencida(s) por receber: ' + eur(tesouraria().vencidas) + ' S/IVA (' + eur(tesouraria().vencidas_final) + ' c/IVA)'"></div>
+      <div class="flex h-5 rounded-full overflow-hidden bg-slate-100" x-show="tesouraria().total > 0">
+        <div class="bg-green-600" :style="'width:' + tesouraria().p_recebido + '%'" title="Recebido em caixa"></div>
+        <div class="bg-blue-500" :style="'width:' + tesouraria().p_por_receber + '%'" title="Por receber dentro do prazo"></div>
+        <div class="bg-red-600" :style="'width:' + tesouraria().p_vencidas + '%'" title="Faturas vencidas em atraso"></div>
+      </div>
+      <div x-show="!(tesouraria().total > 0)" class="text-sm text-slate-500">Sem faturas emitidas neste período.</div>
+      <div class="grid sm:grid-cols-3 gap-2 mt-2 text-sm num">
+        <div><span class="inline-block w-3 h-3 rounded-sm bg-green-600 align-middle"></span> Recebido em Caixa
+          <div class="font-bold" x-text="eur(tesouraria().recebido)"></div>
+          <div class="text-[11px] text-slate-500" x-text="(tesouraria().n_recebidas || 0) + ' fatura(s)'"></div></div>
+        <div><span class="inline-block w-3 h-3 rounded-sm bg-blue-500 align-middle"></span> Por Receber Dentro do Prazo
+          <div class="font-bold" x-text="eur(tesouraria().por_receber)"></div>
+          <div class="text-[11px] text-slate-500" x-text="(tesouraria().n_por_receber || 0) + ' fatura(s)'"></div></div>
+        <div><span class="inline-block w-3 h-3 rounded-sm bg-red-600 align-middle"></span> Faturas Vencidas em Atraso
+          <div class="font-bold text-red-700" x-text="eur(tesouraria().vencidas)"></div>
+          <div class="text-[11px] text-slate-500" x-text="(tesouraria().n_vencidas || 0) + ' fatura(s)'"></div></div>
+      </div>
+    </div>
+
     <div class="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-4">
       <div class="bg-white rounded-xl shadow p-4">
         <div class="text-xs text-slate-500">Faturação</div>
@@ -177,6 +218,8 @@
         <div class="text-xs text-slate-500">Custo por km (S/IVA)</div>
         <div class="text-xl font-bold num" x-text="eurKm(dash.kpis.custo_km)"></div>
         <div class="text-[11px] text-slate-500 num" x-text="kmFmt(dash.kpis.km_total) + ' percorridos'"></div>
+        <div x-show="dash.kpis.custo_km_global != null" class="text-[11px] text-slate-500 num"
+             x-text="'Incl. custos gerais: ' + eurKm(dash.kpis.custo_km_global)"></div>
       </div>
     </div>
 
@@ -257,6 +300,13 @@
         <input x-model="filtros.q" @input.debounce.400ms="carregarLista()" type="search" placeholder="Pesquisar…"
                class="border rounded px-2 py-1.5 text-sm flex-1 min-w-[140px]">
       </div>
+      <div x-show="TABELAS[tab]?.cobranca" class="flex flex-wrap gap-1 mb-2 text-sm">
+        <template x-for="e in FILTROS_COBRANCA" :key="e.v">
+          <button @click="filtros.estado = e.v; carregarLista()" class="px-3 py-1 rounded-full border"
+                  :class="filtros.estado === e.v ? (e.v === 'Vencidas' ? 'bg-red-600 text-white border-red-600' : 'bg-blue-900 text-white border-blue-900') : 'bg-white'"
+                  x-text="e.n"></button>
+        </template>
+      </div>
 
       <div class="text-sm text-slate-600 mb-2 num">
         <span x-text="lista.total + ' registo(s)'"></span> ·
@@ -279,14 +329,17 @@
             <template x-for="r in lista.itens" :key="r.id">
               <tr class="border-t hover:bg-slate-50">
                 <template x-for="c in (TABELAS[tab] ? TABELAS[tab].colunas : [])" :key="c.campo">
-                  <td class="p-2" :class="[c.tipo && c.tipo !== 'data' ? 'text-right num' : '', ['data', 'matricula'].includes(c.campo) ? 'whitespace-nowrap' : '', classeEstado(c.campo, r[c.campo])]"
-                      x-text="formatar(r[c.campo], c.tipo)"></td>
+                  <td class="p-2" :class="[c.tipo && c.tipo !== 'data' ? 'text-right num' : '', ['data', 'matricula', 'data_vencimento'].includes(c.campo) ? 'whitespace-nowrap' : '', c.campo === 'estado_pagamento' ? '' : classeEstado(c.campo, r[c.campo], r)]">
+                    <span :class="c.campo === 'estado_pagamento' ? classeEstado(c.campo, r[c.campo], r) : ''" x-text="celula(r, c)"></span>
+                  </td>
                 </template>
                 <td class="p-2" x-show="TABELAS[tab]?.comprovativo">
                   <button x-show="r.comprovativo_path" @click="verComprovativo(r.comprovativo_path)" class="text-blue-700 underline">Ver</button>
                   <span x-show="!r.comprovativo_path" class="text-slate-400">—</span>
                 </td>
                 <td class="p-2 whitespace-nowrap text-right">
+                  <button x-show="tab === 'faturacao' && r.estado_pagamento !== 'Paga'" @click="marcarPaga(r)"
+                          class="px-2 py-1 rounded bg-green-600 text-white text-xs">Marcar como Paga</button>
                   <button @click="editar(tab, r)" class="px-2 py-1 rounded bg-slate-200 text-xs">Editar</button>
                   <button @click="apagar(tab, r)" class="px-2 py-1 rounded bg-red-100 text-red-700 text-xs">Apagar</button>
                 </td>
@@ -529,6 +582,199 @@
     </template>
   </section>
 
+  <!-- ===================== CUSTOS FIXOS ===================== -->
+  <section x-show="tab === 'custos_fixos'" x-cloak>
+    <div class="flex flex-wrap items-center gap-2 mb-3">
+      <h1 class="text-lg font-bold">Custos Fixos Mensais</h1>
+      <button @click="gerarCustosMes()" class="ml-auto bg-orange-500 text-white text-sm px-3 py-1.5 rounded shadow"
+              x-text="'⚙ Gerar Custos Fixos do Mês (' + MESES[mesGeracao() - 1] + ' ' + ano + ')'"></button>
+      <button @click="novoCusto()" class="bg-blue-900 text-white text-sm px-3 py-1.5 rounded shadow">+ Novo custo fixo</button>
+    </div>
+    <p class="text-xs text-slate-500 mb-3">Os custos ativos são lançados uma vez por mês em <b>Outros Gastos</b> (automaticamente ao abrir o Painel,
+      ou com o botão acima). Cada lançamento pode depois ser editado nesse mês e conta para o resultado, €/km, IVA e IRC.</p>
+    <div class="text-sm text-slate-600 mb-2 num">
+      Total mensal ativo: S/IVA <b x-text="eur(custos.total_mensal_sem_iva)"></b> · Final <b x-text="eur(custos.total_mensal_final)"></b>
+      · <button @click="verLancamentosFixos()" class="text-blue-700 underline">ver lançamentos em Outros Gastos</button>
+    </div>
+    <div class="bg-white rounded-xl shadow overflow-x-auto">
+      <table class="w-full text-sm">
+        <thead class="bg-blue-900 text-white text-xs">
+          <tr><th class="p-2 text-left">Matrícula</th><th class="p-2 text-left">Categoria</th><th class="p-2 text-left">Descrição</th>
+            <th class="p-2 text-right">S/IVA</th><th class="p-2 text-right">IVA %</th><th class="p-2 text-right">Final</th>
+            <th class="p-2 text-right">Dia</th><th class="p-2 text-left">Desde</th><th class="p-2 text-right">Meses lançados</th>
+            <th class="p-2 text-left">Estado</th><th class="p-2"></th></tr>
+        </thead>
+        <tbody>
+          <template x-for="c in custos.itens" :key="c.id">
+            <tr class="border-t hover:bg-slate-50" :class="c.ativo ? '' : 'opacity-50'">
+              <td class="p-2 font-semibold whitespace-nowrap" x-text="c.matricula"></td>
+              <td class="p-2" x-text="c.categoria"></td>
+              <td class="p-2" x-text="c.descricao || ''"></td>
+              <td class="p-2 text-right num" x-text="eur(c.valor_sem_iva)"></td>
+              <td class="p-2 text-right num" x-text="num(c.taxa_iva)"></td>
+              <td class="p-2 text-right num" x-text="eur(c.valor_final)"></td>
+              <td class="p-2 text-right num" x-text="c.dia_vencimento"></td>
+              <td class="p-2 whitespace-nowrap" x-text="c.inicio || '—'"></td>
+              <td class="p-2 text-right num" x-text="c.meses_lancados"></td>
+              <td class="p-2"><span class="inline-block rounded-full px-2 py-0.5 text-xs"
+                    :class="c.ativo ? 'bg-green-100 text-green-800' : 'bg-slate-200 text-slate-600'" x-text="c.ativo ? 'Ativo' : 'Inativo'"></span></td>
+              <td class="p-2 whitespace-nowrap text-right">
+                <button @click="alternarCusto(c)" class="px-2 py-1 rounded bg-slate-100 text-xs" x-text="c.ativo ? 'Desativar' : 'Ativar'"></button>
+                <button @click="editarCusto(c)" class="px-2 py-1 rounded bg-slate-200 text-xs">Editar</button>
+                <button @click="apagarCusto(c)" class="px-2 py-1 rounded bg-red-100 text-red-700 text-xs">Apagar</button>
+              </td>
+            </tr>
+          </template>
+          <tr x-show="!custos.itens.length"><td colspan="11" class="p-6 text-center text-slate-500">
+            Ainda não há custos fixos (salários, TSU, leasing, seguros, rendas, contabilidade…).</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ===================== MANUTENÇÃO ===================== -->
+  <section x-show="tab === 'manutencao'" x-cloak>
+    <div class="flex flex-wrap items-center gap-2 mb-3">
+      <h1 class="text-lg font-bold">Manutenção Preventiva</h1>
+      <span class="text-xs text-slate-500" x-text="'Alerta amarelo a ' + kmFmt(manut.limiar_aviso_km) + ' ou menos · vermelho quando chega ao limite'"></span>
+      <button @click="novoPlano()" class="ml-auto bg-blue-900 text-white text-sm px-3 py-1.5 rounded shadow">+ Novo plano</button>
+    </div>
+    <p class="text-xs text-slate-500 mb-3">Os km atuais vêm do registo mais recente (gasóleo ou oficina) da viatura.
+      Ao gravar uma fatura de oficina com km pode atualizar o plano diretamente.</p>
+    <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+      <template x-for="p in manut.itens" :key="p.id">
+        <div class="bg-white rounded-xl shadow p-3 border-l-4" :class="classeManut(p)">
+          <div class="flex items-center gap-2">
+            <b x-text="p.matricula"></b><span class="font-semibold" x-text="p.tipo_servico"></span>
+            <span x-show="!p.ativa" class="text-[11px] bg-slate-200 text-slate-600 rounded px-1">viatura inativa</span>
+          </div>
+          <div class="text-2xl font-bold num mt-1" x-text="textoManut(p)"></div>
+          <div class="text-xs num mt-1">
+            Próxima aos <b x-text="kmFmt(p.km_proxima)"></b> · atual <span x-text="p.km_atual != null ? kmFmt(p.km_atual) : '—'"></span><br>
+            Última revisão: <span x-text="kmFmt(p.km_ultima_revisao)"></span>
+            <span x-show="p.data_ultima_revisao" x-text="'em ' + dataPT(p.data_ultima_revisao)"></span> · a cada <span x-text="kmFmt(p.intervalo_km)"></span>
+          </div>
+          <div x-show="p.notas" class="text-xs mt-1 italic" x-text="p.notas"></div>
+          <div class="flex gap-1 mt-2 justify-end">
+            <button @click="editarPlano(p)" class="px-2 py-1 rounded bg-white/70 border text-xs">Editar</button>
+            <button @click="apagarPlano(p)" class="px-2 py-1 rounded bg-white/70 border text-red-700 text-xs">Apagar</button>
+          </div>
+        </div>
+      </template>
+    </div>
+    <div x-show="!manut.itens.length" class="bg-white rounded-xl shadow p-6 text-center text-slate-500">
+      Sem planos. Crie um por viatura e serviço (ex.: mudança de óleo a cada 30 000 km).</div>
+  </section>
+
+  <!-- ===================== IMPORTAR EXTRATOS ===================== -->
+  <section x-show="tab === 'importar'" x-cloak>
+    <h1 class="text-lg font-bold mb-3">Importar Extratos (CSV / Excel)</h1>
+    <div class="bg-white rounded-xl shadow p-4 grid gap-3 mb-4">
+      <div class="flex flex-wrap gap-2 items-end">
+        <div>
+          <label class="text-xs text-slate-500 block">Tipo de extrato</label>
+          <select x-model="extrato.tipo" @change="tipoExtratoMudou()" class="border rounded px-2 py-1.5 text-sm bg-white">
+            <template x-for="(nome, k) in config.tipos_extrato || {}" :key="k"><option :value="k" x-text="nome" :selected="k === extrato.tipo"></option></template>
+          </select>
+        </div>
+        <template x-if="extrato.tipo === 'personalizado'">
+          <div class="flex gap-2 items-end">
+            <div>
+              <label class="text-xs text-slate-500 block">Gravar em</label>
+              <select x-model="extrato.destino" @change="extrato.ficheiro && analisarExtrato(false)" class="border rounded px-2 py-1.5 text-sm bg-white">
+                <option value="outros_gastos">Outros Gastos</option><option value="gasoleo">Gasóleo</option>
+                <option value="oficina">Oficina</option><option value="faturacao">Faturação</option>
+              </select>
+            </div>
+            <div x-show="extrato.destino === 'outros_gastos'">
+              <label class="text-xs text-slate-500 block">Categoria</label>
+              <select x-model="extrato.categoria" @change="extrato.ficheiro && analisarExtrato(true)" class="border rounded px-2 py-1.5 text-sm bg-white">
+                <template x-for="c in config.categorias_outros || []" :key="c"><option :value="c" x-text="c" :selected="c === extrato.categoria"></option></template>
+              </select>
+            </div>
+          </div>
+        </template>
+        <label class="bg-blue-900 text-white text-sm px-3 py-1.5 rounded cursor-pointer">
+          📂 Escolher ficheiro (.csv, .xlsx)
+          <input type="file" accept=".csv,.txt,.xlsx,.xlsm,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" class="hidden" @change="escolherExtrato($event)">
+        </label>
+        <span class="text-sm" x-text="extrato.ficheiro ? extrato.ficheiro.name : ''"></span>
+        <span x-show="extrato.aAnalisar" class="text-sm text-slate-500">A analisar…</span>
+      </div>
+      <p class="text-xs text-slate-500">Nada é gravado antes de confirmar. As colunas são reconhecidas automaticamente; corrija-as abaixo se for preciso.
+        Linhas já importadas (mesmo ficheiro ou mesmo movimento) são ignoradas.</p>
+    </div>
+
+    <div x-show="extrato.resultado" class="mb-4 bg-green-50 border border-green-300 rounded-xl p-3 text-sm">
+      <div class="font-semibold" x-text="extrato.resultado?.mensagem"></div>
+      <div x-show="extrato.resultado?.desconhecidas?.length" class="text-amber-900 mt-1"
+           x-text="'Matrículas desconhecidas (crie-as em Definições e volte a importar): ' + (extrato.resultado?.desconhecidas || []).join(', ')"></div>
+      <template x-for="e in extrato.resultado?.erros || []" :key="e.linha"><div class="text-red-700" x-text="'Linha ' + e.linha + ': ' + e.erro"></div></template>
+      <button @click="limparExtrato()" class="mt-2 underline">Importar outro ficheiro</button>
+    </div>
+
+    <template x-if="extrato.analise">
+      <div class="grid gap-4">
+        <div class="bg-white rounded-xl shadow p-4">
+          <div class="font-semibold text-sm mb-2">1. Confirme as colunas
+            <span class="text-xs text-slate-500 font-normal" x-text="'(cabeçalho na linha ' + extrato.analise.linha_cabecalho + ' · ' + extrato.analise.total_linhas + ' linhas)'"></span></div>
+          <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            <template x-for="c in extrato.analise.campos" :key="c.campo">
+              <div>
+                <label class="text-xs" :class="extrato.analise.em_falta.includes(c.campo) ? 'text-red-700 font-semibold' : 'text-slate-500'"
+                       x-text="c.nome + (c.obrigatorio ? ' *' : '')"></label>
+                <select x-model="extrato.mapa[c.campo]" @change="analisarExtrato(true)" class="w-full border rounded px-2 py-1.5 text-sm bg-white">
+                  <option value="">— não usar —</option>
+                  <template x-for="(col, i) in extrato.analise.colunas" :key="i">
+                    <option :value="String(i)" x-text="(col || '(sem nome)') + ' · col. ' + (i + 1)" :selected="String(i) === extrato.mapa[c.campo]"></option>
+                  </template>
+                </select>
+              </div>
+            </template>
+          </div>
+          <div x-show="extrato.analise.em_falta.length" class="mt-2 text-sm text-red-700"
+               x-text="'Indique a coluna de: ' + extrato.analise.campos.filter((c) => extrato.analise.em_falta.includes(c.campo)).map((c) => c.nome).join(', ')"></div>
+        </div>
+
+        <div class="bg-white rounded-xl shadow p-4">
+          <div class="font-semibold text-sm mb-2">2. Pré-visualização
+            <span class="text-xs font-normal text-slate-600"
+                  x-text="extrato.analise.importados + ' novos · ' + extrato.analise.duplicados + ' duplicados · ' + extrato.analise.linhas_desconhecidas + ' com matrícula desconhecida · ' + extrato.analise.erros.length + ' com erro'"></span></div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm">
+              <thead class="bg-slate-100 text-xs"><tr>
+                <th class="p-1.5 text-left">Linha</th><th class="p-1.5 text-left">Estado</th><th class="p-1.5 text-left">Data</th>
+                <th class="p-1.5 text-left">Matrícula</th><th class="p-1.5 text-left">Referência</th>
+                <th class="p-1.5 text-right">S/IVA</th><th class="p-1.5 text-right">IVA %</th><th class="p-1.5 text-right">Final</th></tr></thead>
+              <tbody>
+                <template x-for="l in extrato.analise.previsao" :key="l.linha">
+                  <tr class="border-t">
+                    <td class="p-1.5 num" x-text="l.linha"></td>
+                    <td class="p-1.5"><span class="inline-block rounded-full px-2 py-0.5 text-xs whitespace-nowrap" :class="estadoLinha(l)[1]" x-text="estadoLinha(l)[0]"></span></td>
+                    <td class="p-1.5 whitespace-nowrap" x-text="l.data ? dataPT(l.data) : '—'"></td>
+                    <td class="p-1.5 whitespace-nowrap font-semibold" x-text="l.matricula || '—'"></td>
+                    <td class="p-1.5" x-text="l.referencia || ''"></td>
+                    <td class="p-1.5 text-right num" x-text="l.valor_sem_iva != null ? eur(l.valor_sem_iva) : '—'"></td>
+                    <td class="p-1.5 text-right num" x-text="l.taxa_iva != null ? num(l.taxa_iva) : '—'"></td>
+                    <td class="p-1.5 text-right num" x-text="l.valor_final != null ? eur(l.valor_final) : '—'"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+          <div x-show="extrato.analise.total_linhas > extrato.analise.previsao.length" class="text-xs text-slate-500 mt-1"
+               x-text="'Mostradas as primeiras ' + extrato.analise.previsao.length + ' de ' + extrato.analise.total_linhas + ' linhas.'"></div>
+          <div class="flex gap-2 mt-3">
+            <button @click="confirmarExtrato()" :disabled="extrato.aGravar || extrato.analise.em_falta.length || !extrato.analise.importados"
+                    class="bg-orange-500 disabled:opacity-50 text-white font-bold rounded px-4 py-2"
+                    x-text="extrato.aGravar ? 'A importar…' : 'Confirmar importação (' + extrato.analise.importados + ')'"></button>
+            <button @click="limparExtrato()" class="bg-slate-200 rounded px-4 py-2">Cancelar</button>
+          </div>
+        </div>
+      </div>
+    </template>
+  </section>
+
   <!-- ===================== DEFINIÇÕES ===================== -->
   <section x-show="tab === 'definicoes'" x-cloak class="grid lg:grid-cols-2 gap-4">
     <div class="bg-white rounded-xl shadow p-4">
@@ -559,7 +805,7 @@
 
     <div class="grid gap-4 content-start">
       <div class="bg-white rounded-xl shadow p-4">
-        <h2 class="font-bold mb-1">Importar gasóleo (CSV)</h2>
+        <h2 class="font-bold mb-1">Importar gasóleo (CSV) <button @click="abrirTab('importar')" class="text-xs font-normal text-blue-700 underline ml-1">Via Verde, cartão frota e outros extratos →</button></h2>
         <p class="text-xs text-slate-500 mb-2 break-words">Cabeçalho: Matrícula;DATA;Produto;Km;Quantidade;Valor S/IVA;Valor Final;Iva;Pr. Base;Pr. Acordado</p>
         <input type="file" accept=".csv,text/csv" @change="importarCSV($event)" class="text-sm">
         <div x-show="importacao" class="mt-2 text-sm bg-slate-50 rounded p-2">
@@ -605,8 +851,8 @@
         style="margin-bottom: env(safe-area-inset-bottom)">+ Novo Registo</button>
 
 <!-- ===================== MODAL REGISTO ===================== -->
-<div x-show="form.aberto" x-cloak class="fixed inset-0 z-40 bg-black/50 flex items-end sm:items-center justify-center" @keydown.escape.window="form.aberto = false">
-  <div class="bg-white w-full sm:max-w-lg max-h-[95vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl p-4" @click.outside="form.aberto = false">
+<div x-show="form.aberto" x-cloak class="fixed inset-0 z-40 bg-black/50 flex items-end sm:items-center justify-center" @keydown.escape.window="qr.aberto ? fecharQR() : (form.aberto = false)">
+  <div class="bg-white w-full sm:max-w-lg max-h-[95vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl p-4" @click.outside="if (!qr.aberto) form.aberto = false">
     <div class="flex items-center mb-3">
       <h2 class="font-bold text-lg" x-text="(form.id ? 'Editar · ' : 'Novo · ') + TABELAS[form.tabela].nome"></h2>
       <button @click="form.aberto = false" class="ml-auto text-2xl leading-none text-slate-500">&times;</button>
@@ -620,6 +866,19 @@
     </div>
 
     <form @submit.prevent="guardar()" class="grid gap-3">
+      <div x-show="TIPOS_QR.includes(form.tabela)">
+        <button type="button" @click="abrirQR()" x-show="!form.qrInfo"
+                class="w-full bg-slate-800 text-white rounded-xl py-2.5 font-semibold">📷 Ler QR Code da Fatura (AT)</button>
+        <div x-show="form.qrInfo" class="bg-green-50 border border-green-300 rounded-xl p-2 text-sm">
+          <div class="flex items-center gap-2">
+            <b class="text-green-800">✓ Dados lidos do QR Code (e-Fatura)</b>
+            <button type="button" @click="removerQR()" class="ml-auto text-xs text-red-700 underline">Remover</button>
+          </div>
+          <div class="text-xs num" x-text="'NIF ' + (form.qrInfo?.nif_emitente || '') + ' · ' + (form.qrInfo?.referencia || '') + ' · ' + dataPT(form.qrInfo?.data)"></div>
+          <div class="text-xs num" x-text="'S/IVA ' + eur(form.qrInfo?.valor_sem_iva) + ' · IVA ' + eur(form.qrInfo?.valor_iva) + ' · Total ' + eur(form.qrInfo?.valor_final) + (form.qrInfo?.taxa_mista ? ' · taxa média ' + num(form.qrInfo?.taxa_iva) + '%' : '')"></div>
+        </div>
+      </div>
+
       <div>
         <label class="text-xs text-slate-500">Matrícula</label>
         <div class="flex flex-wrap gap-1 mt-1">
@@ -645,7 +904,7 @@
             </select>
           </template>
           <template x-if="!c.opcoes">
-            <input type="text" :inputmode="c.tipo ? 'decimal' : 'text'" x-model="form.f[c.campo]"
+            <input :type="c.tipo === 'date' ? 'date' : 'text'" :inputmode="c.tipo && c.tipo !== 'date' ? 'decimal' : 'text'" x-model="form.f[c.campo]"
                    class="w-full border rounded px-2 py-2">
           </template>
         </div>
@@ -670,6 +929,18 @@
           <div><div class="text-xs text-slate-500">IVA</div><b x-text="eur(calculo().valor_iva)"></b></div>
           <div><div class="text-xs text-slate-500">Final</div><b x-text="eur(calculo().valor_final)"></b></div>
         </div>
+      </div>
+
+      <div x-show="planosDaViatura().length" class="bg-amber-50 border border-amber-200 rounded-xl p-3 text-sm grid gap-1">
+        <div class="font-semibold">🔧 Atualizar plano de manutenção com esta quilometragem</div>
+        <template x-for="p in planosDaViatura()" :key="p.id">
+          <label class="flex items-center gap-2">
+            <input type="checkbox" :value="p.id" x-model.number="form.planosSel">
+            <span x-text="p.tipo_servico"></span>
+            <span class="ml-auto text-xs num" x-text="textoManut(p)"></span>
+          </label>
+        </template>
+        <div class="text-xs text-slate-500">A revisão fica registada nos km indicados acima e o próximo alerta é recalculado.</div>
       </div>
 
       <div x-show="TABELAS[form.tabela].comprovativo" class="grid gap-2">
@@ -700,6 +971,105 @@
               x-text="form.aGuardar ? 'A guardar…' : 'Guardar'"></button>
     </form>
   </div>
+</div>
+
+<!-- ===================== MODAL LEITOR QR ===================== -->
+<div x-show="qr.aberto" x-cloak class="fixed inset-0 z-[60] bg-black/80 flex items-center justify-center p-3">
+  <div class="bg-white w-full max-w-md rounded-2xl p-4 grid gap-3">
+    <div class="flex items-center">
+      <h2 class="font-bold">Ler QR Code da Fatura (AT)</h2>
+      <button type="button" @click="fecharQR()" class="ml-auto text-2xl leading-none text-slate-500">&times;</button>
+    </div>
+    <div class="relative bg-black rounded-xl overflow-hidden aspect-square" x-show="qr.camara">
+      <video id="qr-video" playsinline muted class="w-full h-full object-cover"></video>
+      <div class="absolute inset-[15%] border-4 border-white/80 rounded-xl pointer-events-none"></div>
+    </div>
+    <div x-show="qr.estado" class="text-sm text-slate-600" x-text="qr.estado"></div>
+    <div x-show="qr.erro" class="text-sm text-red-700 bg-red-50 rounded p-2" x-text="qr.erro"></div>
+    <label class="text-center bg-slate-200 rounded py-2 cursor-pointer text-sm">
+      📸 Fotografar o QR Code
+      <input type="file" accept="image/*" capture="environment" class="hidden" @change="lerQrFoto($event)">
+    </label>
+    <p class="text-xs text-slate-500">Preenche data, NIF, valores e IVA e marca a fatura como Confirmada e-Fatura.</p>
+  </div>
+</div>
+
+<!-- ===================== MODAL CUSTO FIXO ===================== -->
+<div x-show="custoForm" x-cloak class="fixed inset-0 z-40 bg-black/50 flex items-end sm:items-center justify-center" @keydown.escape.window="custoForm = null">
+  <template x-if="custoForm">
+    <form @submit.prevent="guardarCusto()" class="bg-white w-full sm:max-w-md max-h-[95vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl p-4 grid gap-3">
+      <div class="flex items-center">
+        <h2 class="font-bold text-lg" x-text="custoForm.id ? 'Editar custo fixo' : 'Novo custo fixo'"></h2>
+        <button type="button" @click="custoForm = null" class="ml-auto text-2xl leading-none text-slate-500">&times;</button>
+      </div>
+      <div>
+        <label class="text-xs text-slate-500">Matrícula (GERAL = custo da empresa)</label>
+        <select x-model="custoForm.matricula" class="w-full border rounded px-2 py-2 bg-white">
+          <option :value="config.matricula_geral || 'GERAL'" x-text="config.matricula_geral || 'GERAL'"></option>
+          <template x-for="v in viaturasPara('outros_gastos')" :key="v.matricula">
+            <option x-show="v.matricula !== (config.matricula_geral || 'GERAL')" :value="v.matricula" x-text="v.matricula" :selected="v.matricula === custoForm.matricula"></option>
+          </template>
+        </select>
+      </div>
+      <div>
+        <label class="text-xs text-slate-500">Categoria</label>
+        <select x-model="custoForm.categoria" class="w-full border rounded px-2 py-2 bg-white">
+          <template x-for="c in config.categorias_fixos || []" :key="c"><option :value="c" x-text="c" :selected="c === custoForm.categoria"></option></template>
+        </select>
+      </div>
+      <div><label class="text-xs text-slate-500">Descrição</label>
+        <input x-model="custoForm.descricao" class="w-full border rounded px-2 py-2" placeholder="ex.: Salário motorista João"></div>
+      <div class="grid grid-cols-2 gap-2">
+        <div><label class="text-xs text-slate-500">Valor mensal S/IVA (€)</label>
+          <input x-model="custoForm.valor" inputmode="decimal" required class="w-full border rounded px-2 py-2"></div>
+        <div><label class="text-xs text-slate-500">IVA %</label>
+          <input x-model="custoForm.taxa" inputmode="decimal" class="w-full border rounded px-2 py-2"></div>
+        <div><label class="text-xs text-slate-500">Dia do mês (1–28)</label>
+          <input x-model="custoForm.dia_vencimento" inputmode="numeric" class="w-full border rounded px-2 py-2"></div>
+        <div><label class="text-xs text-slate-500">Desde (mês)</label>
+          <input type="month" x-model="custoForm.inicio" class="w-full border rounded px-2 py-2"></div>
+      </div>
+      <label class="flex items-center gap-2 text-sm"><input type="checkbox" x-model="custoForm.ativo"> Ativo (lançar todos os meses)</label>
+      <button :disabled="custoForm.aGuardar" class="bg-orange-500 disabled:opacity-50 text-white font-bold rounded-xl py-3"
+              x-text="custoForm.aGuardar ? 'A guardar…' : 'Guardar'"></button>
+    </form>
+  </template>
+</div>
+
+<!-- ===================== MODAL PLANO DE MANUTENÇÃO ===================== -->
+<div x-show="manutForm" x-cloak class="fixed inset-0 z-40 bg-black/50 flex items-end sm:items-center justify-center" @keydown.escape.window="manutForm = null">
+  <template x-if="manutForm">
+    <form @submit.prevent="guardarPlano()" class="bg-white w-full sm:max-w-md max-h-[95vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl p-4 grid gap-3">
+      <div class="flex items-center">
+        <h2 class="font-bold text-lg" x-text="manutForm.id ? 'Editar plano de manutenção' : 'Novo plano de manutenção'"></h2>
+        <button type="button" @click="manutForm = null" class="ml-auto text-2xl leading-none text-slate-500">&times;</button>
+      </div>
+      <div>
+        <label class="text-xs text-slate-500">Viatura</label>
+        <select x-model="manutForm.matricula" required class="w-full border rounded px-2 py-2 bg-white">
+          <option value="">— escolher —</option>
+          <template x-for="v in viaturasPara('gasoleo', true)" :key="v.matricula">
+            <option :value="v.matricula" x-text="v.matricula + (v.descricao ? ' · ' + v.descricao : '')" :selected="v.matricula === manutForm.matricula"></option>
+          </template>
+        </select>
+      </div>
+      <div><label class="text-xs text-slate-500">Serviço</label>
+        <input x-model="manutForm.tipo_servico" list="servicos-manut" required class="w-full border rounded px-2 py-2" placeholder="ex.: Mudança de óleo">
+        <datalist id="servicos-manut"><template x-for="s in config.servicos_manutencao || []" :key="s"><option :value="s"></option></template></datalist></div>
+      <div class="grid grid-cols-2 gap-2">
+        <div><label class="text-xs text-slate-500">Km da última revisão</label>
+          <input x-model="manutForm.km_ultima_revisao" inputmode="numeric" required class="w-full border rounded px-2 py-2"></div>
+        <div><label class="text-xs text-slate-500">Data da última revisão</label>
+          <input type="date" x-model="manutForm.data_ultima_revisao" class="w-full border rounded px-2 py-2"></div>
+        <div class="col-span-2"><label class="text-xs text-slate-500">Intervalo (km)</label>
+          <input x-model="manutForm.intervalo_km" inputmode="numeric" required class="w-full border rounded px-2 py-2" placeholder="ex.: 30000"></div>
+      </div>
+      <div><label class="text-xs text-slate-500">Notas</label>
+        <input x-model="manutForm.notas" class="w-full border rounded px-2 py-2"></div>
+      <button :disabled="manutForm.aGuardar" class="bg-orange-500 disabled:opacity-50 text-white font-bold rounded-xl py-3"
+              x-text="manutForm.aGuardar ? 'A guardar…' : 'Guardar'"></button>
+    </form>
+  </template>
 </div>
 
 <!-- ===================== MODAL VIATURA ===================== -->

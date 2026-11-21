@@ -10,7 +10,7 @@ from openpyxl.formatting.rule import CellIsRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from . import fiscal, relatorios
+from . import custos_fixos, fiscal, manutencao, relatorios
 
 MOEDA = '#,##0.00 "€"'
 DATA = "DD/MM/YYYY"
@@ -22,6 +22,16 @@ CAB_FONT = Font(bold=True, color="FFFFFF")
 TOT_FILL = PatternFill("solid", fgColor="E5E7EB")
 FINO = Side(style="thin", color="CBD5E1")
 BORDA = Border(top=FINO, bottom=FINO, left=FINO, right=FINO)
+PAGAMENTO_FILL = {
+    "Paga": PatternFill("solid", fgColor="DCFCE7"),
+    "Pendente": PatternFill("solid", fgColor="FEF9C3"),
+    "vencida": PatternFill("solid", fgColor="FECACA"),
+}
+MANUT_FILL = {
+    "ok": PatternFill("solid", fgColor="DCFCE7"),
+    "aviso": PatternFill("solid", fgColor="FEF9C3"),
+    "urgente": PatternFill("solid", fgColor="FECACA"),
+}
 
 # (titulo, campo|None, formato, largura). Campos especiais: "=IVA", "=FINAL"
 FOLHAS = {
@@ -44,6 +54,8 @@ FOLHAS = {
         ("Descrição", "descricao", None, 30), ("Nº Fatura", "num_fatura", None, 14),
         ("Valor S/IVA", "valor_sem_iva", MOEDA, 14), ("Taxa IVA %", "taxa_iva", "0.##", 10),
         ("IVA", "=IVA", MOEDA, 12), ("Valor Final", "=FINAL", MOEDA, 14),
+        ("Prazo (dias)", "prazo_dias", "0", 9), ("Vencimento", "data_vencimento", DATA, 12),
+        ("Estado Pagamento", "=PAGAMENTO", None, 18), ("Data Recebimento", "data_recebimento", DATA, 13),
     ]),
     "OUTROS_GASTOS": ("outros_gastos", [
         ("Matrícula", "matricula", None, 12), ("Data", "data", DATA, 12), ("Categoria", "categoria", None, 22),
@@ -75,8 +87,13 @@ def _folha_dados(wb: Workbook, nome: str, tabela: str, colunas: list, itens: lis
                 v = f"=ROUND({col_s}{r}*{col_t}{r}/100,2)"
             elif campo == "=FINAL":
                 v = f"={col_s}{r}+{col_iva}{r}"
-            elif campo == "data":
-                v = date.fromisoformat(item["data"])
+            elif campo in ("data", "data_vencimento", "data_recebimento"):
+                v = date.fromisoformat(item[campo]) if item.get(campo) else None
+            elif campo == "=PAGAMENTO":
+                if item.get("vencida"):
+                    v = f"Vencida ({item.get('dias_atraso', 0)} d)"
+                else:
+                    v = item.get("estado_pagamento") or "Pendente"
             elif campo == "comprovativo_path":
                 v = "Sim" if item.get(campo) else ""
             else:
@@ -85,6 +102,8 @@ def _folha_dados(wb: Workbook, nome: str, tabela: str, colunas: list, itens: lis
             c.border = BORDA
             if fmt:
                 c.number_format = fmt
+            if campo == "=PAGAMENTO":
+                c.fill = PAGAMENTO_FILL.get("vencida" if item.get("vencida") else v, PatternFill())
 
     ultima = max(len(itens) + 1, 2)  # pelo menos uma linha (vazia) para as fórmulas
     tot = ultima + 1
@@ -184,6 +203,8 @@ def gerar_excel(con: sqlite3.Connection, ano: int, mes: int | None) -> bytes:
 
     _folha_iuc(wb, con, ano)
     _folha_impostos(wb, con, ano, mes)
+    _folha_manutencao(wb, con)
+    _folha_custos_fixos(wb, con)
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -307,3 +328,45 @@ def _folha_impostos(wb: Workbook, con: sqlite3.Connection, ano: int, mes: int | 
     )).font = Font(italic=True, color="64748B")
     for i, larg in enumerate([40, 20, 16, 16, 24], start=1):
         ws.column_dimensions[get_column_letter(i)].width = larg
+
+
+def _folha_manutencao(wb: Workbook, con: sqlite3.Connection) -> None:
+    """Planos de manutenção preventiva com os km em falta (situação atual, não depende do período)."""
+    ws = wb.create_sheet("MANUTENCAO")
+    titulos = ["Matrícula", "Viatura", "Serviço", "Km Última Revisão", "Data Última Revisão", "Intervalo (km)",
+               "Próxima (km)", "Km Atual", "Km Restantes", "Estado", "Notas"]
+    _cabecalho(ws, 1, titulos)
+    nomes = {"ok": "OK", "aviso": "Aviso (≤ 2 500 km)", "urgente": "Urgente"}
+    for r, p in enumerate(manutencao.listar(con), start=2):
+        _escrever_linha(ws, r, [
+            p["matricula"], p.get("viatura") or "", p["tipo_servico"], p["km_ultima_revisao"],
+            date.fromisoformat(p["data_ultima_revisao"]) if p.get("data_ultima_revisao") else None,
+            p["intervalo_km"], f"=D{r}+F{r}", p["km_atual"], f"=G{r}-H{r}", nomes.get(p["alerta"], p["alerta"]),
+            p.get("notas") or "",
+        ], {4: "#,##0", 5: DATA, 6: "#,##0", 7: "#,##0", 8: "#,##0", 9: "#,##0"})
+        ws.cell(row=r, column=10).fill = MANUT_FILL.get(p["alerta"], PatternFill())
+    for i, larg in enumerate([12, 22, 22, 14, 14, 12, 12, 12, 12, 18, 30], start=1):
+        ws.column_dimensions[get_column_letter(i)].width = larg
+    ws.freeze_panes = "A2"
+
+
+def _folha_custos_fixos(wb: Workbook, con: sqlite3.Connection) -> None:
+    ws = wb.create_sheet("CUSTOS_FIXOS")
+    dados = custos_fixos.listar(con)
+    titulos = ["Matrícula", "Categoria", "Descrição", "Valor S/IVA", "Taxa IVA %", "IVA", "Valor Final",
+               "Dia", "Desde", "Ativo", "Meses Lançados"]
+    _cabecalho(ws, 1, titulos)
+    for r, c in enumerate(dados["itens"], start=2):
+        _escrever_linha(ws, r, [
+            c["matricula"], c["categoria"], c.get("descricao") or "", c["valor_sem_iva"], c["taxa_iva"],
+            f"=ROUND(D{r}*E{r}/100,2)", f"=D{r}+F{r}", c["dia_vencimento"], c.get("inicio") or "",
+            "Sim" if c["ativo"] else "Não", c["meses_lancados"],
+        ], {4: MOEDA, 5: "0.##", 6: MOEDA, 7: MOEDA})
+    ultima = max(len(dados["itens"]) + 1, 2)
+    tot = ultima + 1
+    _escrever_linha(ws, tot, ["TOTAL MENSAL (ativos)", "", "", f'=SUMIFS(D2:D{ultima},J2:J{ultima},"Sim")', "",
+                              f'=SUMIFS(F2:F{ultima},J2:J{ultima},"Sim")', f'=SUMIFS(G2:G{ultima},J2:J{ultima},"Sim")',
+                              "", "", "", ""], {4: MOEDA, 6: MOEDA, 7: MOEDA}, negrito=True, preencher=TOT_FILL)
+    for i, larg in enumerate([12, 26, 30, 14, 10, 12, 14, 6, 10, 7, 10], start=1):
+        ws.column_dimensions[get_column_letter(i)].width = larg
+    ws.freeze_panes = "A2"
