@@ -1,6 +1,7 @@
 """KAVENTRA em segundo plano, com ícone na área de notificação do Windows (junto ao relógio).
 
-Arranque sem janela: INICIAR_KAVENTRA.vbs (usa pythonw.exe).
+Arranque sem janela: INICIAR_KAVENTRA.vbs (usa pythonw.exe). Arranque com o Windows: tarefa
+agendada KAVENTRA_Servidor (app/arranque.py, ATIVAR_ARRANQUE_WINDOWS.bat).
 Fechar o browser NÃO para o servidor; só "Sair / Parar Servidor" no menu do ícone.
 """
 from __future__ import annotations
@@ -22,11 +23,6 @@ sys.path.insert(0, str(BASE_DIR))
 PORTA = 8000
 URL_LOCAL = f"http://localhost:{PORTA}"
 SEM_JANELA = 0x08000000
-ATALHO_ARRANQUE = (
-    Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
-    / "KAVENTRA.lnk"
-)
-LANCADOR = BASE_DIR / "INICIAR_KAVENTRA.vbs"
 
 # Registo com rotação em dados/servidor.log (5 MB x 3): arranques, erros, backups e reinícios do túnel
 from app.vigilante import configurar_log  # noqa: E402
@@ -87,30 +83,23 @@ def copiar(texto: str) -> None:
     subprocess.run(["clip"], input=texto.encode("utf-16-le"), creationflags=SEM_JANELA, check=False)
 
 
-def _ps(comando: str) -> None:
-    subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", comando],
-                   creationflags=SEM_JANELA, check=True, timeout=30)
-
-
 def arranque_ativo() -> bool:
-    return ATALHO_ARRANQUE.exists()
+    """Estado real: existe a tarefa agendada KAVENTRA_Servidor?"""
+    from app import arranque
+    return arranque.tarefa_existe()
 
 
 def alternar_arranque() -> None:
-    if arranque_ativo():
-        ATALHO_ARRANQUE.unlink()
+    """Liga/desliga o arranque com o Windows (Agendador de Tarefas, tarefa KAVENTRA_Servidor)."""
+    from app import arranque
+    ok, msg = arranque.alternar()
+    log(f"Arranque com o Windows: {msg}", erro=not ok)
+    if not ok:
+        notificar("Não foi possível alterar o arranque com o Windows. Veja dados/servidor.log")
+    elif arranque.tarefa_existe():
+        notificar("O KAVENTRA passa a arrancar sozinho quando inicia sessão no Windows.")
+    else:
         notificar("Já não arranca com o Windows.")
-        return
-    ATALHO_ARRANQUE.parent.mkdir(parents=True, exist_ok=True)
-    q = lambda p: str(p).replace("'", "''")  # noqa: E731
-    _ps(
-        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('" + q(ATALHO_ARRANQUE) + "');"
-        "$s.TargetPath='" + q(Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "wscript.exe") + "';"
-        "$s.Arguments='\"" + q(LANCADOR) + "\"';"
-        "$s.WorkingDirectory='" + q(BASE_DIR) + "';"
-        "$s.Description='KAVENTRA - servidor da frota';$s.Save()"
-    )
-    notificar("O KAVENTRA passa a arrancar sozinho quando o Windows inicia.")
 
 
 # ---------------------------------------------------------------- servidor
@@ -269,6 +258,12 @@ def main() -> None:
         return
     impedir_suspensao(True)
     log(f"Servidor iniciado na porta {PORTA}")
+    try:  # com a tarefa agendada ativa, o atalho antigo da pasta de arranque lançaria uma 2.ª instância
+        from app import arranque
+        if arranque.tarefa_existe():
+            arranque.limpar_atalhos_antigos()
+    except Exception:  # noqa: BLE001
+        log(traceback.format_exc(), erro=True)
 
     from app import tunel
     from app.vigilante import Vigilante

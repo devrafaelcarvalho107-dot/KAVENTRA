@@ -11,7 +11,7 @@ Funciona como aplicação web (PWA) servida a partir de um PC da empresa, que fi
 - **Novo registo** (botão laranja): botões de matrícula, cálculo do IVA nos dois sentidos (a partir do valor sem IVA ou do valor final), taxas de 23 %, 0 % ou manual, e fotografia da fatura tirada com a câmara (reduzida automaticamente para poupar dados).
 - **Funciona sem rede**: se o telemóvel perder a ligação, o registo e a foto ficam guardados no telemóvel ("Pendente de sincronização com o PC") e são enviados sozinhos quando a ligação voltar, sem nunca criar duplicados.
 - **Dois níveis de acesso**: administrador (tudo) e motorista (só lança gastos e vê os últimos lançamentos).
-- **Separadores** Gasóleo, Oficina, Faturação e Outros Gastos, com filtros, pesquisa, edição, eliminação e visualizador de comprovativos.
+- **Cinco separadores (administrador)**: **Resultados** (alertas unificados recolhíveis, KPIs S/IVA, tesouraria, tabela por matrícula), **Despesas** (Todas | Gasóleo / AdBlue | Oficina | Portagens & Outros | Custos Fixos Mensais | Faturas em Falta, com importação de extratos), **Faturação**, **Frota** (cartão por matrícula com prazos, km, IUC e planos de manutenção) e **Impostos**. As Definições ficam no botão ⚙ do cabeçalho. O motorista só vê o formulário rápido e os seus últimos registos. Um único botão **+ Novo Registo** (Gasóleo | Oficina | Outros Gastos | Faturação) serve todos os separadores.
 - **Faturas em Falta / Pedir 2ª Via**: despesas ainda por confirmar no e-Fatura, com lista pronta a copiar para pedir as faturas.
 - **IUC** (só administrador): calendário anual gerado a partir do mês da matrícula e do valor anual de cada viatura, cartões de Previsto / Pago / Pendente, cores (verde pago, amarelo a vencer em 30 dias, vermelho em atraso, cinzento agendado) e comprovativo de pagamento. Um IUC pago é lançado automaticamente em Outros Gastos ("IUC / Inspeção", isento de IVA); se voltar a Agendado ou for apagado, o lançamento é removido.
 - **Impostos** (só administrador): apuramento de IVA mensal ou trimestral (liquidado, dedutível confirmado, IVA retido por falta de fatura e saldo a entregar ou a recuperar) e estimativa de IRC do ano com taxas configuráveis.
@@ -19,7 +19,7 @@ Funciona como aplicação web (PWA) servida a partir de um PC da empresa, que fi
 - **Cobranças**: cada fatura emitida tem prazo de pagamento (30 dias por omissão), data de vencimento automática, estado **Pendente / Paga** e data de recebimento. As faturas em atraso mostram o selo vermelho **"Vencida · N d"**, há o botão **"Marcar como Paga"** e o filtro **Todas / Pendentes / Vencidas / Pagas**. O Painel mostra a barra de **Tesouraria** (S/IVA): Recebido em Caixa, Por Receber Dentro do Prazo e Faturas Vencidas em Atraso, com alerta quando há faturas vencidas.
 - **QR Code das faturas (AT)**: o botão **"📷 Ler QR Code da Fatura (AT)"** nos formulários de Gasóleo, Oficina e Outros Gastos lê o código com a câmara (BarcodeDetector, ou jsQR nos browsers sem suporte) ou a partir de uma fotografia. Preenche data, NIF do emitente, nº do documento/ATCUD, valor sem IVA (I2+I3+I5+I7…), IVA (N), total (O) e marca a despesa como **Confirmada e-Fatura**. O servidor volta a validar o QR.
 - **Importar Extratos (CSV / Excel)**: Via Verde / Portagens, Cartão Frota / Gasóleo ou CSV Personalizado (para qualquer separador). As colunas são reconhecidas automaticamente e confirmadas numa pré-visualização antes de gravar. As linhas repetidas são bloqueadas por uma impressão digital (`import_hash`) e o resultado indica "X registos importados com sucesso, Y duplicados ignorados, Z matrículas desconhecidas".
-- **Manutenção preventiva**: planos por viatura (ex.: óleo a cada 30 000 km) com os **km restantes** calculados a partir da última leitura de km. Alerta amarelo a 2 500 km ou menos e vermelho quando passa o limite, no Painel e no separador Manutenção. Ao gravar uma fatura de oficina com km pode marcar **"Atualizar plano de manutenção com esta quilometragem"**.
+- **Manutenção preventiva**: planos por viatura (ex.: óleo a cada 30 000 km) com os **km restantes** calculados a partir da última leitura de km. Alerta amarelo a 2 500 km ou menos e vermelho quando passa o limite, nos Resultados e nos cartões da Frota. Ao gravar uma fatura de oficina com km pode marcar **"Atualizar plano de manutenção com esta quilometragem"**.
 - **Exportação para Excel**: 9 folhas (Resultados, GASOLEO, OFICINA, FATURACAO com estado do pagamento e vencimento, OUTROS_GASTOS, IUC, IMPOSTOS, MANUTENCAO, CUSTOS_FIXOS) com fórmulas dinâmicas (SUMIFS).
 - **Importação de CSV** do cartão de frota em Definições, com cabeçalho `Matrícula;DATA;Produto;Km;Quantidade;Valor S/IVA;Valor Final;Iva;Pr. Base;Pr. Acordado`. Os duplicados são ignorados e as viaturas novas são criadas automaticamente.
 - **Backups**: diário automático em `dados/backups/` e backup manual completo (base de dados + fotografias) num ZIP, para uma pasta à escolha (ex.: OneDrive).
@@ -43,11 +43,13 @@ Clique com o botão direito no ícone **K**:
 | Abrir Painel no Browser | Abre `http://localhost:8000` (também com duplo clique) |
 | Copiar Link de Acesso (Telemóvel) | Copia o endereço para enviar aos motoristas |
 | Mostrar QR Code de Acesso | Abre o código QR para ler com o telemóvel |
-| Iniciar com o Windows | Liga/desliga o arranque automático (atalho em `shell:startup`) |
+| Iniciar com o Windows | Liga/desliga a tarefa agendada `KAVENTRA_Servidor` (Agendador de Tarefas); o visto reflete o estado real |
 | Backup Manual Agora | Cria um ZIP com a base de dados e as fotografias |
 | Escolher Pasta de Backup… | Escolhe onde ficam os ZIP (ex.: pasta do OneDrive ou Google Drive) |
 | Abrir Log do Servidor | Abre `dados/servidor.log` no Bloco de Notas |
 | Sair / Parar Servidor | Para o servidor e o acesso pela Internet |
+
+**Arranque com o Windows**: faz duplo clique em `ATIVAR_ARRANQUE_WINDOWS.bat` (ou usa a opção do ícone). Cria a tarefa `KAVENTRA_Servidor` (ao iniciar sessão, 10 s de atraso, sem janela, `pythonw.exe` do `venv`) e remove o atalho antigo de `shell:startup`. Para remover: `ATIVAR_ARRANQUE_WINDOWS.bat desativar`. Verificar: `schtasks /query /tn "KAVENTRA_Servidor"`.
 
 Fechar o browser **não** para o servidor. Enquanto o KAVENTRA corre, o Windows não entra em suspensão (o ecrã pode desligar-se normalmente).
 
@@ -167,6 +169,8 @@ static/               Frontend PWA (HTML + Tailwind + Alpine.js + Chart.js, sem 
 tests/                Testes pytest
 servidor_tray.py      Servidor em segundo plano com ícone junto ao relógio
 INICIAR_KAVENTRA.vbs  Arranque sem janela (usa pythonw.exe)
+ATIVAR_ARRANQUE_WINDOWS.bat  Regista/remove a tarefa agendada de arranque (app/arranque.py)
+CLAUDE.md             Contexto do projeto e regras para o Claude Code (manter atualizado)
 INSTALAR.bat          Prepara o ambiente Python
 run.py                Arranque em modo consola (0.0.0.0:8000 + código QR)
 INICIAR_SERVIDOR.bat  Arranque em modo consola

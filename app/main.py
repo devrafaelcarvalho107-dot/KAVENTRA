@@ -229,10 +229,14 @@ def listar_viaturas(request: Request):
             "FROM viaturas v ORDER BY v.matricula = ?, v.ativa DESC, v.matricula",
             (db.MATRICULA_GERAL,),
         ).fetchall()
-    admin = _perfil(request) == "admin"
+        admin = _perfil(request) == "admin"
+        kms = {r["matricula"]: manutencao.km_atual(con, r["matricula"]) for r in rows
+               if admin and r["matricula"] != db.MATRICULA_GERAL}
     out = []
     for r in rows:
         d = {**dict(r), "ativa": bool(r["ativa"]), "demo": bool(r["demo"]), "geral": r["matricula"] == db.MATRICULA_GERAL}
+        if admin:
+            d["km_atual"] = kms.get(r["matricula"])
         d["tipo_viatura"] = d["tipo_viatura"] or db.TIPO_VIATURA_PADRAO
         if not admin:  # o motorista não precisa de valores de impostos
             d.pop("valor_iuc_anual", None)

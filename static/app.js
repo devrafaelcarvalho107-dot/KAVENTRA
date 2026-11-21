@@ -80,19 +80,23 @@ const FILTROS_COBRANCA = [
 const JSQR_URL = "https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js";
 const TABS_MOTORISTA = [{ id: "meus", nome: "Os meus registos" }];
 const TABS = [
-  { id: "dashboard", nome: "Painel" },
-  { id: "gasoleo", nome: "Gasóleo" },
-  { id: "oficina", nome: "Oficina" },
-  { id: "faturacao", nome: "Faturação" },
-  { id: "outros_gastos", nome: "Outros Gastos" },
-  { id: "custos_fixos", nome: "Custos Fixos" },
-  { id: "efatura", nome: "Faturas em Falta" },
-  { id: "manutencao", nome: "Manutenção" },
-  { id: "iuc", nome: "IUC" },
-  { id: "impostos", nome: "Impostos" },
-  { id: "importar", nome: "Importar Extratos" },
-  { id: "definicoes", nome: "Definições" },
+  { id: "dashboard", nome: "Resultados", icone: "📊" },
+  { id: "despesas", nome: "Despesas", icone: "🧾" },
+  { id: "faturacao", nome: "Faturação", icone: "💶" },
+  { id: "frota", nome: "Frota", icone: "🚛" },
+  { id: "impostos", nome: "Impostos", icone: "🏛" },
 ];
+// Ids de separadores antigos (guardados no browser) → separador atual
+const TAB_LEGADO = {
+  gasoleo: "despesas", oficina: "despesas", outros_gastos: "despesas", custos_fixos: "despesas", efatura: "despesas",
+  importar: "despesas", manutencao: "frota", iuc: "frota",
+};
+const PILLS_DESPESAS = [
+  { v: "todas", n: "Todas" }, { v: "gasoleo", n: "Gasóleo / AdBlue" }, { v: "oficina", n: "Oficina" },
+  { v: "outros", n: "Portagens & Outros" }, { v: "fixos", n: "Custos Fixos Mensais" },
+  { v: "falta", n: "⚠️ Faturas em Falta (e-Fatura)" },
+];
+const ORDEM_TIPOS = ["gasoleo", "oficina", "outros_gastos", "faturacao"];
 
 // Euros como na contabilidade portuguesa: 1.250,00 € (o pt-PT do browser usa espaço e não agrupa 4 dígitos)
 const _fmtEurBase = new Intl.NumberFormat("pt-PT", { style: "currency", currency: "EUR", useGrouping: "always" });
@@ -376,6 +380,9 @@ window.kaventra = function () {
     custoForm: null,
     manut: { itens: [], limiar_aviso_km: 2500 },
     manutForm: null,
+    desp: { tipo: "todas", itens: [], soma_sem_iva: 0, soma_iva: 0, soma_final: 0, importar: false },
+    frota: { nova: false },
+    alertasAberto: true,
     extrato: novoExtrato(),
     qr: { aberto: false, estado: "", erro: "", camara: false },
     impostos: { modo: "trimestral", periodo: String(Math.floor(hoje.getMonth() / 3) + 1), iva: null, irc: null, cfg: null },
@@ -411,12 +418,13 @@ window.kaventra = function () {
     ehAdmin() { return this.sessao.perfil === "admin"; },
     abas() { return this.ehAdmin() ? TABS : TABS_MOTORISTA; },
     tiposPermitidos() {
-      return Object.keys(TABELAS).filter((t) => this.ehAdmin() || TIPOS_MOTORISTA.includes(t));
+      return ORDEM_TIPOS.filter((t) => this.ehAdmin() || TIPOS_MOTORISTA.includes(t));
     },
 
     async entrarNaApp() {
       try { this.tab = localStorage.getItem("kaventra.tab") || "dashboard"; } catch (_) { /* */ }
-      if (!this.abas().some((t) => t.id === this.tab)) this.tab = this.abas()[0].id;
+      this.tab = TAB_LEGADO[this.tab] || this.tab;
+      if (!this.abas().some((t) => t.id === this.tab) && !(this.ehAdmin() && this.tab === "definicoes")) this.tab = this.abas()[0].id;
       try {
         this.config = await api("/api/config");
         gravarLocal("kaventra.config", this.config);
@@ -510,20 +518,19 @@ window.kaventra = function () {
 
     // ------------------------------------------------ navegação e carregamentos
     async abrirTab(id) {
-      if (!this.abas().some((t) => t.id === id)) id = this.abas()[0].id;
+      id = TAB_LEGADO[id] || id;
+      if (!this.abas().some((t) => t.id === id) && !(this.ehAdmin() && id === "definicoes")) id = this.abas()[0].id;
       if (id !== this.tab) this.filtros = { matricula: "", q: "", estado: "" };
       this.tab = id;
       try { localStorage.setItem("kaventra.tab", id); } catch (_) { /* */ }
       try {
         if (id === "dashboard") await this.carregarDashboard();
-        else if (TABELAS[id]) await this.carregarLista();
-        else if (id === "efatura") await this.carregarPendentes();
+        else if (id === "despesas") await this.carregarDespesas();
+        else if (id === "faturacao") await Promise.all([this.carregarLista(), this.carregarDashboard()]);
+        else if (id === "frota") await Promise.all([this.carregarViaturas(), this.carregarIuc(), this.carregarManutencao()]);
         else if (id === "definicoes") await Promise.all([this.carregarViaturas(), this.carregarDemoEstado()]);
         else if (id === "meus") await this.carregarMeus();
-        else if (id === "iuc") await this.carregarIuc();
         else if (id === "impostos") await this.carregarImpostos();
-        else if (id === "custos_fixos") await this.carregarCustos();
-        else if (id === "manutencao") await this.carregarManutencao();
       } catch (e) { this.erro(e); }
     },
 
@@ -549,7 +556,7 @@ window.kaventra = function () {
     async carregarDashboard() {
       this.dash = await api("/api/dashboard?" + this.paramsPeriodo());
       if (this.dash.custos_fixos_gerados) this.avisar(`${this.dash.custos_fixos_gerados} custo(s) fixo(s) lançado(s) automaticamente em Outros Gastos`);
-      this.$nextTick(() => this.desenharGrafico());
+      this.$nextTick(() => { this.desenharGrafico(); if (grafico && this.tab === "dashboard") grafico.resize(); });
     },
 
     desenharGrafico() {
@@ -599,23 +606,26 @@ window.kaventra = function () {
     },
 
     async marcarPaga(r) {
-      const data = prompt(`Data do recebimento da fatura ${r.num_fatura || ""} (${this.eur(r.valor_final)}):`, hojeISO());
-      if (data === null) return;
       try {
-        await api(`/api/faturacao/${r.id}/pagar`, json("POST", { data_recebimento: data || hojeISO() }));
-        this.avisar("Fatura marcada como paga");
-        await this.carregarLista();
+        await api(`/api/faturacao/${r.id}/pagar`, json("POST", { data_recebimento: hojeISO() }));
+        this.avisar(`Fatura ${r.num_fatura || ""} marcada como paga (${this.dataPT(hojeISO())})`);
+        await Promise.all([this.carregarLista(), this.carregarDashboard()]);
       } catch (e) { this.erro(e); }
     },
 
     async carregarPendentes() {
-      const p = this.filtros.matricula && this.tab === "efatura" ? "?matricula=" + encodeURIComponent(this.filtros.matricula) : "";
+      const p = this.filtros.matricula && this.tab === "despesas" ? "?matricula=" + encodeURIComponent(this.filtros.matricula) : "";
       this.pendentes = await api("/api/efatura/pendentes" + p);
     },
 
     // ------------------------------------------------ formulário
     novo(tabela) {
-      let t = tabela || (TABELAS[this.tab] ? this.tab : "gasoleo");
+      let t = tabela;
+      if (!t) {
+        if (TABELAS[this.tab]) t = this.tab;
+        else if (this.tab === "despesas") t = { gasoleo: "gasoleo", oficina: "oficina", outros: "outros_gastos", fixos: "outros_gastos" }[this.desp.tipo] || "gasoleo";
+        else t = "gasoleo";
+      }
       if (!this.tiposPermitidos().includes(t)) t = "gasoleo";
       this.form = formVazio(t);
       this.form.f = this.camposIniciais(t);
@@ -913,7 +923,91 @@ window.kaventra = function () {
       try { await navigator.clipboard.writeText(texto); this.avisar("Copiado"); } catch (_) { prompt("Copie:", texto); }
     },
 
+    // ------------------------------------------------ despesas (gasóleo + oficina + outros + custos fixos + faturas em falta)
+    categoriaFixa(c) {
+      return (this.config.categorias_fixos || []).includes(c) || (this.config.categorias_fixos_antigas || []).includes(c);
+    },
+    async mudarPillDespesas(t) {
+      this.desp.tipo = t;
+      try { await this.carregarDespesas(); } catch (e) { this.erro(e); }
+    },
+    async irDespesas(tipo) {
+      this.desp.tipo = tipo || "todas";
+      await this.abrirTab("despesas");
+    },
+    async irImportar() {
+      this.desp.importar = true;
+      await this.abrirTab("despesas");
+    },
+    async carregarDespesas() {
+      const t = this.desp.tipo;
+      if (t === "falta") { await this.carregarPendentes(); return; }
+      if (t === "fixos") await this.carregarCustos();
+      const tabelas = { todas: ["gasoleo", "oficina", "outros_gastos"], gasoleo: ["gasoleo"], oficina: ["oficina"],
+        outros: ["outros_gastos"], fixos: ["outros_gastos"] }[t] || ["gasoleo", "oficina", "outros_gastos"];
+      const p = this.paramsPeriodo();
+      for (const k of ["matricula", "q"]) if (this.filtros[k]) p.set(k, this.filtros[k]);
+      const listas = await Promise.all(tabelas.map((tb) => api(`/api/registos/${tb}?` + p)));
+      let itens = [];
+      listas.forEach((l, n) => l.itens.forEach((r) => itens.push({ ...r, _tabela: tabelas[n] })));
+      if (t === "outros") itens = itens.filter((r) => !this.categoriaFixa(r.categoria));
+      if (t === "fixos") itens = itens.filter((r) => this.categoriaFixa(r.categoria));
+      itens.sort((a, b) => String(b.data).localeCompare(String(a.data)) || b.id - a.id);
+      const soma = (f) => Math.round(itens.reduce((acc, r) => acc + (f(r) || 0), 0) * 100) / 100;
+      this.desp = { ...this.desp, itens, soma_sem_iva: soma((r) => r.valor_sem_iva), soma_final: soma((r) => r.valor_final),
+        soma_iva: soma((r) => this.ivaDespesa(r)) };
+    },
+    ivaDespesa(r) {
+      if (r.valor_iva !== null && r.valor_iva !== undefined) return r.valor_iva;
+      return Math.round(((r.valor_final || 0) - (r.valor_sem_iva || 0)) * 100) / 100;
+    },
+    etiquetaDespesa(r) {
+      if (r._tabela === "gasoleo") return { nome: "Gasóleo", classe: "bg-orange-100 text-orange-800" };
+      if (r._tabela === "oficina") return { nome: "Oficina", classe: "bg-blue-100 text-blue-800" };
+      if (this.categoriaFixa(r.categoria)) return { nome: "Custo fixo", classe: "bg-purple-100 text-purple-800" };
+      return { nome: "Outros", classe: "bg-slate-200 text-slate-700" };
+    },
+    descDespesa(r) {
+      if (r._tabela === "gasoleo") return [r.produto, r.fornecedor, r.quantidade ? r.quantidade + " L" : "", r.km ? r.km + " km" : ""].filter(Boolean).join(" · ") || "Gasóleo";
+      if (r._tabela === "oficina") return [r.fornecedor, r.descricao].filter(Boolean).join(" · ");
+      return [r.categoria, r.descricao].filter(Boolean).join(" · ");
+    },
+
+    // ------------------------------------------------ alertas unificados (Resultados)
+    alertasUnif() {
+      const prazos = (this.dash.alertas || []).length;
+      const manut = (this.dash.alertas_manutencao || []).length;
+      const venc = (this.dash.tesouraria || {}).n_vencidas || 0;
+      const partes = [];
+      if (prazos) partes.push(`${prazos} prazo(s) legal(is)`);
+      if (manut) partes.push(`${manut} manutenção(ões)`);
+      if (venc) partes.push(`${venc} fatura(s) vencida(s)`);
+      return { total: prazos + manut + venc, resumo: partes.join(" · ") };
+    },
+
+    // ------------------------------------------------ frota (cartões por matrícula)
+    frotaViaturas() { return this.viaturas.filter((v) => !v.geral); },
+    prazosViatura(v) {
+      return this.PRAZOS.map((p) => {
+        const val = v[p.campo];
+        if (!val) return { ...p, texto: "—", classe: "bg-slate-100 text-slate-500" };
+        const dias = Math.round((new Date(val) - new Date(hojeISO())) / 86400000);
+        const classe = dias < 0 ? "bg-red-100 text-red-800" : dias <= 30 ? "bg-amber-100 text-amber-900" : "bg-green-50 text-green-800";
+        return { ...p, texto: this.dataPT(val), classe };
+      });
+    },
+    iucDaViatura(m) { return (this.iuc.itens || []).filter((i) => i.matricula === m); },
+    planosDaMatricula(m) { return (this.manut.itens || []).filter((p) => p.matricula === m); },
+    progressoManut(p) {
+      if (!p.intervalo_km) return 0;
+      return Math.max(0, Math.min(100, Math.round((1 - p.km_restantes / p.intervalo_km) * 100)));
+    },
+    corBarraManut(p) {
+      return p.alerta === "urgente" ? "bg-red-600" : p.alerta === "aviso" ? "bg-amber-500" : "bg-green-600";
+    },
+
     // ------------------------------------------------ prazos das viaturas
+    PILLS_DESPESAS,
     PRAZOS: [
       { campo: "validade_seguro", nome: "Seguro" }, { campo: "validade_ipo", nome: "Inspeção (IPO)" },
       { campo: "validade_iuc", nome: "IUC" }, { campo: "validade_tacografo", nome: "Tacógrafo" },
@@ -1213,7 +1307,7 @@ window.kaventra = function () {
       } catch (e) { this.erro(e); }
     },
 
-    pct(t) { return String(Number(t) || 0).replace(".", ","); },
+    pctTaxa(t) { return String(Number(t) || 0).replace(".", ","); },
 
     regraCusto(cat) { return (this.config.regras_custos_fixos || {})[cat ?? this.custoForm?.categoria] || {}; },
 
@@ -1323,11 +1417,6 @@ window.kaventra = function () {
       } catch (e) { this.erro(e); }
     },
 
-    async verLancamentosFixos() {
-      this.filtros = { matricula: "", q: "", estado: "" };
-      await this.abrirTab("outros_gastos");
-    },
-
     // ------------------------------------------------ manutenção preventiva
     async carregarManutencao() { this.manut = await api("/api/manutencao"); },
 
@@ -1340,10 +1429,10 @@ window.kaventra = function () {
       return `Faltam ${fmtInt.format(p.km_restantes)} km`;
     },
 
-    novoPlano() {
+    novoPlano(matricula) {
       const ativas = this.viaturasPara("gasoleo");
       this.manutForm = {
-        id: null, matricula: ativas.length === 1 ? ativas[0].matricula : "", tipo_servico: "",
+        id: null, matricula: matricula || (ativas.length === 1 ? ativas[0].matricula : ""), tipo_servico: "",
         km_ultima_revisao: "", data_ultima_revisao: hojeISO(), intervalo_km: "", notas: "", aGuardar: false,
       };
     },
