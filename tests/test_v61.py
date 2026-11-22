@@ -249,8 +249,12 @@ def test_zerar_apaga_operacional_mas_preserva_utilizadores(cliente, zerar_ativo)
     corpo = r.json()
     assert corpo["backup"].startswith("pre_zerar_") and (db.backups_dir() / corpo["backup"]).is_file()
     assert corpo["apagados"]["viaturas"] == 2 and corpo["apagados"]["faturacao"] == 1 and corpo["comprovativos"] == 1
-    for t in ("viaturas", "gasoleo", "oficina", "outros_gastos", "faturacao", "iuc_registos", "custos_fixos", "manutencao_planos"):
+    for t in ("gasoleo", "oficina", "outros_gastos", "faturacao", "iuc_registos", "custos_fixos", "manutencao_planos"):
         assert contar(t) == 0, t
+    assert contar("viaturas") == 1  # só a GERAL, que tem de existir sempre
+    # depois de zerar, despesas sem viatura (GERAL) continuam a poder ser lançadas
+    assert cliente.post("/api/registos/outros_gastos", json={"matricula": db.MATRICULA_GERAL, "data": "2026-03-01",
+                                                            "valor_final": "10,00"}).status_code == 201
     assert contar("utilizadores") == 1
     assert not list(db.comprovativos_dir().iterdir())
     con = db.ligar()

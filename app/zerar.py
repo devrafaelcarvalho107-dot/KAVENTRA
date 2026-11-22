@@ -71,4 +71,7 @@ def zerar(con: sqlite3.Connection) -> dict:
     antes = contagens(con)
     for tabela in TABELAS_OPERACIONAIS:
         con.execute(f"DELETE FROM {tabela}")
+    # A viatura GERAL (despesas e faturas sem viatura) tem de existir sempre: as outras tabelas referem-na
+    con.execute("INSERT OR IGNORE INTO viaturas (matricula, descricao, ativa) VALUES (?, ?, 1)",
+                (db.MATRICULA_GERAL, "Despesas gerais da empresa"))
     return antes
