@@ -103,6 +103,7 @@ COLUNAS_V5 = {
 }
 # v6: quem (administrador/contabilidade) confirmou o e-Fatura; a partir daí o motorista deixa de poder corrigir
 COLUNAS_V6 = {
+    "gasoleo": {"confirmado_por": "TEXT"},  # v6.2: a contabilidade confere o combustível e o motorista deixa de o poder alterar
     "oficina": {"confirmado_por": "TEXT"},
     "outros_gastos": {"confirmado_por": "TEXT"},
 }

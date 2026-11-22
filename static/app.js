@@ -239,6 +239,9 @@ function arred(v, casas = 2) {
 
 class ErroRede extends Error {}
 
+// Perfis agrupados no ecrã de login: PIN (motorista) ou password (administração)
+const GRUPO_PERFIL = { motorista: "motorista", admin: "gestao", contabilidade: "gestao" };
+
 async function api(url, opcoes = {}) {
   let r;
   try {
@@ -248,11 +251,13 @@ async function api(url, opcoes = {}) {
   }
   if (!r.ok) {
     let msg = `Erro ${r.status}`;
-    try { const j = await r.json(); msg = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail); } catch (_) { /* */ }
+    let corpo = null;
+    try { corpo = await r.json(); msg = typeof corpo.detail === "string" ? corpo.detail : JSON.stringify(corpo.detail); } catch (_) { /* */ }
     if (r.status === 401 && !url.startsWith("/api/login")) window.dispatchEvent(new CustomEvent("kaventra-401"));
     if (r.status >= 502 && r.status <= 504) throw new ErroRede(msg); // túnel ativo mas PC desligado
     const e = new Error(msg);
     e.status = r.status;
+    e.corpo = corpo;
     throw e;
   }
   const tipo = r.headers.get("content-type") || "";
@@ -352,10 +357,13 @@ window.kaventra = function () {
     MESES, TABELAS, FILTROS_COBRANCA, TIPOS_QR,
     tab: "dashboard",
     sessao: { verificada: false, auth_ativa: false, perfil: null },
-    login: { password: "", erro: "", aEntrar: false },
+    login: { password: "", erro: "", aEntrar: false, ver: false, perfis: [], grupo: "motorista", uid: null, outro: false, bloqueio: 0 },
+    _bloqueioTimer: null,
+    ocupado: {},
     online: navigator.onLine,
     filaItens: [],
     aSincronizar: false,
+    aguardaLogin: false,
     meus: [],
     acesso: null,
     viaturaForm: null,
@@ -391,9 +399,7 @@ window.kaventra = function () {
 
     async iniciar() {
       if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
-      window.addEventListener("kaventra-401", () => {
-        if (this.sessao.auth_ativa) this.sessao.perfil = null;
-      });
+      window.addEventListener("kaventra-401", () => this.sessaoTerminou());
       window.addEventListener("online", () => { this.online = true; this.sincronizar(); });
       window.addEventListener("offline", () => { this.online = false; });
       setInterval(() => this.sincronizar(), 30000);
@@ -410,9 +416,11 @@ window.kaventra = function () {
         this.viaturas = lerLocal("kaventra.viaturas", []);
         this.tab = this.ehGestao() ? "dashboard" : "meus";
         if (this.sessao.perfil) this.avisar("Sem ligação ao PC. Os registos ficam guardados no telemóvel.", true);
+        else await this.carregarPerfis();
         return;
       }
       if (this.sessao.perfil) await this.entrarNaApp();
+      else await this.carregarPerfis();
     },
 
     // Três perfis: admin (tudo), contabilidade (lê e exporta, importa extratos/SAF-T, confirma e-Fatura e marca faturas
@@ -445,32 +453,158 @@ window.kaventra = function () {
         }
         await this.abrirTab(this.tab);
       } catch (e) { this.erro(e); }
+      this.aguardaLogin = false;
       this.sincronizar();
     },
 
+    // ------------------------------------------------ login
+    // Ecrã de login: escolhe-se o utilizador (lista pública id/nome/perfil) e escreve-se só a credencial.
+    // O motorista usa PIN (teclado numérico); administrador e contabilidade usam password.
+    async carregarPerfis() {
+      let perfis;
+      try {
+        const r = await api("/api/auth/perfis");
+        perfis = r.perfis || [];
+        gravarLocal("kaventra.perfis", perfis);
+      } catch (_) {
+        perfis = lerLocal("kaventra.perfis", []); // sem rede: usa a última lista conhecida
+      }
+      this.login.perfis = perfis;
+      const ult = lerLocal("kaventra.ultimoUtilizador", null);
+      const lembrado = ult && perfis.find((p) => p.id === ult.id);
+      if (lembrado) {
+        this.login.grupo = GRUPO_PERFIL[lembrado.perfil];
+        this.login.uid = lembrado.id;
+        this.login.outro = false;
+      } else {
+        this.mudarGrupo(perfis.some((p) => p.perfil === "motorista") ? "motorista" : "gestao");
+      }
+    },
+
+    perfisDoGrupo() { return this.login.perfis.filter((p) => GRUPO_PERFIL[p.perfil] === this.login.grupo); },
+    loginMotorista() { return this.login.grupo === "motorista" && !this.login.outro; },
+    loginEscolher() { return !this.login.outro && this.login.uid === null && this.perfisDoGrupo().length > 0; },
+    loginRotulo() {
+      if (this.login.outro) return "Password ou PIN de acesso";
+      return this.login.grupo === "motorista" ? "PIN" : "Password";
+    },
+
+    mudarGrupo(grupo) {
+      this.login.grupo = grupo;
+      this.login.password = "";
+      this.login.erro = "";
+      this.login.ver = false;
+      const lista = this.perfisDoGrupo();
+      const ult = lerLocal("kaventra.ultimoUtilizador", null);
+      const lembrado = ult && lista.find((p) => p.id === ult.id);
+      this.login.outro = lista.length === 0; // sem utilizadores na base de dados: só a credencial de arranque (.env)
+      this.login.uid = lembrado ? lembrado.id : (lista.length === 1 ? lista[0].id : null);
+      this.focarLogin();
+    },
+
+    escolherUtilizador(p) {
+      this.login.uid = p.id;
+      this.login.outro = false;
+      this.login.password = "";
+      this.login.erro = "";
+      this.focarLogin();
+    },
+
+    usarOutroAcesso() {
+      this.login.uid = null;
+      this.login.outro = true;
+      this.login.password = "";
+      this.login.erro = "";
+      this.focarLogin();
+    },
+
+    focarLogin() {
+      this.$nextTick(() => { const el = document.getElementById("login-credencial"); if (el) el.focus(); });
+    },
+
+    bloqueioTexto() {
+      const s = this.login.bloqueio;
+      return s >= 60 ? `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s` : `${s} s`;
+    },
+
+    iniciarBloqueio(segundos) {
+      clearInterval(this._bloqueioTimer);
+      this.login.bloqueio = Math.max(0, Math.ceil(segundos));
+      if (!this.login.bloqueio) return;
+      this._bloqueioTimer = setInterval(() => {
+        this.login.bloqueio -= 1;
+        if (this.login.bloqueio <= 0) {
+          this.login.bloqueio = 0;
+          this.login.erro = "";
+          clearInterval(this._bloqueioTimer);
+        }
+      }, 1000);
+    },
+
     async entrar() {
+      if (this.login.aEntrar || this.login.bloqueio > 0) return; // evita cliques duplos
+      if (this.loginEscolher()) { this.login.erro = "Escolha primeiro o utilizador."; return; }
+      if (!this.login.password.trim()) { this.login.erro = `Escreva ${this.login.grupo === "motorista" && !this.login.outro ? "o PIN" : "a password"}.`; this.focarLogin(); return; }
       this.login.erro = "";
       this.login.aEntrar = true;
       try {
-        const r = await api("/api/login", json("POST", { password: this.login.password }));
+        const corpo = { password: this.login.password };
+        if (!this.login.outro && this.login.uid !== null) corpo.utilizador_id = this.login.uid;
+        const r = await api("/api/login", json("POST", corpo));
         this.login.password = "";
+        this.login.ver = false;
+        this.limparEstado();
         this.sessao = { verificada: true, auth_ativa: r.auth_ativa, perfil: r.perfil, nome: r.nome };
         gravarLocal("kaventra.perfil", r.perfil);
+        if (corpo.utilizador_id !== undefined) gravarLocal("kaventra.ultimoUtilizador", { id: corpo.utilizador_id, nome: r.nome, perfil: r.perfil });
         await this.entrarNaApp();
       } catch (e) {
-        this.login.erro = e.message;
+        this.login.password = "";
+        if (e.status === 429 && e.corpo && e.corpo.segundos) {
+          this.iniciarBloqueio(e.corpo.segundos); // o aviso com a contagem decrescente substitui a mensagem de erro
+          this.login.erro = "";
+        } else {
+          this.login.erro = e instanceof ErroRede ? "Sem ligação ao PC servidor. Verifique a rede e tente de novo." : e.message;
+        }
+        this.focarLogin();
       } finally {
         this.login.aEntrar = false;
       }
+    },
+
+    // Limpa tudo o que o utilizador anterior viu (evita mostrar dados dele ao próximo a entrar). A fila offline fica.
+    limparEstado() {
+      if (grafico) { try { grafico.destroy(); } catch (_) { /* */ } grafico = null; }
+      this.dash = { kpis: {}, linhas: [], alertas: [], tesouraria: null, alertas_manutencao: [] };
+      this.lista = { itens: [], total: 0, soma_sem_iva: 0, soma_final: 0 };
+      this.pendentes = { itens: [], total: 0, valor_sem_iva: 0 };
+      this.desp = { tipo: "todas", itens: [], soma_sem_iva: 0, soma_iva: 0, soma_final: 0, importar: false };
+      this.iuc = { itens: [], resumo: {} };
+      this.custos = { itens: [], total_mensal_sem_iva: 0, total_mensal_final: 0 };
+      this.manut = { itens: [], limiar_aviso_km: 2500 };
+      this.impostos = { modo: "trimestral", periodo: String(Math.floor(new Date().getMonth() / 3) + 1), iva: null, irc: null, cfg: null };
+      this.filtros = { matricula: "", q: "", estado: "" };
+      this.meus = [];
+      this.viaturas = [];
+      this.config = {};
+      this.acesso = null;
+      this.viewer = null;
+      this.importacao = null;
+      this.viaturaForm = null; this.iucForm = null; this.custoForm = null; this.manutForm = null;
+      this.extrato = novoExtrato();
+      this.form = formVazio();
+      this.frota = { nova: false };
     },
 
     async sair() {
       if (this.filaItens.length && !confirm("Há registos por sincronizar neste telemóvel. Sair mesmo assim? (Os registos não se perdem.)")) return;
       try { await api("/api/logout", { method: "POST" }); } catch (_) { /* */ }
       gravarLocal("kaventra.perfil", null);
-      this.sessao.perfil = null;
-      this.dash = { kpis: {}, linhas: [], alertas: [], tesouraria: null, alertas_manutencao: [] };
-      this.lista = { itens: [], total: 0, soma_sem_iva: 0, soma_final: 0 };
+      this.limparEstado();
+      this.sessao = { verificada: true, auth_ativa: this.sessao.auth_ativa, perfil: null };
+      this.aguardaLogin = this.filaItens.length > 0;
+      this.login.password = ""; this.login.erro = "";
+      await this.carregarPerfis();
     },
 
     // ------------------------------------------------ utilitários de apresentação
@@ -616,25 +750,36 @@ window.kaventra = function () {
       try { await this.carregarLista(); } catch (e) { this.erro(e); }
     },
 
+    // Estado "a trabalhar" por ação: desativa o botão (sem cliques duplos) e mostra o indicador de progresso
+    async comEstado(chave, fn) {
+      if (this.ocupado[chave]) return undefined;
+      this.ocupado[chave] = true;
+      try { return await fn(); } finally { this.ocupado[chave] = false; }
+    },
+
     async marcarPaga(r) {
-      try {
-        await api(`/api/faturacao/${r.id}/pagar`, json("POST", { data_recebimento: hojeISO() }));
-        this.avisar(`Fatura ${r.num_fatura || ""} marcada como paga (${this.dataPT(hojeISO())})`);
-        await Promise.all([this.carregarLista(), this.carregarDashboard()]);
-      } catch (e) { this.erro(e); }
+      return this.comEstado("paga" + r.id, async () => {
+        try {
+          await api(`/api/faturacao/${r.id}/pagar`, json("POST", { data_recebimento: hojeISO() }));
+          this.avisar(`Fatura ${r.num_fatura || ""} marcada como paga (${this.dataPT(hojeISO())})`);
+          await Promise.all([this.carregarLista(), this.carregarDashboard()]);
+        } catch (e) { this.erro(e); }
+      });
     },
 
     async pagarTodas() {
       const mat = this.filtros.matricula ? ` da viatura ${this.filtros.matricula}` : "";
       if (!confirm(`Marcar como PAGAS todas as faturas pendentes e vencidas${mat} de ${this.periodoTexto()}?\n\n`
         + "Fica registado no registo de auditoria. Cada fatura pode ser reposta individualmente.")) return;
-      try {
-        const r = await api("/api/faturacao/pagar-todas", json("POST", {
-          ano: this.ano, mes: this.mes || null, matricula: this.filtros.matricula || null }));
-        this.avisar(r.marcadas ? `${r.marcadas} fatura(s) marcada(s) como paga(s) · ${this.eur(r.valor_total)}`
-                               : "Nenhuma fatura pendente ou vencida neste período.");
-        await Promise.all([this.carregarLista(), this.carregarDashboard()]);
-      } catch (e) { this.erro(e); }
+      return this.comEstado("pagarTodas", async () => {
+        try {
+          const r = await api("/api/faturacao/pagar-todas", json("POST", {
+            ano: this.ano, mes: this.mes || null, matricula: this.filtros.matricula || null }));
+          this.avisar(r.marcadas ? `${r.marcadas} fatura(s) marcada(s) como paga(s) · ${this.eur(r.valor_total)}`
+                                 : "Nenhuma fatura pendente ou vencida neste período.");
+          await Promise.all([this.carregarLista(), this.carregarDashboard()]);
+        } catch (e) { this.erro(e); }
+      });
     },
 
     async carregarPendentes() {
@@ -914,6 +1059,8 @@ window.kaventra = function () {
             res.enviados += 1;
           } catch (e) {
             if (e instanceof ErroRede || e.status === 401) throw e;
+            // 403 pode ser sessão revogada/expirada (o registo NUNCA se descarta) ou recusa real dos dados
+            if (e.status === 403 && !(await this.sessaoValida())) throw Object.assign(new Error("Sessão terminada"), { status: 401 });
             // Dados recusados pelo servidor (ex.: valor inválido): fica na fila com o motivo
             item.erro = e.message;
             res.erro = e.message;
@@ -922,6 +1069,7 @@ window.kaventra = function () {
         }
       } catch (e) {
         if (e instanceof ErroRede) this.online = false;
+        else if (e.status === 401 || e.status === 403) this.sessaoTerminou(); // registos ficam na fila, à espera de novo login
       } finally {
         this.aSincronizar = false;
         await this.atualizarFila();
@@ -931,6 +1079,26 @@ window.kaventra = function () {
         if (res.enviados > 1) this.avisar(`${res.enviados} registos sincronizados com o PC`);
       }
       return res;
+    },
+
+    // A sessão continua válida no servidor? (distingue 403 de sessão expirada de 403 de permissão)
+    async sessaoValida() {
+      try { const s = await api("/api/sessao"); return !!s.perfil; } catch (e) { return !(e.status === 401); }
+    },
+
+    // Sessão expirou/foi revogada: volta ao login sem perder a fila (o aviso do topo mostra quantos registos esperam)
+    sessaoTerminou() {
+      if (!this.sessao.auth_ativa || !this.sessao.perfil) return;
+      this.limparEstado();
+      this.sessao.perfil = null;
+      this.aguardaLogin = true;
+      gravarLocal("kaventra.perfil", null);
+      this.carregarPerfis();
+    },
+
+    // Registos guardados no telemóvel que só seguem depois de um novo início de sessão
+    registosEmEspera() {
+      return this.filaItens.length && (!this.sessao.perfil || this.aguardaLogin) ? this.filaItens.length : 0;
     },
 
     async descartarPendente(item) {
@@ -1081,6 +1249,17 @@ window.kaventra = function () {
         this.avisar("Estado e-Fatura atualizado");
       } catch (e) { this.erro(e); }
       await this.recarregarTudo();
+    },
+    // Conferência do registo (bloqueia a correção pelo motorista); admin e contabilidade confirmam, só o admin repõe
+    async alternarConfirmacao(r) {
+      return this.comEstado("conf" + r._tabela + r.id, async () => {
+        try {
+          const confirmar = !r.confirmado_por;
+          await api(`/api/registos/${r._tabela}/${r.id}/confirmar`, { method: confirmar ? "POST" : "DELETE" });
+          this.avisar(confirmar ? "Registo confirmado" : "Confirmação retirada");
+          await this.recarregarTudo();
+        } catch (e) { this.erro(e); }
+      });
     },
     estadosEfatura(tabela) { return this.config[tabela === "oficina" ? "estados_oficina" : "estados_outros"] || []; },
 
@@ -1345,12 +1524,14 @@ window.kaventra = function () {
 
     async gerarCustosMes() {
       const mes = this.mesGeracao();
-      try {
-        const r = await api("/api/custos-fixos/gerar", json("POST", { ano: this.ano, mes }));
-        this.avisar(`${r.criados} custo(s) fixo(s) lançado(s) em Outros Gastos (${MESES[mes - 1]} ${this.ano})`
-          + (r.existentes ? ` · ${r.existentes} já estavam lançados` : ""));
-        await this.carregarCustos();
-      } catch (e) { this.erro(e); }
+      return this.comEstado("gerarCustos", async () => {
+        try {
+          const r = await api("/api/custos-fixos/gerar", json("POST", { ano: this.ano, mes }));
+          this.avisar(`${r.criados} custo(s) fixo(s) lançado(s) em Outros Gastos (${MESES[mes - 1]} ${this.ano})`
+            + (r.existentes ? ` · ${r.existentes} já estavam lançados` : ""));
+          await this.carregarCustos();
+        } catch (e) { this.erro(e); }
+      });
     },
 
     pctTaxa(t) { return String(Number(t) || 0).replace(".", ","); },
@@ -1650,10 +1831,12 @@ window.kaventra = function () {
     },
 
     async backup() {
-      try {
-        const r = await api("/api/backup", { method: "POST" });
-        this.avisar("Backup criado: " + r.ficheiro);
-      } catch (e) { this.erro(e); }
+      return this.comEstado("backup", async () => {
+        try {
+          const r = await api("/api/backup", { method: "POST" });
+          this.avisar("Backup criado: " + r.ficheiro);
+        } catch (e) { this.erro(e); }
+      });
     },
 
     saft: { previsao: null, a_trabalhar: false, marcar_pagas: false },

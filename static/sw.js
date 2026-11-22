@@ -1,10 +1,13 @@
 /* Service worker do KAVENTRA: rede primeiro, cache como reserva. A API nunca é guardada em cache. */
-const CACHE = "kaventra-v6-1";
+const CACHE = "kaventra-v6-2";
 const ESSENCIAIS = [
   "/", "/index.html", "/app.js", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png",
   // Bibliotecas locais: a PWA arranca 100 % offline, sem CDNs
   "/static/vendor/tailwindcss.js", "/static/vendor/alpine.min.js", "/static/vendor/chart.umd.min.js", "/static/vendor/jsQR.js",
 ];
+// Ficheiros da própria aplicação: vão sempre à rede (sem passar pela cache HTTP do browser) e só
+// recorrem à cache do service worker se estiver offline. Assim uma versão nova chega logo ao telemóvel.
+const REDE_PRIMEIRO = new Set(["/", "/index.html", "/app.js"]);
 
 self.addEventListener("install", (ev) => {
   ev.waitUntil(caches.open(CACHE).then((c) => c.addAll(ESSENCIAIS)).then(() => self.skipWaiting()));
@@ -22,10 +25,16 @@ self.addEventListener("fetch", (ev) => {
   const pedido = ev.request;
   if (pedido.method !== "GET") return;
   const url = new URL(pedido.url);
-  if (url.origin === self.location.origin && url.pathname.startsWith("/api/")) return; // dados sempre do servidor
+  const mesmaOrigem = url.origin === self.location.origin;
+  if (mesmaOrigem && url.pathname.startsWith("/api/")) return; // dados sempre do servidor
+
+  // index.html e app.js: rede primeiro, ignorando a cache HTTP; offline usa a cópia guardada
+  const aoPedir = mesmaOrigem && (REDE_PRIMEIRO.has(url.pathname) || pedido.mode === "navigate")
+    ? new Request(pedido, { cache: "no-store" })
+    : pedido;
 
   ev.respondWith(
-    fetch(pedido)
+    fetch(aoPedir)
       .then((resp) => {
         if (resp && (resp.ok || resp.type === "opaque")) {
           const copia = resp.clone();
@@ -33,6 +42,6 @@ self.addEventListener("fetch", (ev) => {
         }
         return resp;
       })
-      .catch(() => caches.match(pedido).then((r) => r || caches.match("/index.html")))
+      .catch(() => caches.match(pedido, { ignoreSearch: true }).then((r) => r || caches.match("/index.html")))
   );
 });

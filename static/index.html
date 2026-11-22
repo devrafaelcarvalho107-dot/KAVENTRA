@@ -24,22 +24,91 @@
 </head>
 <body class="bg-slate-100 text-slate-800 min-h-screen" x-data="kaventra()" x-init="iniciar()">
 
-<!-- Cabeçalho -->
+<!-- Aviso no topo: registos guardados no telemóvel que aguardam novo início de sessão -->
+<div x-show="registosEmEspera()" x-cloak role="alert" style="padding-top: env(safe-area-inset-top)"
+     class="fixed top-0 inset-x-0 z-[70] bg-amber-400 text-amber-950 text-sm font-semibold shadow">
+  <div class="max-w-7xl mx-auto px-4 py-2 flex items-center gap-2">
+    <span aria-hidden="true">⏳</span>
+    <span x-text="registosEmEspera() === 1
+      ? '1 registo guardado neste telemóvel, à espera de novo início de sessão'
+      : registosEmEspera() + ' registos guardados neste telemóvel, à espera de novo início de sessão'"></span>
+  </div>
+</div>
+
 <!-- ===================== LOGIN ===================== -->
-<div x-show="sessao.verificada && !sessao.perfil" x-cloak class="fixed inset-0 z-[60] bg-blue-900 flex items-center justify-center p-4">
-  <form @submit.prevent="entrar()" class="bg-white rounded-2xl shadow-xl w-full max-w-sm p-6 grid gap-3">
-    <div class="text-center">
-      <div class="font-black text-2xl tracking-widest text-blue-900">KAVENTRA</div>
-      <div class="text-sm text-slate-500">Rafael Transportes</div>
-    </div>
-    <label class="text-sm text-slate-600">Password (administrador / contabilidade) ou PIN (motorista)</label>
-    <input x-model="login.password" type="password" autocomplete="current-password" required autofocus
-           class="border rounded-lg px-3 py-3 text-lg" placeholder="••••••">
-    <div x-show="login.erro" class="text-sm text-red-700" x-text="login.erro"></div>
-    <button :disabled="login.aEntrar" class="bg-orange-500 disabled:opacity-50 text-white font-bold rounded-xl py-3"
-            x-text="login.aEntrar ? 'A entrar…' : 'Entrar'"></button>
-    <p class="text-xs text-slate-400 text-center">A sessão fica guardada neste dispositivo.</p>
-  </form>
+<div x-show="sessao.verificada && !sessao.perfil" x-cloak
+     class="fixed inset-0 z-[60] bg-gradient-to-b from-blue-950 to-blue-800 overflow-y-auto"
+     style="padding-top: env(safe-area-inset-top)">
+  <div class="min-h-full flex items-center justify-center p-4" :class="registosEmEspera() ? 'pt-16' : ''">
+    <form @submit.prevent="entrar()" class="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6 grid gap-4" autocomplete="on">
+      <div class="text-center">
+        <div class="mx-auto mb-2 w-12 h-12 rounded-xl bg-blue-900 text-white grid place-items-center text-2xl" aria-hidden="true">🚚</div>
+        <div class="font-black text-2xl tracking-widest text-blue-900">KAVENTRA</div>
+        <div class="text-sm text-slate-500">Rafael Transportes</div>
+      </div>
+
+      <!-- Motorista (PIN) ou Administração (password) -->
+      <div class="grid grid-cols-2 gap-1 bg-slate-100 rounded-xl p-1 text-sm font-semibold" role="tablist">
+        <button type="button" role="tab" :aria-selected="login.grupo === 'motorista'" @click="mudarGrupo('motorista')"
+                :class="login.grupo === 'motorista' ? 'bg-white text-blue-900 shadow' : 'text-slate-500'"
+                class="rounded-lg py-2">🚚 Motorista</button>
+        <button type="button" role="tab" :aria-selected="login.grupo === 'gestao'" @click="mudarGrupo('gestao')"
+                :class="login.grupo === 'gestao' ? 'bg-white text-blue-900 shadow' : 'text-slate-500'"
+                class="rounded-lg py-2">🔑 Administração</button>
+      </div>
+
+      <!-- Escolha do utilizador (lista pública: só nome e perfil) -->
+      <div x-show="!login.outro && perfisDoGrupo().length">
+        <div class="text-xs font-semibold text-slate-500 mb-1">Quem está a entrar?</div>
+        <div class="flex flex-wrap gap-2">
+          <template x-for="p in perfisDoGrupo()" :key="p.id">
+            <button type="button" @click="escolherUtilizador(p)"
+                    :class="login.uid === p.id ? 'bg-blue-900 text-white border-blue-900' : 'bg-white text-slate-700 border-slate-300'"
+                    class="border rounded-full px-3 py-1.5 text-sm font-semibold">
+              <span x-text="p.nome"></span>
+              <span x-show="p.perfil === 'contabilidade'" class="text-xs opacity-70"> · Contab.</span>
+            </button>
+          </template>
+        </div>
+      </div>
+      <div x-show="login.outro" class="text-xs text-slate-500 bg-slate-50 rounded-lg px-3 py-2">
+        Acesso direto com a credencial de arranque do servidor.
+        <button type="button" x-show="perfisDoGrupo().length" @click="login.outro = false; login.uid = null" class="underline text-blue-800">Escolher utilizador</button>
+      </div>
+
+      <!-- Credencial -->
+      <div class="grid gap-1">
+        <label for="login-credencial" class="text-sm font-semibold text-slate-600" x-text="loginRotulo()"></label>
+        <div class="relative">
+          <input id="login-credencial" x-model="login.password" :type="login.ver ? 'text' : 'password'"
+                 :inputmode="loginMotorista() ? 'numeric' : 'text'" :pattern="loginMotorista() ? '[0-9]*' : null"
+                 :autocomplete="loginMotorista() ? 'off' : 'current-password'"
+                 :disabled="login.bloqueio > 0" autocapitalize="off" autocorrect="off" spellcheck="false"
+                 class="w-full border rounded-xl pl-3 pr-12 py-3 text-lg tracking-wider disabled:bg-slate-100"
+                 :class="login.erro ? 'border-red-400' : 'border-slate-300'"
+                 :placeholder="loginMotorista() ? '••••' : '••••••••'">
+          <button type="button" @click="login.ver = !login.ver" tabindex="-1"
+                  class="absolute right-1 top-1/2 -translate-y-1/2 w-10 h-10 grid place-items-center text-slate-500 text-lg"
+                  :aria-label="login.ver ? 'Esconder credencial' : 'Mostrar credencial'" x-text="login.ver ? '🙈' : '👁'"></button>
+        </div>
+        <div x-show="login.erro" role="alert" class="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2" x-text="login.erro"></div>
+        <div x-show="login.bloqueio > 0" class="text-sm font-semibold text-amber-800 bg-amber-50 border border-amber-300 rounded-lg px-3 py-2">
+          ⏳ Acesso bloqueado temporariamente. Pode tentar de novo dentro de <span class="num" x-text="bloqueioTexto()"></span>.
+        </div>
+      </div>
+
+      <button :disabled="login.aEntrar || login.bloqueio > 0"
+              class="bg-orange-500 hover:bg-orange-600 disabled:opacity-50 text-white font-bold rounded-xl py-3 flex items-center justify-center gap-2">
+        <svg x-show="login.aEntrar" class="animate-spin w-4 h-4" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" opacity=".3"/><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>
+        <span x-text="login.aEntrar ? 'A entrar...' : (login.bloqueio > 0 ? 'Bloqueado (' + bloqueioTexto() + ')' : 'Entrar')"></span>
+      </button>
+
+      <div class="text-center text-xs text-slate-400 grid gap-1">
+        <button type="button" x-show="!login.outro" @click="usarOutroAcesso()" class="underline">Outro acesso (credencial do servidor)</button>
+        <span>A sessão fica guardada neste dispositivo.</span>
+      </div>
+    </form>
+  </div>
 </div>
 
 <header x-show="sessao.perfil" x-cloak class="bg-blue-900 text-white sticky top-0 z-30 shadow" style="padding-top: env(safe-area-inset-top)">
@@ -280,7 +349,7 @@
               <td class="p-2 text-right num" x-text="l.consumo_medio != null ? num(l.consumo_medio) : '—'"></td>
             </tr>
           </template>
-          <tr x-show="!dash.linhas.length"><td colspan="11" class="p-6 text-center text-slate-500">Sem registos neste período.</td></tr>
+          
         </tbody>
         <tfoot x-show="dash.linhas.length" class="bg-slate-200 font-bold">
           <tr>
@@ -298,6 +367,8 @@
           </tr>
         </tfoot>
       </table>
+<div x-show="!dash.linhas.length" class="p-8 text-center text-slate-500"><svg class="w-10 h-10 mx-auto mb-2 text-slate-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" stroke-linejoin="round"/></svg><div class="font-medium">Sem registos neste período</div>
+  <button x-show="ehAdmin()" @click="novo()" class="mt-3 text-sm bg-orange-500 text-white px-3 py-1.5 rounded shadow">+ Novo Registo</button></div>
     </div>
 
     <div class="bg-white rounded-xl shadow p-4">
@@ -332,7 +403,7 @@
                   :class="filtros.estado === e.v ? (e.v === 'Vencidas' ? 'bg-red-600 text-white border-red-600' : 'bg-blue-900 text-white border-blue-900') : 'bg-white'"
                   x-text="e.n"></button>
         </template>
-        <button x-show="tab === 'faturacao'" @click="pagarTodas()" class="ml-auto px-3 py-1 rounded-full border border-emerald-600 text-emerald-700 bg-white font-medium">✔ Confirmar Todos os Pagamentos</button>
+        <button x-show="tab === 'faturacao'" @click="pagarTodas()" :disabled="!!ocupado.pagarTodas" class="ml-auto px-3 py-1 rounded-full border border-emerald-600 text-emerald-700 bg-white font-medium inline-flex items-center gap-1.5 disabled:opacity-50"><svg x-show="ocupado.pagarTodas" class="animate-spin w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" opacity=".3"/><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg><span x-text="ocupado.pagarTodas ? 'A confirmar...' : '✔ Confirmar Todos os Pagamentos'"></span></button>
       </div>
 
       <div x-show="tab === 'faturacao'" class="mb-3">
@@ -434,16 +505,18 @@
                   <span x-show="!r.comprovativo_path" class="text-slate-400">—</span>
                 </td>
                 <td class="p-2 whitespace-nowrap text-right">
-                  <button x-show="tab === 'faturacao' && r.estado_pagamento !== 'Paga'" @click="marcarPaga(r)"
-                          class="px-2 py-1 rounded bg-green-600 text-white text-xs" title="Regista o recebimento com a data de hoje">✓ Marcar como Paga</button>
+                  <button x-show="tab === 'faturacao' && r.estado_pagamento !== 'Paga'" @click="marcarPaga(r)" :disabled="!!ocupado['paga' + r.id]"
+                          class="px-2 py-1 rounded bg-green-600 text-white text-xs disabled:opacity-50" title="Regista o recebimento com a data de hoje" x-text="ocupado['paga' + r.id] ? 'A registar...' : '✓ Marcar como Paga'"></button>
                   <button x-show="ehAdmin()" @click="editar(tab, r)" class="px-2 py-1 rounded bg-slate-200 text-xs">Editar</button>
                   <button x-show="ehAdmin()" @click="apagar(tab, r)" class="px-2 py-1 rounded bg-red-100 text-red-700 text-xs">Apagar</button>
                 </td>
               </tr>
             </template>
-            <tr x-show="!lista.itens.length"><td colspan="20" class="p-6 text-center text-slate-500">Sem registos.</td></tr>
+            
           </tbody>
         </table>
+<div x-show="!lista.itens.length" class="p-8 text-center text-slate-500"><svg class="w-10 h-10 mx-auto mb-2 text-slate-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" stroke-linejoin="round"/></svg><div class="font-medium">Sem registos neste período</div>
+  <button x-show="tiposPermitidos().length" @click="novo()" class="mt-3 text-sm bg-orange-500 text-white px-3 py-1.5 rounded shadow">+ Novo Registo</button></div>
       </div>
     </section>
   </template>
@@ -628,8 +701,7 @@
     <div x-show="desp.tipo === 'fixos'" x-cloak class="mb-4">
     <div class="flex flex-wrap items-center gap-2 mb-3">
       <h2 class="font-semibold">Custos fixos mensais <span class="text-xs font-normal text-slate-500">(regras recorrentes)</span></h2>
-      <button x-show="ehAdmin()" @click="gerarCustosMes()" class="ml-auto bg-orange-500 text-white text-sm px-3 py-1.5 rounded shadow"
-              x-text="'⚙ Gerar Custos Fixos do Mês (' + MESES[mesGeracao() - 1] + ' ' + ano + ')'"></button>
+      <button x-show="ehAdmin()" @click="gerarCustosMes()" :disabled="!!ocupado.gerarCustos" class="ml-auto bg-orange-500 text-white text-sm px-3 py-1.5 rounded shadow inline-flex items-center gap-1.5 disabled:opacity-50"><svg x-show="ocupado.gerarCustos" class="animate-spin w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" opacity=".3"/><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg><span x-text="ocupado.gerarCustos ? 'A gerar...' : '⚙ Gerar Custos Fixos do Mês (' + MESES[mesGeracao() - 1] + ' ' + ano + ')'"></span></button>
       <button x-show="ehAdmin()" @click="novoCusto()" class="bg-blue-900 text-white text-sm px-3 py-1.5 rounded shadow">+ Novo custo fixo</button>
     </div>
     <p class="text-xs text-slate-500 mb-3">Os custos ativos são lançados uma vez por mês em <b>Despesas</b> (automaticamente ao abrir os Resultados,
@@ -741,6 +813,7 @@
                   <span x-show="r.isp_incompleto" class="ml-1 text-xs rounded px-1.5 py-0.5 bg-yellow-100 text-yellow-900 border border-yellow-300"
                         :title="'Em falta: ' + (r.isp_em_falta || []).join(', ')">⚠️ Faltam dados ISP (Km/Fatura)</span>
                   <div x-show="r.registado_por" class="text-[10px] text-slate-400" x-text="'Registado por ' + r.registado_por"></div>
+                  <div x-show="r.confirmado_por" class="text-[10px] text-green-700" x-text="'✔ Confirmado por ' + r.confirmado_por"></div>
                 </td>
                 <td class="p-2 text-right num" x-text="eur(r.valor_sem_iva)"></td>
                 <td class="p-2 text-right num" x-text="eur(ivaDespesa(r))"></td>
@@ -756,6 +829,10 @@
                   <span x-show="!r.comprovativo_path" class="text-slate-400">—</span>
                 </td>
                 <td class="p-2 whitespace-nowrap text-right">
+                  <button x-show="ehGestao() && (!r.confirmado_por || ehAdmin())" @click="alternarConfirmacao(r)" :disabled="!!ocupado['conf' + r._tabela + r.id]"
+                          class="px-2 py-1 rounded text-xs disabled:opacity-50" :class="r.confirmado_por ? 'bg-green-100 text-green-800' : 'bg-emerald-600 text-white'"
+                          :title="r.confirmado_por ? 'Retirar confirmação (só administrador)' : 'Confirmar: o motorista deixa de poder alterar'"
+                          x-text="r.confirmado_por ? '✔ Confirmado' : 'Confirmar'"></button>
                   <button x-show="ehAdmin()" @click="editar(r._tabela, r)" class="px-2 py-1 rounded bg-slate-200 text-xs">Editar</button>
                   <button x-show="ehAdmin()" @click="apagar(r._tabela, r)" class="px-2 py-1 rounded bg-red-100 text-red-700 text-xs">Apagar</button>
                   <select x-show="ehContab() && r._tabela !== 'gasoleo'" @change="mudarEstadoEfatura(r, r._tabela, $event.target.value)"

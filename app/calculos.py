@@ -122,16 +122,32 @@ def parse_numero(valor) -> float | None:
     if isinstance(valor, bool):
         raise ValueError("Número inválido")
     if isinstance(valor, (int, float)):
-        return float(valor)
+        return _finito(float(valor), valor)
     s = str(valor).strip().replace("€", "").replace("%", "").replace(" ", "").replace(" ", "")
     if s == "":
         return None
     if "," in s:
         s = s.replace(".", "").replace(",", ".")
     try:
-        return float(s)
+        return _finito(float(s), valor)
     except ValueError:
         raise ValueError(f"Número inválido: {valor}") from None
+
+
+def _finito(numero: float, original) -> float:
+    """Recusa NaN e infinito (float('nan') e 'inf' passariam como números válidos)."""
+    if numero != numero or numero in (float("inf"), float("-inf")):
+        raise ValueError(f"Número inválido: {original}")
+    return numero
+
+
+ANO_MINIMO, ANO_MAXIMO = 2000, 2100
+
+
+def _ano_razoavel(data, original):
+    if not ANO_MINIMO <= data.year <= ANO_MAXIMO:
+        raise ValueError(f"Data inválida: {original} (o ano tem de estar entre {ANO_MINIMO} e {ANO_MAXIMO})")
+    return data.isoformat()
 
 
 def parse_data(valor) -> str:
@@ -141,15 +157,16 @@ def parse_data(valor) -> str:
     if valor is None or str(valor).strip() == "":
         raise ValueError("Indique a data")
     if isinstance(valor, datetime):
-        return valor.date().isoformat()
+        return _ano_razoavel(valor.date(), valor)
     if isinstance(valor, date):
-        return valor.isoformat()
+        return _ano_razoavel(valor, valor)
     s = str(valor).strip()[:19]
     for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%d/%m/%y", "%Y-%m-%dT%H:%M:%S", "%Y/%m/%d"):
         try:
-            return datetime.strptime(s if "T" in fmt else s[:10], fmt).date().isoformat()
+            data = datetime.strptime(s if "T" in fmt else s[:10], fmt).date()
         except ValueError:
             continue
+        return _ano_razoavel(data, valor)
     raise ValueError(f"Data inválida: {valor}")
 
 

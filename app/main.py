@@ -12,6 +12,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
@@ -161,6 +162,27 @@ async def _erro_valor(_request: Request, exc: ValueError):
     return JSONResponse(status_code=400, content={"detail": str(exc)})
 
 
+@app.exception_handler(RequestValidationError)
+async def _erro_validacao(_request: Request, exc: RequestValidationError):
+    campos = []
+    for e in exc.errors():
+        loc = [str(p) for p in e.get("loc", ()) if p not in ("query", "body", "path")]
+        if loc and loc[0] not in campos:
+            campos.append(loc[0])
+    detalhe = "Pedido inválido: verifique " + (", ".join(campos) if campos else "os dados enviados")
+    return JSONResponse(status_code=422, content={"detail": detalhe})
+
+
+@app.exception_handler(Exception)
+async def _erro_inesperado(request: Request, exc: Exception):
+    """Nunca devolver um traceback: regista no log do servidor e responde com uma mensagem clara."""
+    try:
+        print(f"[KAVENTRA] Erro não tratado em {request.method} {request.url.path}: {exc!r}")
+    except Exception:  # noqa: BLE001 - sem consola (pythonw) o print pode falhar
+        pass
+    return JSONResponse(status_code=500, content={"detail": "Erro interno do servidor. Tente de novo; se persistir, contacte o administrador."})
+
+
 @app.exception_handler(LookupError)
 async def _erro_nao_encontrado(_request: Request, exc: LookupError):
     return JSONResponse(status_code=404, content={"detail": str(exc) or "Não encontrado"})
@@ -182,6 +204,16 @@ def _tabela(tabela: str) -> dict:
     if tabela not in rel.TABELAS:
         raise HTTPException(404, "Tipo de registo desconhecido")
     return rel.TABELAS[tabela]
+
+
+def _inteiro(valor, nome: str) -> int | None:
+    """Inteiro vindo do corpo JSON (vazio = None); mensagem em português se não for um número inteiro."""
+    n = parse_numero(valor) if valor not in (None, "") else None
+    if n is None:
+        return None
+    if n != int(n):
+        raise ValueError(f"O campo {nome} tem de ser um número inteiro")
+    return int(n)
 
 
 def _texto(valor) -> str | None:
@@ -208,18 +240,36 @@ def sessao(request: Request):
     return resposta
 
 
+@app.get("/api/auth/perfis")
+def perfis_login():
+    """Público (ecrã de login): só id, nome e perfil dos utilizadores ativos. Nunca credenciais."""
+    return {"auth_ativa": auth.ativa(), "perfis": auth.perfis_publicos()}
+
+
+def _bloqueado(espera: int) -> JSONResponse:
+    texto = f"Demasiadas tentativas. Tente de novo dentro de {espera} s." if espera < 120 \
+        else f"Demasiadas tentativas. Tente de novo dentro de {espera // 60 + 1} min."
+    return JSONResponse({"detail": texto, "segundos": espera}, status_code=429, headers={"Retry-After": str(espera)})
+
+
 @app.post("/api/login")
 def login(request: Request, dados: dict = Body(...)):
+    """Corpo: {password, utilizador_id?}. Com `utilizador_id` valida só esse utilizador (escolhido no ecrã de login);
+    sem ele aceita qualquer credencial (recurso, ex. administrador do .env)."""
     if not auth.ativa():
         return {"perfil": "admin", "nome": auth.NOME_ADMIN, "auth_ativa": False}
     origem = auth.origem_pedido(request)
     espera = auth.segundos_bloqueado(origem)
     if espera:
-        raise HTTPException(429, f"Demasiadas tentativas. Tente de novo dentro de {espera // 60 + 1} min.")
-    quem = auth.identificar_utilizador(origem, str(dados.get("password") or ""))
+        return _bloqueado(espera)
+    uid = _inteiro(dados.get("utilizador_id"), "utilizador")
+    quem = auth.identificar_utilizador(origem, str(dados.get("password") or ""), uid)
     if not quem:
         auditoria.registar("?", None, "LOGIN_FALHADO", ip=origem)
-        raise HTTPException(401, "Password ou PIN incorretos")
+        espera = auth.segundos_bloqueado(origem)  # esta falha pode ter ativado o bloqueio
+        if espera:
+            return _bloqueado(espera)
+        raise HTTPException(401, "Credencial incorreta. Verifique e tente de novo.")
     resposta = JSONResponse({"perfil": quem["perfil"], "nome": quem["nome"], "auth_ativa": True})
     resposta.set_cookie(
         auth.COOKIE, auth.token_para(quem), max_age=auth.DURACAO_SESSAO, httponly=True,
@@ -460,6 +510,12 @@ def preparar_registo(con: sqlite3.Connection, tabela: str, dados: dict, atual: d
         reg["km"] = km
     if reg.get("quantidade") is not None and reg["quantidade"] < 0:
         raise ValueError("A quantidade não pode ser negativa")
+    for c, nome in (("valor_sem_iva", "O valor S/IVA"), ("valor_final", "O valor final"),
+                    ("preco_base", "O preço base"), ("preco_acordado", "O preço acordado")):
+        if reg.get(c) is not None and reg[c] < 0:
+            raise ValueError(f"{nome} não pode ser negativo")
+    if reg.get("taxa_iva") is not None and not 0 <= reg["taxa_iva"] <= 100:
+        raise ValueError("A taxa de IVA tem de estar entre 0 e 100 %")
     for c in cfg["texto"]:
         reg[c] = _texto(reg.get(c))
 
@@ -712,6 +768,34 @@ def _confirmar_efatura(request: Request, tabela: str, id_: int, dados: dict) -> 
         return {**_obter(con, tabela, id_), "planos_atualizados": []}
 
 
+@app.post("/api/registos/{tabela}/{id_}/confirmar")
+def confirmar_registo(tabela: str, id_: int, request: Request):
+    """Administrador/contabilidade conferem o registo (combustível, oficina, outros): o motorista deixa de o poder
+    corrigir ou apagar, mesmo dentro das 24 h. O registo fica com `confirmado_por`."""
+    if tabela not in auth.TABELAS_MOTORISTA:
+        raise HTTPException(404, "Tipo de registo desconhecido")
+    quem = _utilizador(request)
+    with conexao() as con:
+        atual = _obter(con, tabela, id_)
+        con.execute(f"UPDATE {tabela} SET confirmado_por = ? WHERE id = ?", (quem, id_))
+        _anotar(request, acao="EDITAR", tabela=tabela, registo_id=id_,
+                detalhes={"confirmou": True, "antes": atual.get("confirmado_por"), "depois": quem})
+        return _obter(con, tabela, id_)
+
+
+@app.delete("/api/registos/{tabela}/{id_}/confirmar")
+def desconfirmar_registo(tabela: str, id_: int, request: Request):
+    """Só o administrador: retira a confirmação (o motorista volta a poder corrigir dentro das 24 h)."""
+    if tabela not in auth.TABELAS_MOTORISTA:
+        raise HTTPException(404, "Tipo de registo desconhecido")
+    with conexao() as con:
+        atual = _obter(con, tabela, id_)
+        con.execute(f"UPDATE {tabela} SET confirmado_por = NULL WHERE id = ?", (id_,))
+        _anotar(request, acao="EDITAR", tabela=tabela, registo_id=id_,
+                detalhes={"confirmou": False, "antes": atual.get("confirmado_por"), "depois": None})
+        return _obter(con, tabela, id_)
+
+
 @app.post("/api/faturacao/{id_}/pagar")
 def marcar_paga(id_: int, dados: dict | None = Body(None)):
     """Marcar como Paga (data de recebimento = hoje, salvo indicação)."""
@@ -728,8 +812,8 @@ def marcar_paga(id_: int, dados: dict | None = Body(None)):
 def marcar_todas_pagas(request: Request, dados: dict = Body(...)):
     """Confirmar Todos os Pagamentos: marca como Paga toda a fatura Pendente/Vencida do período (por data de
     emissão; mês vazio = ano inteiro; matrícula opcional). Fica registado em `auditoria_log`."""
-    ano = int(dados.get("ano") or date.today().year)
-    mes = int(dados["mes"]) if dados.get("mes") else None
+    ano = _inteiro(dados.get("ano"), "ano") or date.today().year
+    mes = _inteiro(dados.get("mes"), "mês")
     ini, fim = rel.periodo(ano, mes)
     matricula = db.normalizar_matricula(dados.get("matricula")) if dados.get("matricula") else None
     hoje = date.today().isoformat()

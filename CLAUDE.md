@@ -14,14 +14,15 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
   - `main.py` rotas · `database.py` esquema, migrações e normalização de matrículas · `calculos.py` IVA e totais
   - `relatorios.py` dashboard, listagens e tesouraria · `fiscal.py` IVA, IUC e IRC · `custos_fixos.py`
   - `manutencao.py` planos por km · `extratos.py` importação Via Verde/cartões · `qr_at.py` QR Code AT
-  - `auth.py` dois perfis · `tunel.py` acesso pela Internet · `vigilante.py` watchdog e log
+  - `auth.py` três perfis (admin, contabilidade, motorista) · `tunel.py` acesso pela Internet · `vigilante.py` watchdog e log
   - `backup_zip.py` (backup/restauro seguro) · `saft.py` (importação SAF-T PT) · `contabilidade.py` (ZIP do contabilista)
   - `excel.py` · `demo.py` · `importacao.py` · `config.py` · `arranque.py` (autostart)
   - `zerar.py` (v6.1: limpeza total dos dados operacionais, com cópia automática prévia)
 - **Frontend:** `static/` PWA mobile-first sem build (Alpine.js 3, Tailwind, Chart.js, jsQR). `index.html`,
   `app.js`, `sw.js`. **Bibliotecas locais em `static/vendor/`** (`alpine.min.js`, `tailwindcss.js`,
   `chart.umd.min.js`, `jsQR.js`): a app não faz nenhum pedido externo e funciona offline. Ao mudar ficheiros
-  estáticos subir a versão da cache em `sw.js` (`kaventra-vX-Y`, atual `kaventra-v6-1`); o `sw.js` guarda também `vendor/`.
+  estáticos subir a versão da cache em `sw.js` (`kaventra-vX-Y`, atual `kaventra-v6-2`); o `sw.js` guarda também `vendor/` e serve `index.html`/`app.js`/navegações em
+  **network-first** (`no-store`) com cache só como recurso offline.
 - **Separadores (administrador), exatamente 5** (barra superior no PC, barra inferior no telemóvel):
   1. **Resultados** (`dashboard`): alertas unificados recolhíveis (prazos legais, manutenção por km, faturas
      vencidas), 4 KPIs S/IVA, tesouraria, tabela por matrícula (L/100 km, €/km), gráfico, exportar Excel.
@@ -48,6 +49,19 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
   Pendente/Vencida do período como Paga com `data_recebimento` = hoje; auditoria `EDITAR`) · `POST /api/faturacao/saft/importar`
   aceita `marcar_pagas` · `POST /api/sistema/zerar` (**só admin**, corpo `{password, confirmacao: "ZERAR"}`) ·
   `/api/importar/extrato/analisar|confirmar` aceitam `atribuicoes` (JSON por linha, só e-Fatura).
+- **Rotas v6.2:** `GET /api/auth/perfis` (**público**; devolve `{auth_ativa, perfis:[{id,nome,perfil}]}` só dos
+  utilizadores ativos, nunca hashes nem dados do `.env`) · `POST /api/login` aceita `{password, utilizador_id?}`
+  (com `utilizador_id` só valida esse utilizador; sem ele aceita qualquer credencial, p. ex. o administrador do
+  `.env`, que é só arranque/recurso e não aparece na lista) · `POST|DELETE /api/registos/{gasoleo|oficina|outros_gastos}/{id}/confirmar`
+  (POST: admin e contabilidade gravam `confirmado_por`; DELETE: só admin retira). `gasoleo` ganha `confirmado_por`
+  (`COLUNAS_V6`, migração aditiva): confirmado, o motorista deixa de editar/apagar mesmo dentro das 24 h.
+- **Login (v6.2, `static/app.js`/`index.html`):** cartão central; escolher utilizador ou alternar Motorista (PIN
+  numérico) / Admin-Contabilidade (password); último utilizador em `localStorage` (`kaventra.ultimoUtilizador`);
+  «Sair» chama `limparEstado()` (limpa o estado Alpine, sem mostrar dados do utilizador anterior). **Fila offline
+  (IndexedDB):** em 401/403 nunca descarta itens; faixa no topo com o número em espera; sincroniza após novo login.
+- **Validações (v6.2):** valores negativos, `NaN`/`inf`, taxas de IVA fora de 0–100 e anos fora de 2000–2100
+  (`calculos.parse_data/parse_numero`, `relatorios.periodo`) devolvem 400; erros de validação do FastAPI saem em
+  PT (422) e exceções não previstas em 500 PT genérico, sem traceback.
 - **Rotas novas (v5, todas só de administrador):** `GET /api/exportar/contabilidade?ano=&mes=` · `GET|POST
   /api/utilizadores`, `PUT|DELETE /api/utilizadores/{id}` (DELETE = desativar), `POST
   /api/utilizadores/{id}/terminar-sessoes`, `GET /api/auditoria` (substituem `/api/motoristas`) · `POST /api/faturacao/saft/analisar|importar` ·
@@ -101,9 +115,9 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
   mudar credencial, desativar ou «Terminar sessões» incrementa a versão. Utilizadores do `.env` não são
   revogáveis individualmente. Credenciais únicas entre utilizadores. Restaurar backup preserva `utilizadores` e
   `auditoria_log` em uso. Middleware regista POST/PUT/PATCH/DELETE bem-sucedidos em `auditoria_log`.
-  (Antes: dois níveis.) Administrador (password, acesso total) e Motorista (PIN: só Gasóleo,
-  Oficina e Outros Gastos e os seus últimos registos; sem Faturação, impostos nem valores de IUC/km).
-  Cookie HttpOnly de longa duração e bloqueio após falhas repetidas. **Vários PINs de motorista:** o PIN do
+  O motorista só vê Gasóleo, Oficina e Outros Gastos e os seus últimos registos (sem Faturação, impostos nem
+  valores de IUC/km). Cookie HttpOnly de longa duração (`kaventra_sessao`); bloqueio após `MAX_FALHAS` (8) falhas
+  em 15 min por origem (resposta 429 `{detail, segundos}` + `Retry-After`). **Vários PINs de motorista:** o PIN do
   `.env` (`KAVENTRA_DRIVER_PIN`), `KAVENTRA_DRIVER_PINS` (`PIN:Nome,PIN:Nome`) e os motoristas da tabela
   `utilizadores` (gerida em Definições). O nome do motorista vai no cookie e grava-se em `registado_por`
   (administrador = "Admin"). Registos feitos offline ficam com o autor autenticado no momento da sincronização.
@@ -164,7 +178,7 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
 
 Instalação inicial: `INSTALAR.bat`. Configuração local: `.env` (modelo em `.env.example`).
 Testes em `tests/` (`test_api`, `test_base_dados`, `test_calculos`, `test_fiscal`, `test_v2`, `test_v4`, `test_v42`,
-`test_v5`, `test_v6`, `test_v61`). Antes de commits que mexam em `static/app.js`: `node --check static/app.js` (nunca escrever `\n` dentro
+`test_v5`, `test_v6`, `test_v61`, `test_v62`). Antes de commits que mexam em `static/app.js`: `node --check static/app.js` (nunca escrever `\n` dentro
 de heredocs do shell; usar o editor de ficheiros).
 
 ## Convenções

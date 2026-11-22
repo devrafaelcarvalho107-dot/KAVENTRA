@@ -56,6 +56,8 @@ def _cobranca(item: dict, hoje: date) -> dict:
 
 
 def periodo(ano: int, mes: int | None) -> tuple[str, str]:
+    if not 2000 <= int(ano) <= 2100:
+        raise ValueError("Ano inválido (entre 2000 e 2100)")
     if mes:
         if not 1 <= int(mes) <= 12:
             raise ValueError("Mês inválido")
@@ -314,7 +316,7 @@ def ultimos_lancamentos(con: sqlite3.Connection, limite: int = 30, so_motorista:
 
     `registado_por`: só os lançamentos desse utilizador (cada motorista vê apenas os seus)."""
     resumo = {
-        "gasoleo": ("produto || COALESCE(' · ' || quantidade || ' L', '')", "NULL"),
+        "gasoleo": ("produto || COALESCE(' · ' || quantidade || ' L', '')", "confirmado_por"),
         "oficina": ("COALESCE(fornecedor, '') || COALESCE(' · ' || descricao, '')", "confirmado_por"),
         "outros_gastos": ("categoria || COALESCE(' · ' || descricao, '')", "confirmado_por"),
     }

@@ -44,7 +44,7 @@ _falhas: dict[str, list[float]] = {}
 _bloqueados: dict[str, float] = {}
 _trinco = threading.Lock()
 
-ROTAS_PUBLICAS = {"/api/health", "/api/login", "/api/logout", "/api/sessao"}
+ROTAS_PUBLICAS = {"/api/health", "/api/login", "/api/logout", "/api/sessao", "/api/auth/perfis"}
 TABELAS_MOTORISTA = {"gasoleo", "oficina", "outros_gastos"}
 GET_MOTORISTA = {"/api/config", "/api/viaturas", "/api/meus-registos", "/api/calcular-iva"}
 
@@ -57,6 +57,7 @@ ESCRITA_CONTABILIDADE = (
     ("POST", re.compile(r"^/api/faturacao/\d+/pagar$")),
     ("POST", re.compile(r"^/api/faturacao/pagar-todas$")),
     ("POST", re.compile(r"^/api/registos/(oficina|outros_gastos)/\d+/comprovativo$")),
+    ("POST", re.compile(r"^/api/registos/(gasoleo|oficina|outros_gastos)/\d+/confirmar$")),  # conferir o registo
     ("PUT", re.compile(r"^/api/registos/(oficina|outros_gastos)/\d+$")),  # só o estado e-Fatura (ver main.py)
 )
 # Campos que a contabilidade pode alterar numa despesa já lançada (nunca os valores S/IVA)
@@ -333,13 +334,28 @@ def segundos_bloqueado(origem: str) -> int:
         return max(0, int(ate - time.time()))
 
 
-def identificar_utilizador(origem: str, segredo: str) -> dict | None:
+def perfis_publicos() -> list[dict]:
+    """Lista pública para o ecrã de login: só `id`, `nome` e `perfil` dos utilizadores ativos da base de dados.
+
+    Nunca devolve credenciais, hashes, viaturas nem dados do `.env` (as credenciais do `.env` são só arranque/recurso
+    e entram pela opção «outro acesso», sem aparecerem aqui)."""
+    return [{"id": u["id"], "nome": u["nome"], "perfil": u["perfil"]} for u in utilizadores_ativos()]
+
+
+def identificar_utilizador(origem: str, segredo: str, utilizador_id: int | None = None) -> dict | None:
     """Utilizador (dict `_sessao` + 'bd' com a linha da base de dados, se existir) para a password/PIN.
 
-    Percorre sempre todos os candidatos, para o tempo de resposta não revelar qual falhou. Regista as falhas
-    por origem."""
+    Com `utilizador_id` a credencial só é comparada com esse utilizador (ativo) da base de dados; sem ele, procura
+    entre todos (recurso/.env). Percorre sempre todos os candidatos, para o tempo de resposta não revelar qual
+    falhou. Regista as falhas por origem."""
     tentativa = (segredo or "").strip()
     quem = None
+    if utilizador_id is not None:
+        alvo = next((u for u in utilizadores_ativos() if u["id"] == utilizador_id), None)
+        confere = _pin_confere(tentativa, alvo["credencial_hash"] if alvo else PREFIXO_HASH + "00$00")
+        if alvo and confere:
+            quem = {**_sessao(alvo["perfil"], alvo["nome"], alvo["id"], alvo["viaturas_permitidas"] or TODAS_VIATURAS), "bd": alvo}
+        return _registar_tentativa(origem, quem)
     admin = credenciais()["admin"]
     if admin and hmac.compare_digest(tentativa.encode(), admin.encode()):
         quem = _sessao("admin", NOME_ADMIN)  # o administrador do .env tem prioridade
@@ -349,6 +365,10 @@ def identificar_utilizador(origem: str, segredo: str) -> dict | None:
     for nome, pin in _motoristas_env().items():
         if hmac.compare_digest(tentativa.encode(), pin.encode()) and quem is None:
             quem = _sessao("motorista", nome)
+    return _registar_tentativa(origem, quem)
+
+
+def _registar_tentativa(origem: str, quem: dict | None) -> dict | None:
     agora = time.time()
     with _trinco:
         if quem:
