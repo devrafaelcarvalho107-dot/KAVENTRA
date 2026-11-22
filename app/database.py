@@ -101,7 +101,12 @@ COLUNAS_V5 = {
     "outros_gastos": {"registado_por": "TEXT DEFAULT 'Admin'"},
     "faturacao": {"registado_por": "TEXT DEFAULT 'Admin'", "import_hash": "TEXT", "nif_cliente": "TEXT"},
 }
-for _d in (COLUNAS_V4, COLUNAS_V5):
+# v6: quem (administrador/contabilidade) confirmou o e-Fatura; a partir daí o motorista deixa de poder corrigir
+COLUNAS_V6 = {
+    "oficina": {"confirmado_por": "TEXT"},
+    "outros_gastos": {"confirmado_por": "TEXT"},
+}
+for _d in (COLUNAS_V4, COLUNAS_V5, COLUNAS_V6):
     for _t, _cols in _d.items():
         COLUNAS_NOVAS.setdefault(_t, {}).update(_cols)
 
@@ -202,6 +207,29 @@ CREATE TABLE IF NOT EXISTS motoristas (
     criado_em TEXT
 );
 
+CREATE TABLE IF NOT EXISTS utilizadores (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    nome                TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    perfil              TEXT NOT NULL CHECK (perfil IN ('admin', 'contabilidade', 'motorista')),
+    credencial_hash     TEXT NOT NULL,
+    viaturas_permitidas TEXT NOT NULL DEFAULT '*',
+    ativo               BOOLEAN NOT NULL DEFAULT 1,
+    token_version       INTEGER NOT NULL DEFAULT 1,
+    criado_em           DATETIME
+);
+
+CREATE TABLE IF NOT EXISTS auditoria_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    data_hora  DATETIME NOT NULL,
+    utilizador TEXT NOT NULL,
+    perfil     TEXT,
+    acao       TEXT NOT NULL,
+    tabela     TEXT,
+    registo_id TEXT,
+    detalhes   TEXT,
+    origem_ip  TEXT
+);
+
 CREATE TABLE IF NOT EXISTS custos_fixos (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     matricula      TEXT NOT NULL DEFAULT 'GERAL' REFERENCES viaturas(matricula) ON UPDATE CASCADE ON DELETE RESTRICT,
@@ -232,6 +260,8 @@ CREATE TABLE IF NOT EXISTS configuracoes (
     valor TEXT
 );
 
+CREATE INDEX IF NOT EXISTS ix_auditoria_data ON auditoria_log(data_hora);
+CREATE INDEX IF NOT EXISTS ix_auditoria_util ON auditoria_log(utilizador, acao);
 CREATE INDEX IF NOT EXISTS ix_iuc_ano ON iuc_registos(ano, data_limite);
 CREATE INDEX IF NOT EXISTS ix_manutencao_mat ON manutencao_planos(matricula);
 CREATE INDEX IF NOT EXISTS ix_gasoleo_mat_data   ON gasoleo(matricula, data);
@@ -357,6 +387,13 @@ def migrar(con: sqlite3.Connection) -> None:
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_outros_custo_fixo_periodo "
         "ON outros_gastos(custo_fixo_id, periodo_ref) WHERE custo_fixo_id IS NOT NULL"
     )
+    # v6: os motoristas da tabela antiga passam para `utilizadores` (a tabela antiga fica intacta, só deixa de ser usada)
+    if con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'motoristas'").fetchone():
+        con.execute(
+            "INSERT OR IGNORE INTO utilizadores (nome, perfil, credencial_hash, ativo, criado_em) "
+            "SELECT nome, 'motorista', pin_hash, ativo, COALESCE(criado_em, datetime('now', 'localtime')) "
+            "FROM motoristas"
+        )
     # Faturas antigas sem vencimento: data da fatura + prazo (30 dias por omissão)
     con.execute(
         "UPDATE faturacao SET prazo_dias = COALESCE(prazo_dias, ?), "

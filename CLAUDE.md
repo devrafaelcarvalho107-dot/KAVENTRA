@@ -20,7 +20,7 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
 - **Frontend:** `static/` PWA mobile-first sem build (Alpine.js 3, Tailwind, Chart.js, jsQR). `index.html`,
   `app.js`, `sw.js`. **Bibliotecas locais em `static/vendor/`** (`alpine.min.js`, `tailwindcss.js`,
   `chart.umd.min.js`, `jsQR.js`): a app não faz nenhum pedido externo e funciona offline. Ao mudar ficheiros
-  estáticos subir a versão da cache em `sw.js` (`kaventra-vX-Y`, atual `kaventra-v5-2`); o `sw.js` guarda também `vendor/`.
+  estáticos subir a versão da cache em `sw.js` (`kaventra-vX-Y`, atual `kaventra-v6-0`); o `sw.js` guarda também `vendor/`.
 - **Separadores (administrador), exatamente 5** (barra superior no PC, barra inferior no telemóvel):
   1. **Resultados** (`dashboard`): alertas unificados recolhíveis (prazos legais, manutenção por km, faturas
      vencidas), 4 KPIs S/IVA, tesouraria, tabela por matrícula (L/100 km, €/km), gráfico, exportar Excel.
@@ -35,19 +35,24 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
      ano (Marcar IUC Pago + comprovativo) e barras de progresso dos planos de manutenção.
   5. **Impostos** (`impostos`): IVA mensal/trimestral e reserva de IRC (inclui **tributação autónoma**).
   - Em Resultados, botão **📦 Pacote Contabilidade (.zip)** (Excel do período + comprovativos por categoria).
-  - Definições: botão ⚙ no cabeçalho (fora da barra); inclui os cartões **Motoristas** (PIN por motorista) e
-    **Cópias de segurança** (criar ZIP, restaurar de lista ou de ficheiro). Motorista: só o separador `meus`.
+  - Definições: botão ⚙ no cabeçalho (fora da barra); inclui os cartões **Utilizadores e perfis** (criar, alterar credencial, viaturas permitidas, desativar,
+    «Terminar Sessões deste Utilizador»), **Registo de auditoria** e **Cópias de segurança** (criar ZIP, restaurar de lista ou de ficheiro). Contabilidade vê os 5 separadores em consulta (sem Definições). Motorista: só o separador `meus`.
   - Um único modal **+ Novo Registo** (Gasóleo | Oficina | Outros Gastos | Faturação; o motorista não vê
     Faturação) com o botão "Ler QR Code da Fatura (AT)" em destaque.
   - O seletor Ano/Mês do cabeçalho é global e aplica-se a todos os separadores com período.
   - Ids antigos guardados em `localStorage` (`kaventra.tab`) são mapeados por `TAB_LEGADO` em `app.js`.
 - **Rotas novas (v5, todas só de administrador):** `GET /api/exportar/contabilidade?ano=&mes=` · `GET|POST
-  /api/motoristas`, `PUT|DELETE /api/motoristas/{id}` · `POST /api/faturacao/saft/analisar|importar` ·
+  /api/utilizadores`, `PUT|DELETE /api/utilizadores/{id}` (DELETE = desativar), `POST
+  /api/utilizadores/{id}/terminar-sessoes`, `GET /api/auditoria` (substituem `/api/motoristas`) · `POST /api/faturacao/saft/analisar|importar` ·
   `GET /api/backups`, `POST /api/backups/zip|restaurar|restaurar-ficheiro` · `GET /api/impostos/irc` devolve
   também `tributacao_autonoma`.
 - **Tabelas SQLite:** `viaturas`, `gasoleo`, `oficina`, `faturacao`, `outros_gastos`, `iuc_registos`,
-  `custos_fixos`, `manutencao_planos`, `configuracoes`, `motoristas` (v5: `id`, `nome`, `pin_hash` PBKDF2,
-  `ativo`; desativar nunca apaga). Migrações aditivas em `database.py` (`COLUNAS_V5`): `registado_por` em
+  `custos_fixos`, `manutencao_planos`, `configuracoes`, `motoristas` (v5, legado: copiada para `utilizadores` na migração),
+  `utilizadores` (v6: `id`, `nome` UNIQUE, `perfil` admin|contabilidade|motorista, `credencial_hash` PBKDF2,
+  `viaturas_permitidas` '*' ou lista, `ativo`, `token_version`, `criado_em`; desativar nunca apaga) e
+  `auditoria_log` (v6: só acrescenta; `data_hora`, `utilizador`, `perfil`, `acao`, `tabela`, `registo_id`,
+  `detalhes` JSON, `origem_ip`; nunca grava credenciais). v6 (`COLUNAS_V6`): `confirmado_por` em
+  `oficina`/`outros_gastos`. Migrações aditivas em `database.py` (`COLUNAS_V5`): `registado_por` em
   `gasoleo`/`oficina`/`outros_gastos`/`faturacao`; `faturacao` ganha também `import_hash` (índice único parcial)
   e `nif_cliente`. Nunca apagar dados.
 - **Servidor em segundo plano:** `servidor_tray.py` (ícone junto ao relógio, pystray + uvicorn, porta 8000).
@@ -79,11 +84,21 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
   com o IVA retido até confirmação no e-Fatura.
 - **Gasóleo:** dedução de 100 % do IVA em viaturas de mercadorias (pesado, ligeiro, reboque) e **50 %** em
   ligeiros de passageiros (`tipo_viatura`).
-- **Autenticação em dois níveis:** Administrador (password, acesso total) e Motorista (PIN: só Gasóleo,
+- **Autenticação em três perfis (v6, `auth.py`):** **admin** (tudo), **contabilidade** (consulta os 5
+  separadores; exporta Excel/ZIP; importa extratos e SAF-T; altera Estado e-Fatura; marca Paga; sem Definições,
+  utilizadores, restauro, apagar nem alterar valores; `ESCRITA_CONTABILIDADE`, `GET_BLOQUEADO_CONTABILIDADE`) e
+  **motorista**. Motorista: matrículas limitadas a `viaturas_permitidas` ('*' = todas as ativas exceto GERAL);
+  edita/apaga só os seus registos (`registado_por`) nas primeiras 24 h (`JANELA_CORRECAO_H`) e só se não
+  confirmados pela contabilidade (`confirmado_por`).
+  **Revogação instantânea:** cada pedido valida `ativo` e `token_version` (cookie `u:<id>:<versão>`) na BD;
+  mudar credencial, desativar ou «Terminar sessões» incrementa a versão. Utilizadores do `.env` não são
+  revogáveis individualmente. Credenciais únicas entre utilizadores. Restaurar backup preserva `utilizadores` e
+  `auditoria_log` em uso. Middleware regista POST/PUT/PATCH/DELETE bem-sucedidos em `auditoria_log`.
+  (Antes: dois níveis.) Administrador (password, acesso total) e Motorista (PIN: só Gasóleo,
   Oficina e Outros Gastos e os seus últimos registos; sem Faturação, impostos nem valores de IUC/km).
   Cookie HttpOnly de longa duração e bloqueio após falhas repetidas. **Vários PINs de motorista:** o PIN do
   `.env` (`KAVENTRA_DRIVER_PIN`), `KAVENTRA_DRIVER_PINS` (`PIN:Nome,PIN:Nome`) e os motoristas da tabela
-  `motoristas` (gerida em Definições). O nome do motorista vai no cookie e grava-se em `registado_por`
+  `utilizadores` (gerida em Definições). O nome do motorista vai no cookie e grava-se em `registado_por`
   (administrador = "Admin"). Registos feitos offline ficam com o autor autenticado no momento da sincronização.
 - **Backup/restauro seguro (`backup_zip.py`):** a base é copiada com `sqlite3.Connection.backup()` (consistente
   com WAL; nunca copiar `-wal`/`-shm`). O ZIP leva a base, `comprovativos/` e `segredo.key`. Restaurar cria antes
@@ -125,7 +140,7 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
 
 Instalação inicial: `INSTALAR.bat`. Configuração local: `.env` (modelo em `.env.example`).
 Testes em `tests/` (`test_api`, `test_base_dados`, `test_calculos`, `test_fiscal`, `test_v2`, `test_v4`, `test_v42`,
-`test_v5`). Antes de commits que mexam em `static/app.js`: `node --check static/app.js` (nunca escrever `\n` dentro
+`test_v5`, `test_v6`). Antes de commits que mexam em `static/app.js`: `node --check static/app.js` (nunca escrever `\n` dentro
 de heredocs do shell; usar o editor de ficheiros).
 
 ## Convenções

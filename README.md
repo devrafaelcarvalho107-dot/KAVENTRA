@@ -10,7 +10,7 @@ Funciona como aplicação web (PWA) servida a partir de um PC da empresa, que fi
 - **Alertas de prazos** no painel: Seguro, Inspeção (IPO), IUC e Tacógrafo de cada viatura, a amarelo nos 30 dias antes e a vermelho depois de expirar.
 - **Novo registo** (botão laranja): botões de matrícula, cálculo do IVA nos dois sentidos (a partir do valor sem IVA ou do valor final), taxas de 23 %, 0 % ou manual, e fotografia da fatura tirada com a câmara (reduzida automaticamente para poupar dados).
 - **Funciona sem rede**: se o telemóvel perder a ligação, o registo e a foto ficam guardados no telemóvel ("Pendente de sincronização com o PC") e são enviados sozinhos quando a ligação voltar, sem nunca criar duplicados.
-- **Dois níveis de acesso**: administrador (tudo) e motorista (só lança gastos e vê os últimos lançamentos).
+- **Três perfis de acesso**: administrador (tudo), contabilidade (consulta, exporta, importa extratos/SAF-T, confirma e-Fatura e marca faturas pagas; sem Definições nem apagar) e motorista (só lança gastos, nas viaturas permitidas, e corrige os seus registos nas primeiras 24 h). Os utilizadores gerem-se em Definições, com revogação imediata de sessões e registo de auditoria.
 - **Cinco separadores (administrador)**: **Resultados** (alertas unificados recolhíveis, KPIs S/IVA, tesouraria, tabela por matrícula), **Despesas** (Todas | Gasóleo / AdBlue | Oficina | Portagens & Outros | Custos Fixos Mensais | Faturas em Falta, com importação de extratos), **Faturação**, **Frota** (cartão por matrícula com prazos, km, IUC e planos de manutenção) e **Impostos**. As Definições ficam no botão ⚙ do cabeçalho. O motorista só vê o formulário rápido e os seus últimos registos. Um único botão **+ Novo Registo** (Gasóleo | Oficina | Outros Gastos | Faturação) serve todos os separadores.
 - **Faturas em Falta / Pedir 2ª Via**: despesas ainda por confirmar no e-Fatura, com lista pronta a copiar para pedir as faturas.
 - **IUC** (só administrador): calendário anual gerado a partir do mês da matrícula e do valor anual de cada viatura, cartões de Previsto / Pago / Pendente, cores (verde pago, amarelo a vencer em 30 dias, vermelho em atraso, cinzento agendado) e comprovativo de pagamento. Um IUC pago é lançado automaticamente em Outros Gastos ("IUC / Inspeção", isento de IVA); se voltar a Agendado ou for apagado, o lançamento é removido.
@@ -27,7 +27,7 @@ Funciona como aplicação web (PWA) servida a partir de um PC da empresa, que fi
 - **Importar SAF-T (XML)** em Faturação: lê as faturas emitidas do ficheiro SAF-T (PT), ignora anuladas e notas de crédito, deteta a matrícula na descrição (editável na pré-visualização) e não duplica ao reimportar. As faturas sem viatura identificada (por exemplo, serviço a vários camiões do mesmo cliente) são importadas em **GERAL**.
 - **Pacote Contabilidade (.zip)** em Resultados: o Excel do período e os comprovativos organizados em `Comprovativos/<Categoria>/AAAA-MM-DD_MATRICULA_Categoria_ValorSemIVA_EUR.ext`, pronto para enviar ao contabilista.
 - **Auditoria ISP** em Despesas: etiqueta "Faltam dados ISP" nos gasóleos de pesados de mercadorias sem km ou sem fatura/comprovativo.
-- **Rastreabilidade**: cada registo guarda quem o criou ("Registado por"). Cada motorista pode ter o seu PIN (Definições → Motoristas, ou `KAVENTRA_DRIVER_PINS=PIN:Nome,PIN:Nome` no `.env`).
+- **Rastreabilidade**: cada registo guarda quem o criou ("Registado por"). Cada motorista pode ter o seu PIN (Definições → Utilizadores, ou `KAVENTRA_DRIVER_PINS=PIN:Nome,PIN:Nome` no `.env`).
 - **Tributação autónoma** em Impostos: estimativa (10 % por omissão, editável) sobre as despesas dos ligeiros de passageiros, somada à reserva de IRC.
 - **Funciona offline e sem serviços externos**: as bibliotecas (Alpine, Tailwind, Chart.js, jsQR) estão em `static/vendor/`.
 - **Dados de exemplo** que se carregam e limpam com um botão, sem mexer nos dados reais.
@@ -118,9 +118,10 @@ Com `KAVENTRA_TUNEL=nenhum` o acesso fica só na rede local. O túnel só arranc
 | Perfil | Credencial (`.env`) | Pode |
 | --- | --- | --- |
 | Administrador | `KAVENTRA_ADMIN_PASSWORD` | Tudo: painel, faturação, lucros e margens, edição, Excel, definições |
-| Motorista | `KAVENTRA_DRIVER_PIN` | Lançar Gasóleo, Oficina e Outros Gastos (com foto) e ver os últimos lançamentos. Não vê faturação, lucros nem margens, nem edita ou apaga |
+| Contabilidade | Definições → Utilizadores | Ver os 5 separadores, exportar Excel e ZIP, importar extratos e SAF-T, mudar Estado e-Fatura, marcar Paga. Não vê Definições nem apaga ou altera valores |
+| Motorista | `KAVENTRA_DRIVER_PIN` / Definições → Utilizadores | Lançar Gasóleo, Oficina e Outros Gastos (com foto) e ver os últimos lançamentos. Não vê faturação, lucros nem margens. Corrige/apaga só os seus registos nas primeiras 24 h |
 
-- A sessão é um cookie `HttpOnly` assinado, válido 180 dias; mudar a password ou o PIN termina as sessões desse perfil.
+- A sessão é um cookie `HttpOnly` assinado, válido 180 dias; mudar a credencial, desativar o utilizador ou «Terminar Sessões» desliga os telemóveis dele no pedido seguinte (utilizadores do `.env`: mudar a password/PIN termina as sessões do perfil).
 - Depois de 8 tentativas erradas em 15 minutos, esse endereço fica bloqueado 15 minutos.
 - Sem `KAVENTRA_ADMIN_PASSWORD` a autenticação fica desligada (só para uso numa rede privada; o acesso pela Internet não arranca).
 
@@ -162,6 +163,8 @@ Para restaurar, o caminho recomendado é Definições → Cópias de segurança 
 ```powershell
 .\venv\Scripts\python.exe -m pytest -q
 ```
+
+Da v6: `tests/test_v6.py` (perfis, contabilidade, viaturas permitidas, janela de 24 h, revogação instantânea, auditoria, restauro a preservar utilizadores).
 
 Da v5: `tests/test_v5.py` (backup e restauro com WAL, SAF-T, pacote do contabilista, auditoria ISP, vários PINs e "Registado por", tributação autónoma, ficheiros em `vendor/`).
 

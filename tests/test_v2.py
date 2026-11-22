@@ -79,8 +79,9 @@ def test_motorista_so_lanca_gastos(com_auth):
         assert r.status_code == 201, (tabela, r.text)
         assert r.json()["criado_por"] == "motorista"
     reg_id = r.json()["id"]
-    assert com_auth.put(f"/api/registos/outros_gastos/{reg_id}", json={"valor_final": 1}).status_code == 403
-    assert com_auth.delete(f"/api/registos/outros_gastos/{reg_id}").status_code == 403
+    # v6: o motorista corrige os seus próprios registos nas primeiras 24 h (ver tests/test_v6.py)
+    assert com_auth.put(f"/api/registos/outros_gastos/{reg_id}", json={"valor_final": 1}).status_code == 200
+    assert com_auth.put("/api/viaturas/12-AB-34", json={"marca": "X"}).status_code == 403
 
     meus = com_auth.get("/api/meus-registos")
     assert meus.status_code == 200

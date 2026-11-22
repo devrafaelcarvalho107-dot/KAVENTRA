@@ -285,21 +285,23 @@ def test_motoristas_na_base_de_dados(cliente):
     auth.definir(admin=ADMIN)
     try:
         cliente.post("/api/login", json={"password": ADMIN})
-        r = cliente.post("/api/motoristas", json={"nome": "Ana", "pin": "9876"})
+        r = cliente.post("/api/utilizadores", json={"nome": "Ana", "perfil": "motorista", "credencial": "9876"})
         assert r.status_code == 201, r.text
-        assert cliente.post("/api/motoristas", json={"nome": "Outra", "pin": "9876"}).status_code == 400  # PIN repetido
-        assert cliente.post("/api/motoristas", json={"nome": "ana", "pin": "5555"}).status_code == 400  # nome repetido
+        assert cliente.post("/api/utilizadores", json={"nome": "Outra", "perfil": "motorista",
+                                                       "credencial": "9876"}).status_code == 400  # PIN repetido
+        assert cliente.post("/api/utilizadores", json={"nome": "ana", "perfil": "motorista",
+                                                       "credencial": "5555"}).status_code == 400  # nome repetido
         ana = next(m for m in r.json() if m["nome"] == "Ana")
         # o hash nunca é devolvido
-        assert "pin_hash" not in ana and "pin" not in ana
+        assert not any(k in ana for k in ("pin_hash", "pin", "credencial_hash", "credencial"))
 
         cliente.cookies.clear()
         assert cliente.post("/api/login", json={"password": "9876"}).json()["nome"] == "Ana"
-        assert cliente.get("/api/motoristas").status_code == 403  # o motorista não gere motoristas
+        assert cliente.get("/api/utilizadores").status_code == 403  # o motorista não gere utilizadores
 
         cliente.cookies.clear()
         cliente.post("/api/login", json={"password": ADMIN})
-        cliente.put(f"/api/motoristas/{ana['id']}", json={"ativo": False})
+        cliente.put(f"/api/utilizadores/{ana['id']}", json={"ativo": False})
         cliente.cookies.clear()
         assert cliente.post("/api/login", json={"password": "9876"}).status_code == 401  # desativado
     finally:

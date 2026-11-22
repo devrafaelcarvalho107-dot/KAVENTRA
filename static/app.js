@@ -408,16 +408,26 @@ window.kaventra = function () {
         this.sessao = { verificada: true, auth_ativa: true, perfil: lerLocal("kaventra.perfil", null) };
         this.config = lerLocal("kaventra.config", {});
         this.viaturas = lerLocal("kaventra.viaturas", []);
-        this.tab = this.ehAdmin() ? "dashboard" : "meus";
+        this.tab = this.ehGestao() ? "dashboard" : "meus";
         if (this.sessao.perfil) this.avisar("Sem ligação ao PC. Os registos ficam guardados no telemóvel.", true);
         return;
       }
       if (this.sessao.perfil) await this.entrarNaApp();
     },
 
+    // Três perfis: admin (tudo), contabilidade (lê e exporta, importa extratos/SAF-T, confirma e-Fatura e marca faturas
+    // pagas; não cria nem apaga registos) e motorista (só lançamento rápido e os seus registos).
     ehAdmin() { return this.sessao.perfil === "admin"; },
-    abas() { return this.ehAdmin() ? TABS : TABS_MOTORISTA; },
+    ehContab() { return this.sessao.perfil === "contabilidade"; },
+    ehMotorista() { return this.sessao.perfil === "motorista"; },
+    ehGestao() { return this.ehAdmin() || this.ehContab(); },
+    perfilTexto() {
+      const nome = this.sessao.nome ? " · " + this.sessao.nome : "";
+      return ({ admin: "Administrador", contabilidade: "Contabilidade", motorista: "Motorista" }[this.sessao.perfil] || "") + nome;
+    },
+    abas() { return this.ehGestao() ? TABS : TABS_MOTORISTA; },
     tiposPermitidos() {
+      if (this.ehContab()) return [];
       return ORDEM_TIPOS.filter((t) => this.ehAdmin() || TIPOS_MOTORISTA.includes(t));
     },
 
@@ -429,9 +439,9 @@ window.kaventra = function () {
         this.config = await api("/api/config");
         gravarLocal("kaventra.config", this.config);
         await this.carregarViaturas();
-        if (this.ehAdmin()) {
+        if (this.ehGestao()) {
           this.anos = await api("/api/anos");
-          await Promise.all([this.carregarDemoEstado(), this.carregarPendentes()]);
+          await Promise.all([this.ehAdmin() ? this.carregarDemoEstado() : null, this.carregarPendentes()]);
         }
         await this.abrirTab(this.tab);
       } catch (e) { this.erro(e); }
@@ -538,11 +548,11 @@ window.kaventra = function () {
     async periodoMudou() { await this.abrirTab(this.tab); },
 
     async recarregarTudo() {
-      if (!this.ehAdmin()) {
+      if (!this.ehGestao()) {
         await Promise.all([this.carregarViaturas(), this.carregarMeus()]);
         return;
       }
-      await Promise.all([this.carregarViaturas(), this.carregarPendentes(), this.carregarDemoEstado(),
+      await Promise.all([this.carregarViaturas(), this.carregarPendentes(), this.ehAdmin() ? this.carregarDemoEstado() : null,
         api("/api/anos").then((a) => (this.anos = a))]);
       await this.abrirTab(this.tab);
     },
@@ -621,6 +631,7 @@ window.kaventra = function () {
 
     // ------------------------------------------------ formulário
     novo(tabela) {
+      if (!this.tiposPermitidos().length) return this.avisar("O perfil Contabilidade não cria registos.", true);
       let t = tabela;
       if (!t) {
         if (TABELAS[this.tab]) t = this.tab;
@@ -1040,6 +1051,25 @@ window.kaventra = function () {
         await this.recarregarTudo();
       } catch (e) { this.erro(e); }
     },
+
+    // Motorista: corrige/apaga os seus próprios registos nas primeiras 24 h (o servidor confirma dono, prazo e e-Fatura)
+    async corrigirMeu(r) {
+      try {
+        const reg = await api(`/api/registos/${r.tabela}/${r.id}`);
+        this.editar(r.tabela, reg);
+      } catch (e) { this.erro(e); await this.carregarMeus().catch(() => {}); }
+    },
+
+    // Contabilidade: só altera o estado e-Fatura (nunca os valores S/IVA)
+    async mudarEstadoEfatura(r, tabela, estado) {
+      if (!estado || estado === r.estado_efatura) return;
+      try {
+        await api(`/api/registos/${tabela}/${r.id}`, json("PUT", { estado_efatura: estado }));
+        this.avisar("Estado e-Fatura atualizado");
+      } catch (e) { this.erro(e); }
+      await this.recarregarTudo();
+    },
+    estadosEfatura(tabela) { return this.config[tabela === "oficina" ? "estados_oficina" : "estados_outros"] || []; },
 
     verComprovativo(nome) { this.viewer = "/api/comprovativos/" + encodeURIComponent(nome); },
 
@@ -1528,7 +1558,7 @@ window.kaventra = function () {
         e.analise = null;
         e.ficheiro = null;
         this.avisar(r.mensagem);
-        if (this.ehAdmin()) api("/api/anos").then((a) => (this.anos = a)).catch(() => {});
+        if (this.ehGestao()) api("/api/anos").then((a) => (this.anos = a)).catch(() => {});
       } catch (err) { this.erro(err); } finally { e.aGravar = false; }
     },
 
@@ -1612,33 +1642,86 @@ window.kaventra = function () {
       this.saft.a_trabalhar = false;
     },
 
-    motoristas: { lista: [], nome: "", pin: "" },
+    // ------------------------------------------------ utilizadores, perfis e auditoria (só administrador)
+    utilizadores: { lista: [], nome: "", perfil: "motorista", credencial: "", todas: true, sel: [] },
+    auditoria: { itens: [], acoes: [], utilizador: "", acao: "", tabela: "", aberto: false },
 
-    async carregarMotoristas() {
-      try { this.motoristas.lista = await api("/api/motoristas"); } catch (e) { this.erro(e); }
+    perfilNome(p) { return { admin: "Administrador", contabilidade: "Contabilidade", motorista: "Motorista" }[p] || p; },
+    viaturasTexto(u) {
+      if (u.perfil !== "motorista") return "—";
+      return !u.viaturas_permitidas || u.viaturas_permitidas === "*" ? "Todas as viaturas" : u.viaturas_permitidas.split(",").join(", ");
     },
-    async criarMotorista() {
+    alternarViaturaNova(m) {
+      const s = this.utilizadores.sel;
+      const i = s.indexOf(m);
+      if (i >= 0) s.splice(i, 1); else s.push(m);
+    },
+
+    async carregarUtilizadores() {
+      if (!this.ehAdmin()) return;
+      try { this.utilizadores.lista = await api("/api/utilizadores"); } catch (e) { this.erro(e); }
+    },
+    async criarUtilizador() {
+      const u = this.utilizadores;
+      if (u.perfil === "motorista" && !u.todas && !u.sel.length) return this.avisar("Escolha pelo menos uma viatura ou marque «Todas».", true);
       try {
-        this.motoristas.lista = await api("/api/motoristas", json("POST", { nome: this.motoristas.nome, pin: this.motoristas.pin }));
-        this.motoristas.nome = ""; this.motoristas.pin = "";
-        this.avisar("Motorista adicionado");
+        u.lista = await api("/api/utilizadores", json("POST", {
+          nome: u.nome, perfil: u.perfil, credencial: u.credencial,
+          viaturas_permitidas: u.perfil === "motorista" && !u.todas ? u.sel : "*",
+        }));
+        u.nome = ""; u.credencial = ""; u.todas = true; u.sel = [];
+        this.avisar("Utilizador criado");
       } catch (e) { this.erro(e); }
     },
-    async mudarPinMotorista(m) {
-      const pin = prompt("Novo PIN para " + m.nome + " (4 a 12 caracteres):");
-      if (!pin) return;
+    async mudarCredencial(u) {
+      const req = u.perfil === "motorista" ? "PIN com 4 a 12 caracteres" : "password com 8 a 64 caracteres";
+      const nova = prompt(`Nova credencial para ${u.nome} (${req}).\nAs sessões atuais deste utilizador terminam.`);
+      if (!nova) return;
       try {
-        this.motoristas.lista = await api("/api/motoristas/" + m.id, json("PUT", { pin }));
-        this.avisar("PIN alterado");
+        this.utilizadores.lista = await api("/api/utilizadores/" + u.id, json("PUT", { credencial: nova }));
+        this.avisar("Credencial alterada; sessões anteriores terminadas");
       } catch (e) { this.erro(e); }
     },
-    async ativarMotorista(m, ativo) {
-      try { this.motoristas.lista = await api("/api/motoristas/" + m.id, json("PUT", { ativo })); } catch (e) { this.erro(e); }
+    async mudarViaturasUtilizador(u) {
+      const atual = !u.viaturas_permitidas || u.viaturas_permitidas === "*" ? "*" : u.viaturas_permitidas;
+      const t = prompt("Viaturas permitidas a " + u.nome + ": «*» para todas ou matrículas separadas por vírgula.", atual);
+      if (t === null) return;
+      try {
+        this.utilizadores.lista = await api("/api/utilizadores/" + u.id, json("PUT", { viaturas_permitidas: t.trim() || "*" }));
+        this.avisar("Viaturas atualizadas");
+      } catch (e) { this.erro(e); }
+    },
+    async ativarUtilizador(u, ativo) {
+      if (!ativo && !confirm(`Desativar ${u.nome}? As sessões dele terminam já.`)) return;
+      try { this.utilizadores.lista = await api("/api/utilizadores/" + u.id, json("PUT", { ativo })); } catch (e) { this.erro(e); }
+    },
+    async terminarSessoes(u) {
+      if (!confirm(`Terminar todas as sessões de ${u.nome}? Os telemóveis dele pedem a credencial no próximo pedido.`)) return;
+      try {
+        this.utilizadores.lista = await api(`/api/utilizadores/${u.id}/terminar-sessoes`, { method: "POST" });
+        this.avisar("Sessões terminadas");
+      } catch (e) { this.erro(e); }
+    },
+
+    async carregarAuditoria() {
+      const a = this.auditoria;
+      const p = new URLSearchParams({ limite: 200 });
+      for (const k of ["utilizador", "acao", "tabela"]) if (a[k]) p.set(k, a[k]);
+      try {
+        const r = await api("/api/auditoria?" + p);
+        a.itens = r.itens;
+        a.acoes = r.acoes;
+      } catch (e) { this.erro(e); }
+    },
+    detalhesTexto(d) {
+      if (d === null || d === undefined) return "";
+      return typeof d === "string" ? d : JSON.stringify(d);
     },
 
     backups: { lista: [], pasta_externa: "", selecionado: "", a_trabalhar: false },
 
     async carregarBackups() {
+      if (!this.ehAdmin()) return;
       try {
         const r = await api("/api/backups");
         this.backups.lista = r.backups;

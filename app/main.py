@@ -8,13 +8,14 @@ import re
 import sqlite3
 import uuid
 from contextlib import asynccontextmanager, contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from . import auditoria
 from . import auth
 from . import backup_zip
 from . import contabilidade
@@ -81,19 +82,48 @@ app = FastAPI(title="KAVENTRA", version="4.0.0", lifespan=lifespan)
 async def _controlo_acesso(request: Request, call_next):
     """Toda a API exige sessão, exceto login/health. O motorista só tem acesso a uma lista curta."""
     caminho = request.url.path
-    if caminho.startswith("/api/") and caminho not in auth.ROTAS_PUBLICAS:
-        quem = auth.sessao_do_pedido(request)
-        if quem is None:
+    autenticado = caminho.startswith("/api/") and caminho not in auth.ROTAS_PUBLICAS
+    if autenticado:
+        # Em CADA pedido: o utilizador tem de continuar ativo e a token_version tem de coincidir (revogação instantânea)
+        sessao_ = auth.sessao_completa_do_pedido(request)
+        if sessao_ is None:
             return JSONResponse(status_code=401, content={"detail": "Sessão expirada. Entre de novo."})
-        perfil, utilizador = quem
-        if perfil == "motorista" and not auth.motorista_pode(request.method, caminho):
+        request.state.perfil = sessao_["perfil"]
+        request.state.utilizador = sessao_["nome"]
+        request.state.uid = sessao_["id"]
+        request.state.viaturas = sessao_["viaturas"]
+        if not auth.perfil_pode(sessao_["perfil"], request.method, caminho):
+            if request.method != "GET":
+                auditoria.registar(sessao_["nome"], sessao_["perfil"], "ACESSO_NEGADO",
+                                   detalhes={"metodo": request.method, "rota": caminho}, ip=auth.origem_pedido(request))
             return JSONResponse(status_code=403, content={"detail": "Sem permissão para esta operação"})
-        request.state.perfil = perfil
-        request.state.utilizador = utilizador
     resposta = await call_next(request)
     if caminho.startswith("/api/") and "cache-control" not in resposta.headers:
         resposta.headers["Cache-Control"] = "no-store"
+    if autenticado and request.method in ("POST", "PUT", "PATCH", "DELETE") and resposta.status_code < 400:
+        _auditar_pedido(request, caminho)
     return resposta
+
+
+def _auditar_pedido(request: Request, caminho: str) -> None:
+    """Auditoria de todas as alterações bem-sucedidas; os handlers podem acrescentar `request.state.audit`."""
+    if auditoria.SEM_REGISTO.match(caminho):
+        return
+    extra = getattr(request.state, "audit", None) or {}
+    tabela, registo_id = auditoria.alvo_do_caminho(caminho)
+    detalhes = {"metodo": request.method, "rota": caminho, **(extra.get("detalhes") or {})}
+    auditoria.registar(
+        _utilizador(request), _perfil(request), extra.get("acao") or auditoria.acao_do_pedido(request.method, caminho),
+        extra.get("tabela") or tabela, extra.get("registo_id") or registo_id, detalhes, auth.origem_pedido(request),
+    )
+
+
+def _anotar(request: Request, **dados) -> None:
+    """Acrescenta informação à linha de auditoria deste pedido (acao, tabela, registo_id, detalhes)."""
+    atual = getattr(request.state, "audit", None) or {}
+    if "detalhes" in dados:
+        dados["detalhes"] = {**(atual.get("detalhes") or {}), **dados["detalhes"]}
+    request.state.audit = {**atual, **dados}
 
 
 def _perfil(request: Request) -> str:
@@ -101,8 +131,15 @@ def _perfil(request: Request) -> str:
 
 
 def _utilizador(request: Request) -> str:
-    """Nome de quem fez o pedido (Admin ou o motorista autenticado), para o campo registado_por."""
+    """Nome de quem fez o pedido (Admin ou o utilizador autenticado), para o campo registado_por."""
     return getattr(request.state, "utilizador", None) or "Admin"
+
+
+def _viaturas_do_pedido(request: Request) -> set[str] | None:
+    """Matrículas que o utilizador pode usar (None = todas). Só o motorista é limitado."""
+    if _perfil(request) != "motorista":
+        return None
+    return auth.viaturas_permitidas(getattr(request.state, "viaturas", auth.TODAS_VIATURAS))
 
 
 @contextmanager
@@ -161,10 +198,12 @@ def health():
 
 @app.get("/api/sessao")
 def sessao(request: Request):
-    quem = auth.sessao_do_pedido(request)
-    resposta = {"auth_ativa": auth.ativa(), "perfil": quem[0] if quem else None}
+    quem = auth.sessao_completa_do_pedido(request)
+    resposta = {"auth_ativa": auth.ativa(), "perfil": quem["perfil"] if quem else None}
     if quem:
-        resposta["nome"] = quem[1]
+        resposta["nome"] = quem["nome"]
+        if quem["perfil"] == "motorista":
+            resposta["viaturas_permitidas"] = quem["viaturas"]
     return resposta
 
 
@@ -176,15 +215,16 @@ def login(request: Request, dados: dict = Body(...)):
     espera = auth.segundos_bloqueado(origem)
     if espera:
         raise HTTPException(429, f"Demasiadas tentativas. Tente de novo dentro de {espera // 60 + 1} min.")
-    quem = auth.identificar_credencial(origem, str(dados.get("password") or ""))
+    quem = auth.identificar_utilizador(origem, str(dados.get("password") or ""))
     if not quem:
+        auditoria.registar("?", None, "LOGIN_FALHADO", ip=origem)
         raise HTTPException(401, "Password ou PIN incorretos")
-    perfil, nome = quem
-    resposta = JSONResponse({"perfil": perfil, "nome": nome, "auth_ativa": True})
+    resposta = JSONResponse({"perfil": quem["perfil"], "nome": quem["nome"], "auth_ativa": True})
     resposta.set_cookie(
-        auth.COOKIE, auth.emitir_token(perfil, nome), max_age=auth.DURACAO_SESSAO, httponly=True,
+        auth.COOKIE, auth.token_para(quem), max_age=auth.DURACAO_SESSAO, httponly=True,
         samesite="lax", secure=auth.pedido_https(request), path="/",
     )
+    auditoria.registar(quem["nome"], quem["perfil"], "LOGIN", ip=origem)
     return resposta
 
 
@@ -245,7 +285,12 @@ def listar_viaturas(request: Request):
             "FROM viaturas v ORDER BY v.matricula = ?, v.ativa DESC, v.matricula",
             (db.MATRICULA_GERAL,),
         ).fetchall()
-        admin = _perfil(request) == "admin"
+        admin = _perfil(request) in ("admin", "contabilidade")  # vêem a frota completa
+        permitidas = _viaturas_do_pedido(request)
+        if _perfil(request) == "motorista":
+            # o motorista só vê as suas matrículas ('*' = todas as ativas, sem GERAL)
+            rows = [r for r in rows if r["ativa"] and r["matricula"] != db.MATRICULA_GERAL
+                    and (permitidas is None or r["matricula"] in permitidas)]
         kms = {r["matricula"]: manutencao.km_atual(con, r["matricula"]) for r in rows
                if admin and r["matricula"] != db.MATRICULA_GERAL}
     out = []
@@ -340,6 +385,12 @@ def editar_viatura(matricula: str, dados: dict = Body(...)):
             + ", ".join(f"{c} = ?" for c in prazos) + " WHERE matricula = ?",
             (nova_m, descricao, ativa, *prazos.values(), atual_m),
         )
+        if nova_m != atual_m:  # as viaturas permitidas dos utilizadores acompanham a nova matrícula
+            for u in con.execute("SELECT id, viaturas_permitidas FROM utilizadores WHERE viaturas_permitidas != ?",
+                                 (auth.TODAS_VIATURAS,)).fetchall():
+                lista = [nova_m if db.normalizar_matricula(m) == atual_m else m
+                         for m in u["viaturas_permitidas"].split(",")]
+                con.execute("UPDATE utilizadores SET viaturas_permitidas = ? WHERE id = ?", (",".join(lista), u["id"]))
     return {"matricula": nova_m}
 
 
@@ -504,11 +555,50 @@ def listar_registos(
     }
 
 
+JANELA_CORRECAO_H = 24  # o motorista pode corrigir/apagar os seus registos durante 24 horas
+
+
+def _prazo_correcao(registo: dict) -> datetime | None:
+    try:
+        return datetime.fromisoformat(registo["criado_em"]) + timedelta(hours=JANELA_CORRECAO_H)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _motivo_bloqueio_motorista(registo: dict, nome: str) -> str | None:
+    """None se o motorista pode corrigir/apagar o registo; senão o motivo (mostrado ao utilizador)."""
+    if registo.get("registado_por") != nome:
+        return "Só pode corrigir os registos que lançou"
+    limite = _prazo_correcao(registo)
+    if limite is None or datetime.now() >= limite:
+        return f"Já passaram {JANELA_CORRECAO_H} horas: o registo ficou bloqueado. Fale com o administrador."
+    if registo.get("confirmado_por"):
+        return "A contabilidade já confirmou este registo. Fale com o administrador."
+    return None
+
+
+def _confirmar_matricula_motorista(matricula, permitidas: set[str] | None) -> None:
+    m = db.normalizar_matricula(matricula)
+    if m == db.MATRICULA_GERAL or (permitidas is not None and m not in permitidas):
+        raise HTTPException(403, "Não tem permissão para lançar nesta matrícula")
+
+
+def _alteracoes(antes: dict, depois: dict) -> dict:
+    """Só os campos que mudaram, com o valor antigo e o novo (para a auditoria)."""
+    campos = [c for c in depois if c in antes and antes[c] != depois[c]]
+    return {"antes": {c: antes[c] for c in campos}, "depois": {c: depois[c] for c in campos}}
+
+
 @app.get("/api/registos/{tabela}/{id_}")
-def obter_registo(tabela: str, id_: int):
+def obter_registo(tabela: str, id_: int, request: Request):
     _tabela(tabela)
     with conexao() as con:
-        return _obter(con, tabela, id_)
+        registo = _obter(con, tabela, id_)
+    if _perfil(request) == "motorista":
+        if registo.get("registado_por") != _utilizador(request):
+            raise HTTPException(403, "Só pode ver os registos que lançou")
+        registo.pop("client_uuid", None)
+    return registo
 
 
 def _por_uuid(con: sqlite3.Connection, tabela: str, uid: str) -> dict | None:
@@ -534,6 +624,8 @@ def criar_registo(tabela: str, request: Request, dados: dict = Body(...)):
         if uid and (existente := _por_uuid(con, tabela, uid)):
             return _ja_existe(existente, perfil)
         reg = preparar_registo(con, tabela, dados)
+        if perfil == "motorista":
+            _confirmar_matricula_motorista(reg["matricula"], _viaturas_do_pedido(request))
         reg.update(client_uuid=uid, criado_por=perfil, criado_em=datetime.now().isoformat(timespec="seconds"),
                    registado_por=_utilizador(request))  # quem fez o lançamento (também na sincronização offline)
         cols = list(reg)
@@ -548,6 +640,8 @@ def criar_registo(tabela: str, request: Request, dados: dict = Body(...)):
                 return _ja_existe(existente, perfil)
             raise
         planos = _atualizar_planos(con, tabela, dados, reg, perfil)
+        _anotar(request, tabela=tabela, registo_id=cur.lastrowid,
+                detalhes={"criado": {k: v for k, v in reg.items() if v not in (None, "") and k != "client_uuid"}})
         return {**_obter(con, tabela, cur.lastrowid), "duplicado": False, "planos_atualizados": planos}
 
 
@@ -564,15 +658,57 @@ def _atualizar_planos(con: sqlite3.Connection, tabela: str, dados: dict, reg: di
 @app.put("/api/registos/{tabela}/{id_}")
 def editar_registo(tabela: str, id_: int, request: Request, dados: dict = Body(...)):
     _tabela(tabela)
+    perfil, quem = _perfil(request), _utilizador(request)
+    if perfil == "contabilidade":
+        return _confirmar_efatura(request, tabela, id_, dados)
     with conexao() as con:
         atual = _obter(con, tabela, id_)
+        if perfil == "motorista":  # correção própria: dono, 24 h e ainda não confirmado pela contabilidade
+            motivo = _motivo_bloqueio_motorista(atual, quem)
+            if motivo:
+                raise HTTPException(403, motivo)
+            dados = {k: v for k, v in dados.items() if k != "estado_efatura"}  # o estado e-Fatura não é do motorista
         reg = preparar_registo(con, tabela, dados, atual)
+        if perfil == "motorista":
+            _confirmar_matricula_motorista(reg["matricula"], _viaturas_do_pedido(request))
         con.execute(
             f"UPDATE {tabela} SET {', '.join(f'{c} = ?' for c in reg)}, demo = 0 WHERE id = ?",
             [*reg.values(), id_],
         )
-        planos = _atualizar_planos(con, tabela, dados, reg, _perfil(request))
+        _marcar_confirmacao(con, tabela, id_, atual, reg.get("estado_efatura"), quem)
+        planos = _atualizar_planos(con, tabela, dados, reg, perfil)
+        _anotar(request, detalhes=_alteracoes(atual, reg))
         return {**_obter(con, tabela, id_), "planos_atualizados": planos}
+
+
+def _marcar_confirmacao(con: sqlite3.Connection, tabela: str, id_: int, atual: dict, novo_estado, quem: str,
+                        explicita: bool = False) -> None:
+    """Registo passa a 'Confirmada e-Fatura' por decisão do administrador/contabilidade: o motorista deixa de o poder alterar.
+
+    O estado por omissão já é 'Confirmada e-Fatura'; por isso a contabilidade (`explicita`) confirma mesmo sem mudar o valor."""
+    if "confirmado_por" in atual and novo_estado == "Confirmada e-Fatura" and (
+            explicita or atual.get("estado_efatura") != novo_estado):
+        con.execute(f"UPDATE {tabela} SET confirmado_por = ? WHERE id = ?", (quem, id_))
+
+
+def _confirmar_efatura(request: Request, tabela: str, id_: int, dados: dict) -> dict:
+    """Contabilidade: só pode mudar o Estado e-Fatura de uma despesa. Os valores S/IVA ficam intactos."""
+    if tabela not in ("oficina", "outros_gastos"):
+        raise HTTPException(403, "A contabilidade só pode alterar o estado e-Fatura das despesas")
+    if set(dados) - auth.CAMPOS_EDITAVEIS_CONTABILIDADE:
+        raise HTTPException(403, "A contabilidade só pode alterar o estado e-Fatura; os valores já lançados não se alteram")
+    estado = _texto(dados.get("estado_efatura"))
+    validos = db.ESTADOS_OFICINA if tabela == "oficina" else db.ESTADOS_OUTROS
+    if estado not in validos or estado == "Isento IVA":
+        raise ValueError("Estado e-Fatura inválido")
+    with conexao() as con:
+        atual = _obter(con, tabela, id_)
+        if atual["estado_efatura"] == "Isento IVA":
+            raise HTTPException(403, "Esta despesa é isenta de IVA: só o administrador a pode alterar")
+        con.execute(f"UPDATE {tabela} SET estado_efatura = ? WHERE id = ?", (estado, id_))
+        _marcar_confirmacao(con, tabela, id_, atual, estado, _utilizador(request), explicita=True)
+        _anotar(request, detalhes={**_alteracoes(atual, {"estado_efatura": estado}), "confirmou": estado})
+        return {**_obter(con, tabela, id_), "planos_atualizados": []}
 
 
 @app.post("/api/faturacao/{id_}/pagar")
@@ -593,11 +729,16 @@ def interpretar_qr(dados: dict = Body(...)):
 
 
 @app.delete("/api/registos/{tabela}/{id_}")
-def apagar_registo(tabela: str, id_: int):
+def apagar_registo(tabela: str, id_: int, request: Request):
     cfg = _tabela(tabela)
     with conexao() as con:
         atual = _obter(con, tabela, id_)
+        if _perfil(request) == "motorista":
+            motivo = _motivo_bloqueio_motorista(atual, _utilizador(request))
+            if motivo:
+                raise HTTPException(403, motivo)
         con.execute(f"DELETE FROM {tabela} WHERE id = ?", (id_,))
+        _anotar(request, detalhes={"apagado": {k: v for k, v in atual.items() if v not in (None, "")}})
     if cfg["comprovativo"]:
         _apagar_ficheiro(atual.get("comprovativo_path"))
     return {"ok": True}
@@ -613,7 +754,7 @@ async def enviar_comprovativo(tabela: str, id_: int, request: Request, ficheiro:
     nome = f"{tabela}_{id_}_{uuid.uuid4().hex[:12]}{ext}"
     with conexao() as con:
         atual = _obter(con, tabela, id_)
-        if _perfil(request) == "motorista" and not _motorista_pode_anexar(atual):
+        if _perfil(request) == "motorista" and not _motorista_pode_anexar(atual, _utilizador(request)):
             raise HTTPException(403, "Só pode anexar fotografias aos seus registos recentes")
         (db.comprovativos_dir() / nome).write_bytes(conteudo)
         con.execute(f"UPDATE {tabela} SET comprovativo_path = ? WHERE id = ?", (nome, id_))
@@ -637,8 +778,8 @@ async def _ler_comprovativo(ficheiro: UploadFile) -> tuple[str, bytes]:
     return ext, conteudo
 
 
-def _motorista_pode_anexar(registo: dict) -> bool:
-    if registo.get("criado_por") != "motorista" or not registo.get("criado_em"):
+def _motorista_pode_anexar(registo: dict, nome: str) -> bool:
+    if registo.get("criado_por") != "motorista" or registo.get("registado_por") != nome or not registo.get("criado_em"):
         return False
     try:
         idade = datetime.now() - datetime.fromisoformat(registo["criado_em"])
@@ -772,7 +913,17 @@ def alertas(dias: int = 30):
 def meus_registos(request: Request, limite: int = 30):
     limite = max(1, min(int(limite), 100))
     with conexao() as con:
-        return rel.ultimos_lancamentos(con, limite, so_motorista=_perfil(request) == "motorista")
+        motorista = _perfil(request) == "motorista"
+        itens = rel.ultimos_lancamentos(con, limite, so_motorista=motorista,
+                                        registado_por=_utilizador(request) if motorista else None)
+    if motorista:  # o ecrã mostra "Corrigir/Apagar" só enquanto o registo ainda é editável
+        agora = datetime.now()
+        for i in itens:
+            limite_corr = _prazo_correcao(i)
+            confirmado = i.pop("confirmado_por", None)
+            i["editavel"] = bool(limite_corr and agora < limite_corr and not confirmado)
+            i["editavel_ate"] = limite_corr.isoformat(timespec="seconds") if i["editavel"] else None
+    return itens
 
 
 @app.get("/api/anos")
@@ -936,71 +1087,164 @@ async def importar_gasoleo(ficheiro: UploadFile = File(...)):
         return importacao.importar_gasoleo_csv(con, conteudo)
 
 
-# ---------------------------------------------------------------- motoristas (vários PINs)
-def _nome_motorista(valor) -> str:
+# ---------------------------------------------------------------- utilizadores e auditoria (só administrador)
+def _nome_utilizador(valor) -> str:
     nome = re.sub(r"\s+", " ", str(valor or "")).strip()
     if not 1 <= len(nome) <= 40 or re.search(r"[\x00-\x1f,:|]", nome):
-        raise ValueError("O nome do motorista tem de ter 1 a 40 caracteres (sem vírgulas, dois pontos ou barras)")
+        raise ValueError("O nome tem de ter 1 a 40 caracteres (sem vírgulas, dois pontos ou barras)")
     return nome
 
 
-def _pin_valido(valor) -> str:
-    pin = str(valor or "").strip()
-    if not 4 <= len(pin) <= 12:
-        raise ValueError("O PIN tem de ter entre 4 e 12 caracteres")
-    return pin
+def _credencial_valida(valor, perfil: str) -> str:
+    texto = str(valor or "").strip()
+    minimo, maximo = (8, 64) if perfil in ("admin", "contabilidade") else (4, 12)
+    if not minimo <= len(texto) <= maximo:
+        quem = "A password" if perfil in ("admin", "contabilidade") else "O PIN"
+        raise ValueError(f"{quem} tem de ter entre {minimo} e {maximo} caracteres")
+    return texto
 
 
-def _motoristas_listados(con: sqlite3.Connection) -> list[dict]:
-    lista = [{"id": None, "nome": n, "ativo": True, "origem": "env"} for n in auth.nomes_motoristas_env()]
-    for r in con.execute("SELECT id, nome, ativo FROM motoristas ORDER BY nome COLLATE NOCASE"):
-        lista.append({"id": r["id"], "nome": r["nome"], "ativo": bool(r["ativo"]), "origem": "bd"})
+def _viaturas_validas(con: sqlite3.Connection, valor, perfil: str) -> str:
+    """'*' (todas) ou lista de matrículas existentes separadas por vírgula. Só o motorista é limitado."""
+    if perfil != "motorista":
+        return auth.TODAS_VIATURAS
+    itens = valor if isinstance(valor, list) else str(valor if valor is not None else auth.TODAS_VIATURAS).split(",")
+    itens = [str(i).strip() for i in itens if str(i).strip()]
+    if not itens or itens == [auth.TODAS_VIATURAS]:
+        return auth.TODAS_VIATURAS
+    matriculas = []
+    for item in itens:
+        m = db.normalizar_matricula(item)
+        if m == db.MATRICULA_GERAL:
+            raise ValueError("A matrícula GERAL não pode ser atribuída a um motorista")
+        if not con.execute("SELECT 1 FROM viaturas WHERE matricula = ?", (m,)).fetchone():
+            raise ValueError(f"A matrícula {m} não existe")
+        if m not in matriculas:
+            matriculas.append(m)
+    return ",".join(matriculas)
+
+
+def _utilizadores_listados(con: sqlite3.Connection) -> list[dict]:
+    """Utilizadores da base de dados e os do .env (estes só se podem mudar no .env). Nunca devolve credenciais."""
+    lista = []
+    if auth.credenciais()["admin"]:
+        lista.append({"id": None, "nome": auth.NOME_ADMIN, "perfil": "admin", "viaturas_permitidas": auth.TODAS_VIATURAS,
+                      "ativo": True, "origem": "env", "token_version": None, "criado_em": None})
+    lista += [{"id": None, "nome": n, "perfil": "motorista", "viaturas_permitidas": auth.TODAS_VIATURAS,
+               "ativo": True, "origem": "env", "token_version": None, "criado_em": None}
+              for n in auth.nomes_motoristas_env()]
+    for r in con.execute("SELECT id, nome, perfil, viaturas_permitidas, ativo, token_version, criado_em "
+                         "FROM utilizadores ORDER BY ativo DESC, perfil, nome COLLATE NOCASE"):
+        lista.append({**dict(r), "ativo": bool(r["ativo"]), "origem": "bd"})
     return lista
 
 
-@app.get("/api/motoristas")
-def listar_motoristas():
+def _utilizador_bd(con: sqlite3.Connection, id_: int) -> dict:
+    row = con.execute("SELECT * FROM utilizadores WHERE id = ?", (id_,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Utilizador não encontrado")
+    return dict(row)
+
+
+def _garantir_admin_restante(con: sqlite3.Connection, ignorar_id: int) -> None:
+    """Nunca deixar o sistema sem nenhum administrador capaz de entrar."""
+    if auth.credenciais()["admin"]:
+        return
+    if not con.execute("SELECT 1 FROM utilizadores WHERE perfil = 'admin' AND ativo = 1 AND id != ?",
+                       (ignorar_id,)).fetchone():
+        raise ValueError("Tem de existir pelo menos um administrador ativo")
+
+
+@app.get("/api/utilizadores")
+def listar_utilizadores():
     with conexao() as con:
-        return _motoristas_listados(con)
+        return _utilizadores_listados(con)
 
 
-@app.post("/api/motoristas", status_code=201)
-def criar_motorista(dados: dict = Body(...)):
-    nome, pin = _nome_motorista(dados.get("nome")), _pin_valido(dados.get("pin"))
+@app.post("/api/utilizadores", status_code=201)
+def criar_utilizador(request: Request, dados: dict = Body(...)):
+    nome = _nome_utilizador(dados.get("nome"))
+    perfil = str(dados.get("perfil") or "motorista")
+    if perfil not in auth.PERFIS:
+        raise ValueError("Perfil inválido (admin, contabilidade ou motorista)")
+    credencial = _credencial_valida(dados.get("credencial", dados.get("pin")), perfil)
     with conexao() as con:
-        if nome.lower() in {n.lower() for n in auth.motoristas()} | {auth.NOME_ADMIN.lower()}:
-            raise ValueError("Já existe um motorista com esse nome")
-        if auth.pin_em_uso(pin):
-            raise ValueError("Esse PIN já está a ser usado. Escolha outro.")
-        con.execute("INSERT INTO motoristas (nome, pin_hash, criado_em) VALUES (?, ?, ?)",
-                    (nome, auth.hash_pin(pin), datetime.now().isoformat(timespec="seconds")))
-        return _motoristas_listados(con)
+        if nome.lower() in auth.nomes_reservados() or con.execute(
+                "SELECT 1 FROM utilizadores WHERE nome = ? COLLATE NOCASE", (nome,)).fetchone():
+            raise ValueError("Já existe um utilizador com esse nome")
+        if auth.pin_em_uso(credencial):
+            raise ValueError("Essa password/PIN já está a ser usada. Escolha outra.")
+        viaturas = _viaturas_validas(con, dados.get("viaturas_permitidas"), perfil)
+        cur = con.execute(
+            "INSERT INTO utilizadores (nome, perfil, credencial_hash, viaturas_permitidas, criado_em) VALUES (?, ?, ?, ?, ?)",
+            (nome, perfil, auth.hash_pin(credencial), viaturas, datetime.now().isoformat(timespec="seconds")),
+        )
+        _anotar(request, tabela="utilizadores", registo_id=cur.lastrowid,
+                detalhes={"nome": nome, "perfil": perfil, "viaturas_permitidas": viaturas})
+        return _utilizadores_listados(con)
 
 
-@app.put("/api/motoristas/{id_}")
-def editar_motorista(id_: int, dados: dict = Body(...)):
+@app.put("/api/utilizadores/{id_}")
+def editar_utilizador(id_: int, request: Request, dados: dict = Body(...)):
+    """Credencial, viaturas permitidas e estado. O nome e o perfil não mudam (os registos guardam o nome)."""
     with conexao() as con:
-        atual = con.execute("SELECT * FROM motoristas WHERE id = ?", (id_,)).fetchone()
-        if not atual:
-            raise HTTPException(404, "Motorista não encontrado")
-        if dados.get("pin") not in (None, ""):
-            pin = _pin_valido(dados["pin"])
-            if auth.pin_em_uso(pin, ignorar_nome=atual["nome"]):
-                raise ValueError("Esse PIN já está a ser usado. Escolha outro.")
-            con.execute("UPDATE motoristas SET pin_hash = ? WHERE id = ?", (auth.hash_pin(pin), id_))
-        if "ativo" in dados:
-            con.execute("UPDATE motoristas SET ativo = ? WHERE id = ?", (1 if dados["ativo"] else 0, id_))
-        return _motoristas_listados(con)
+        atual = _utilizador_bd(con, id_)
+        mudancas, acoes = {}, []
+        if dados.get("credencial") not in (None, "") or dados.get("pin") not in (None, ""):
+            credencial = _credencial_valida(dados.get("credencial", dados.get("pin")), atual["perfil"])
+            if auth.pin_em_uso(credencial, ignorar_id=id_):
+                raise ValueError("Essa password/PIN já está a ser usada. Escolha outra.")
+            con.execute("UPDATE utilizadores SET credencial_hash = ?, token_version = token_version + 1 WHERE id = ?",
+                        (auth.hash_pin(credencial), id_))
+            acoes.append("ALTERAR_CREDENCIAL")  # sessões antigas deixam de valer no pedido seguinte
+        if "viaturas_permitidas" in dados:
+            viaturas = _viaturas_validas(con, dados["viaturas_permitidas"], atual["perfil"])
+            if viaturas != atual["viaturas_permitidas"]:
+                con.execute("UPDATE utilizadores SET viaturas_permitidas = ? WHERE id = ?", (viaturas, id_))
+                mudancas["viaturas_permitidas"] = {"antes": atual["viaturas_permitidas"], "depois": viaturas}
+                acoes.append("ALTERAR_VIATURAS")
+        if "ativo" in dados and bool(dados["ativo"]) != bool(atual["ativo"]):
+            if not dados["ativo"]:
+                _garantir_admin_restante(con, id_) if atual["perfil"] == "admin" else None
+                con.execute("UPDATE utilizadores SET ativo = 0, token_version = token_version + 1 WHERE id = ?", (id_,))
+                acoes.append("DESATIVAR")
+            else:
+                con.execute("UPDATE utilizadores SET ativo = 1 WHERE id = ?", (id_,))
+                acoes.append("ATIVAR")
+        _anotar(request, acao=acoes[0] if len(acoes) == 1 else "EDITAR", tabela="utilizadores", registo_id=id_,
+                detalhes={"nome": atual["nome"], "acoes": acoes, **mudancas})
+        return _utilizadores_listados(con)
 
 
-@app.delete("/api/motoristas/{id_}")
-def desativar_motorista(id_: int):
-    """Desativa (a sessão deixa de funcionar); os lançamentos mantêm o nome em registado_por."""
+@app.delete("/api/utilizadores/{id_}")
+def desativar_utilizador(id_: int, request: Request):
+    """Desativa (termina as sessões); nunca apaga: os lançamentos e a auditoria mantêm o nome."""
     with conexao() as con:
-        if not con.execute("SELECT 1 FROM motoristas WHERE id = ?", (id_,)).fetchone():
-            raise HTTPException(404, "Motorista não encontrado")
-        con.execute("UPDATE motoristas SET ativo = 0 WHERE id = ?", (id_,))
-        return _motoristas_listados(con)
+        atual = _utilizador_bd(con, id_)
+        if atual["perfil"] == "admin":
+            _garantir_admin_restante(con, id_)
+        con.execute("UPDATE utilizadores SET ativo = 0, token_version = token_version + 1 WHERE id = ?", (id_,))
+        _anotar(request, acao="DESATIVAR", tabela="utilizadores", registo_id=id_, detalhes={"nome": atual["nome"]})
+        return _utilizadores_listados(con)
+
+
+@app.post("/api/utilizadores/{id_}/terminar-sessoes")
+def terminar_sessoes(id_: int, request: Request):
+    """Termina todas as sessões do utilizador (todos os telemóveis): o próximo pedido pede login."""
+    with conexao() as con:
+        atual = _utilizador_bd(con, id_)
+        con.execute("UPDATE utilizadores SET token_version = token_version + 1 WHERE id = ?", (id_,))
+        _anotar(request, acao="TERMINAR_SESSOES", tabela="utilizadores", registo_id=id_,
+                detalhes={"nome": atual["nome"]})
+        return _utilizadores_listados(con)
+
+
+@app.get("/api/auditoria")
+def ver_auditoria(limite: int = 200, utilizador: str | None = None, acao: str | None = None,
+                  tabela: str | None = None, desde: str | None = None, ate: str | None = None):
+    with conexao() as con:
+        return {"acoes": list(auditoria.ACOES),
+                "itens": auditoria.listar(con, limite, utilizador, acao, tabela, desde, ate)}
 
 
 # ---------------------------------------------------------------- importação SAF-T (PT)

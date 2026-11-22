@@ -308,21 +308,31 @@ def faturas_pendentes(con: sqlite3.Connection, matricula: str | None = None) -> 
     }
 
 
-def ultimos_lancamentos(con: sqlite3.Connection, limite: int = 30, so_motorista: bool = True) -> list[dict]:
-    """Últimas despesas lançadas (para o ecrã do motorista). Nunca inclui faturação."""
+def ultimos_lancamentos(con: sqlite3.Connection, limite: int = 30, so_motorista: bool = True,
+                        registado_por: str | None = None) -> list[dict]:
+    """Últimas despesas lançadas (para o ecrã do motorista). Nunca inclui faturação.
+
+    `registado_por`: só os lançamentos desse utilizador (cada motorista vê apenas os seus)."""
     resumo = {
-        "gasoleo": "produto || COALESCE(' · ' || quantidade || ' L', '')",
-        "oficina": "COALESCE(fornecedor, '') || COALESCE(' · ' || descricao, '')",
-        "outros_gastos": "categoria || COALESCE(' · ' || descricao, '')",
+        "gasoleo": ("produto || COALESCE(' · ' || quantidade || ' L', '')", "NULL"),
+        "oficina": ("COALESCE(fornecedor, '') || COALESCE(' · ' || descricao, '')", "confirmado_por"),
+        "outros_gastos": ("categoria || COALESCE(' · ' || descricao, '')", "confirmado_por"),
     }
-    filtro = " WHERE criado_por = 'motorista'" if so_motorista else ""
+    cond, params = [], []
+    if so_motorista:
+        cond.append("criado_por = 'motorista'")
+    if registado_por is not None:
+        cond.append("registado_por = ?")
+        params.append(registado_por)
+    filtro = " WHERE " + " AND ".join(cond) if cond else ""
     itens = []
-    for tabela, expr in resumo.items():
+    for tabela, (expr, confirmado) in resumo.items():
         rows = con.execute(
             f"SELECT id, matricula, data, {expr} AS resumo, valor_sem_iva, valor_final, "
-            f"comprovativo_path IS NOT NULL AS tem_comprovativo, criado_em FROM {tabela}{filtro} "
+            f"comprovativo_path IS NOT NULL AS tem_comprovativo, criado_em, registado_por, "
+            f"{confirmado} AS confirmado_por FROM {tabela}{filtro} "
             "ORDER BY COALESCE(criado_em, data) DESC, id DESC LIMIT ?",
-            (limite,),
+            (*params, limite),
         )
         itens += [{**dict(r), "tabela": tabela, "tem_comprovativo": bool(r["tem_comprovativo"])} for r in rows]
     itens.sort(key=lambda i: (i["criado_em"] or i["data"], i["id"]), reverse=True)

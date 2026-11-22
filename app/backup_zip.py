@@ -166,6 +166,38 @@ def _substituir_bd(origem: Path) -> None:
             fonte.close()
 
 
+TABELAS_PRESERVADAS = ("utilizadores", "auditoria_log")
+
+
+def _guardar_acessos() -> dict[str, list[dict]]:
+    """Utilizadores e auditoria vivos: um restauro de dados nunca pode devolver acessos revogados nem apagar o histórico."""
+    guardado: dict[str, list[dict]] = {}
+    con = db.ligar()
+    try:
+        for tabela in TABELAS_PRESERVADAS:
+            try:
+                guardado[tabela] = [dict(r) for r in con.execute(f"SELECT * FROM {tabela}")]
+            except sqlite3.Error:
+                guardado[tabela] = []
+    finally:
+        con.close()
+    return guardado
+
+
+def _repor_acessos(guardado: dict[str, list[dict]]) -> None:
+    con = db.ligar()
+    try:
+        for tabela, linhas in guardado.items():
+            con.execute(f"DELETE FROM {tabela}")
+            for linha in linhas:
+                colunas = ", ".join(linha)
+                marcas = ", ".join("?" for _ in linha)
+                con.execute(f"INSERT INTO {tabela} ({colunas}) VALUES ({marcas})", tuple(linha.values()))
+        con.commit()
+    finally:
+        con.close()
+
+
 def restaurar_zip(zip_path: str | Path) -> dict:
     """Restaura um ZIP criado por `criar_zip`. Faz antes `pre_restore_*.db` (cópia da BD atual)."""
     zip_path = Path(zip_path)
@@ -186,6 +218,7 @@ def restaurar_zip(zip_path: str | Path) -> dict:
 
             salvaguarda = db.backups_dir() / f"pre_restore_{datetime.now():%Y-%m-%d_%H%M%S}.db"
             tinha_bd = copiar_bd_consistente(salvaguarda)
+            acessos = _guardar_acessos()
             _substituir_bd(extraida)
 
         comprovativos = 0
@@ -204,5 +237,6 @@ def restaurar_zip(zip_path: str | Path) -> dict:
             chave.write_bytes(z.read(ENTRADA_CHAVE))  # a chave atual mantém-se (não termina sessões)
 
     db.inicializar()  # backups antigos: aplica as migrações aditivas
+    _repor_acessos(acessos)
     return {"restaurado": zip_path.name, "comprovativos": comprovativos,
             "salvaguarda": salvaguarda.name if tinha_bd else None}
