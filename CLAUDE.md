@@ -132,7 +132,8 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
   no `.env` (vazia = função desativada → 403; comparação `hmac.compare_digest`) e confirmação `ZERAR`. Antes cria
   `dados/backups/pre_zerar_AAAA-MM-DD_HHMMSS.db` (`Connection.backup()`). Apaga `gasoleo, oficina, outros_gastos,
   faturacao, iuc_registos, custos_fixos, manutencao_planos, viaturas` e os ficheiros de `comprovativos/`; **preserva
-  `utilizadores`, `configuracoes` e `auditoria_log`**. Regista `ZERAR_SISTEMA` (e `ACESSO_NEGADO` se a password falhar).
+  `utilizadores`, `configuracoes` e `auditoria_log`** e **repõe a viatura `GERAL`** no fim (as outras tabelas referem-na;
+  sem ela as despesas/faturas sem viatura falham com «matrícula inexistente»). Regista `ZERAR_SISTEMA` (e `ACESSO_NEGADO` se a password falhar).
   A password nunca vai para ficheiros versionados (só o `.env` local; `.env.example` tem a chave vazia).
 - **Auditoria ISP (`relatorios.motivos_isp`):** só para viaturas **Pesado de Mercadorias**. Gasóleo sem `km` ou
   sem fatura (`comprovativo_path` e `documento_ref` vazios; o gasóleo não tem `estado_efatura`) fica com
