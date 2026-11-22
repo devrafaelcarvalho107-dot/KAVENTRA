@@ -1,12 +1,20 @@
-"""Backup manual completo: ZIP com a base de dados e as fotografias dos comprovativos.
+"""Backup completo e restauro: ZIP com a base de dados, as fotografias dos comprovativos e a chave de sessão.
 
-O destino é configurável (KAVENTRA_BACKUP_DIR no .env), por exemplo uma pasta
-sincronizada do OneDrive ou do Google Drive. Por omissão fica em dados/backups/.
+A base de dados corre em modo WAL: a cópia é SEMPRE feita com a API nativa `sqlite3.Connection.backup()`
+(consistente mesmo com o servidor a escrever) e nunca se copiam os ficheiros `-wal` / `-shm`.
+
+O destino é configurável (KAVENTRA_BACKUP_DIR no .env), por exemplo uma pasta sincronizada do OneDrive ou do
+Google Drive. Por omissão fica em dados/backups/.
+
+Restauro: antes de substituir os dados é criada uma cópia de salvaguarda `pre_restore_*.db` em dados/backups/.
 """
 from __future__ import annotations
 
+import re
+import shutil
 import sqlite3
 import tempfile
+import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -15,6 +23,13 @@ from . import config
 from . import database as db
 
 ZIPS_A_MANTER = 20
+PREFIXO_ZIP = "KAVENTRA_backup_"
+RE_NOME_ZIP = re.compile(r"^KAVENTRA_backup_[\w.\-]+\.zip$")
+ENTRADA_BD = "dados/transportes.db"
+ENTRADA_CHAVE = "dados/segredo.key"
+PREFIXO_COMPROVATIVOS = "dados/comprovativos/"
+TABELAS_OBRIGATORIAS = ("viaturas", "gasoleo", "oficina", "faturacao", "outros_gastos")
+MAX_ZIP_RESTAURO = 2 * 1024**3  # 2 GB
 
 
 def pasta_destino() -> Path:
@@ -22,40 +37,172 @@ def pasta_destino() -> Path:
     return Path(escolhida).expanduser() if escolhida else db.backups_dir()
 
 
+def copiar_bd_consistente(destino: Path) -> bool:
+    """Copia transportes.db para `destino` com a API de backup do SQLite. False se ainda não existe BD."""
+    if not db.db_path().exists():
+        return False
+    origem = db.ligar()
+    dest = sqlite3.connect(destino)
+    try:
+        origem.backup(dest)
+    finally:
+        dest.close()
+        origem.close()
+    return True
+
+
 def criar_zip(destino: str | Path | None = None) -> Path:
     destino = Path(destino) if destino else pasta_destino()
     destino.mkdir(parents=True, exist_ok=True)
-    final = destino / f"KAVENTRA_backup_{datetime.now():%Y-%m-%d_%H%M%S}.zip"
+    final = destino / f"{PREFIXO_ZIP}{datetime.now():%Y-%m-%d_%H%M%S}.zip"
     parcial = final.with_suffix(".zip.part")
 
     with tempfile.TemporaryDirectory() as tmp:
         copia = Path(tmp) / "transportes.db"
-        if db.db_path().exists():
-            # Cópia consistente mesmo com o servidor a escrever (API de backup do SQLite)
-            origem = db.ligar()
-            dest = sqlite3.connect(copia)
-            try:
-                origem.backup(dest)
-            finally:
-                dest.close()
-                origem.close()
+        copiar_bd_consistente(copia)
         with zipfile.ZipFile(parcial, "w", compression=zipfile.ZIP_DEFLATED) as z:
             if copia.exists():
-                z.write(copia, "dados/transportes.db")
+                z.write(copia, ENTRADA_BD)
+            chave = db.DATA_DIR / "segredo.key"
+            if chave.is_file():
+                z.write(chave, ENTRADA_CHAVE)
             pasta = db.comprovativos_dir()
             if pasta.is_dir():
                 for f in sorted(pasta.iterdir()):
                     if f.is_file():
                         # Fotografias já vêm comprimidas: guardar sem recomprimir
-                        z.write(f, f"dados/comprovativos/{f.name}", compress_type=zipfile.ZIP_STORED)
+                        z.write(f, f"{PREFIXO_COMPROVATIVOS}{f.name}", compress_type=zipfile.ZIP_STORED)
     parcial.replace(final)
     _limpar_antigos(destino)
     return final
 
 
 def _limpar_antigos(destino: Path) -> None:
-    for antigo in sorted(destino.glob("KAVENTRA_backup_*.zip"))[:-ZIPS_A_MANTER]:
+    for antigo in sorted(destino.glob(f"{PREFIXO_ZIP}*.zip"))[:-ZIPS_A_MANTER]:
         try:
             antigo.unlink()
         except OSError:
             pass
+
+
+# ---------------------------------------------------------------- listagem
+def _pastas() -> list[tuple[str, Path]]:
+    """(origem, pasta): a pasta local e, se configurada e diferente, a externa."""
+    pastas = [("local", db.backups_dir())]
+    ext = pasta_destino()
+    try:
+        if ext.resolve() != db.backups_dir().resolve():
+            pastas.append(("externa", ext))
+    except OSError:
+        pass
+    return pastas
+
+
+def listar_zips() -> list[dict]:
+    """Backups .zip existentes (mais recentes primeiro), com data e tamanho."""
+    itens = []
+    for origem, pasta in _pastas():
+        try:
+            ficheiros = [f for f in pasta.glob(f"{PREFIXO_ZIP}*.zip") if f.is_file()]
+        except OSError:
+            continue
+        for f in ficheiros:
+            try:
+                st = f.stat()
+            except OSError:
+                continue
+            itens.append({
+                "origem": origem, "nome": f.name, "pasta": str(pasta),
+                "data": datetime.fromtimestamp(st.st_mtime).isoformat(timespec="seconds"),
+                "tamanho": st.st_size,
+            })
+    itens.sort(key=lambda i: i["data"], reverse=True)
+    return itens
+
+
+def caminho_zip(origem: str, nome: str) -> Path:
+    """Caminho de um backup escolhido na lista (valida o nome para não sair da pasta)."""
+    if not RE_NOME_ZIP.match(nome or "") or Path(nome).name != nome:
+        raise ValueError("Nome de backup inválido")
+    for o, pasta in _pastas():
+        if o == origem and (pasta / nome).is_file():
+            return pasta / nome
+    raise LookupError("Backup não encontrado")
+
+
+# ---------------------------------------------------------------- restauro
+def _validar_bd(ficheiro: Path) -> None:
+    try:
+        con = sqlite3.connect(f"file:{ficheiro.as_posix()}?mode=ro", uri=True)
+    except sqlite3.Error as e:
+        raise ValueError(f"Base de dados do backup inválida: {e}") from e
+    try:
+        if con.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise ValueError("A base de dados do backup está corrompida")
+        tabelas = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    except sqlite3.DatabaseError as e:
+        raise ValueError("O ficheiro do backup não é uma base de dados KAVENTRA") from e
+    finally:
+        con.close()
+    em_falta = [t for t in TABELAS_OBRIGATORIAS if t not in tabelas]
+    if em_falta:
+        raise ValueError("O backup não tem as tabelas esperadas (" + ", ".join(em_falta) + ")")
+
+
+def _substituir_bd(origem: Path) -> None:
+    """Substitui o conteúdo da BD ativa pela do backup (API de backup: seguro com o servidor ligado)."""
+    for tentativa in range(10):
+        fonte = sqlite3.connect(origem)
+        destino = db.ligar()
+        try:
+            fonte.backup(destino)
+            return
+        except sqlite3.OperationalError:
+            if tentativa == 9:
+                raise ValueError("A base de dados está ocupada. Tente de novo dentro de instantes.") from None
+            time.sleep(0.5)
+        finally:
+            destino.close()
+            fonte.close()
+
+
+def restaurar_zip(zip_path: str | Path) -> dict:
+    """Restaura um ZIP criado por `criar_zip`. Faz antes `pre_restore_*.db` (cópia da BD atual)."""
+    zip_path = Path(zip_path)
+    if not zipfile.is_zipfile(zip_path):
+        raise ValueError("O ficheiro não é um ZIP válido")
+    with zipfile.ZipFile(zip_path) as z:
+        nomes = z.namelist()
+        if ENTRADA_BD not in nomes:
+            raise ValueError("O ZIP não contém dados/transportes.db (não é um backup KAVENTRA)")
+        if sum(i.file_size for i in z.infolist()) > MAX_ZIP_RESTAURO:
+            raise ValueError("O ZIP é demasiado grande")
+        db.garantir_pastas()
+        with tempfile.TemporaryDirectory() as tmp:
+            extraida = Path(tmp) / "transportes.db"
+            with z.open(ENTRADA_BD) as src, open(extraida, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            _validar_bd(extraida)
+
+            salvaguarda = db.backups_dir() / f"pre_restore_{datetime.now():%Y-%m-%d_%H%M%S}.db"
+            tinha_bd = copiar_bd_consistente(salvaguarda)
+            _substituir_bd(extraida)
+
+        comprovativos = 0
+        pasta = db.comprovativos_dir()
+        for nome in nomes:
+            if not nome.startswith(PREFIXO_COMPROVATIVOS) or nome.endswith("/"):
+                continue
+            base = Path(nome[len(PREFIXO_COMPROVATIVOS):])
+            if base.name != str(base) or base.name in ("", ".", ".."):
+                continue  # ignora subpastas e tentativas de sair da pasta (zip-slip)
+            with z.open(nome) as src, open(pasta / base.name, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            comprovativos += 1
+        chave = db.DATA_DIR / "segredo.key"
+        if ENTRADA_CHAVE in nomes and not chave.exists():
+            chave.write_bytes(z.read(ENTRADA_CHAVE))  # a chave atual mantém-se (não termina sessões)
+
+    db.inicializar()  # backups antigos: aplica as migrações aditivas
+    return {"restaurado": zip_path.name, "comprovativos": comprovativos,
+            "salvaguarda": salvaguarda.name if tinha_bd else None}

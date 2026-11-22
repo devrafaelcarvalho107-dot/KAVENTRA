@@ -112,7 +112,32 @@ def listar(
     itens = [dict(r) for r in con.execute(sql, args)]
     if tabela == "faturacao":
         itens = [_cobranca(i, hoje) for i in itens]
+    elif tabela == "gasoleo":
+        _auditoria_isp(con, itens)
     return itens
+
+
+TIPO_PESADO = "Pesado de Mercadorias"
+
+
+def motivos_isp(registo: dict, tipo_viatura: str | None) -> list[str]:
+    """Auditoria ISP (gasóleo profissional): só para pesados de mercadorias. Devolve os dados em falta."""
+    if tipo_viatura != TIPO_PESADO:
+        return []
+    motivos = []
+    if not registo.get("km"):
+        motivos.append("Km")
+    if not (registo.get("comprovativo_path") or registo.get("documento_ref")):
+        motivos.append("Fatura")
+    return motivos
+
+
+def _auditoria_isp(con: sqlite3.Connection, itens: list[dict]) -> None:
+    tipos = {r["matricula"]: r["tipo_viatura"] for r in con.execute("SELECT matricula, tipo_viatura FROM viaturas")}
+    for i in itens:
+        m = motivos_isp(i, tipos.get(i["matricula"]))
+        i["isp_em_falta"] = m
+        i["isp_incompleto"] = bool(m)
 
 
 def tesouraria(con: sqlite3.Connection, ini: str, fim: str, hoje: date | None = None) -> dict:

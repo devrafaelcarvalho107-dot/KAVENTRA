@@ -15,26 +15,41 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
   - `relatorios.py` dashboard, listagens e tesouraria · `fiscal.py` IVA, IUC e IRC · `custos_fixos.py`
   - `manutencao.py` planos por km · `extratos.py` importação Via Verde/cartões · `qr_at.py` QR Code AT
   - `auth.py` dois perfis · `tunel.py` acesso pela Internet · `vigilante.py` watchdog e log
-  - `backup_zip.py` · `excel.py` · `demo.py` · `importacao.py` · `config.py` · `arranque.py` (autostart)
-- **Frontend:** `static/` PWA mobile-first sem build (Alpine.js 3, Tailwind CDN, Chart.js). `index.html`,
-  `app.js`, `sw.js`. Ao mudar ficheiros estáticos subir a versão da cache em `sw.js` (`kaventra-vX-Y`).
+  - `backup_zip.py` (backup/restauro seguro) · `saft.py` (importação SAF-T PT) · `contabilidade.py` (ZIP do contabilista)
+  - `excel.py` · `demo.py` · `importacao.py` · `config.py` · `arranque.py` (autostart)
+- **Frontend:** `static/` PWA mobile-first sem build (Alpine.js 3, Tailwind, Chart.js, jsQR). `index.html`,
+  `app.js`, `sw.js`. **Bibliotecas locais em `static/vendor/`** (`alpine.min.js`, `tailwindcss.js`,
+  `chart.umd.min.js`, `jsQR.js`): a app não faz nenhum pedido externo e funciona offline. Ao mudar ficheiros
+  estáticos subir a versão da cache em `sw.js` (`kaventra-vX-Y`, atual `kaventra-v5-0`); o `sw.js` guarda também `vendor/`.
 - **Separadores (administrador), exatamente 5** (barra superior no PC, barra inferior no telemóvel):
   1. **Resultados** (`dashboard`): alertas unificados recolhíveis (prazos legais, manutenção por km, faturas
      vencidas), 4 KPIs S/IVA, tesouraria, tabela por matrícula (L/100 km, €/km), gráfico, exportar Excel.
   2. **Despesas** (`despesas`): pills Todas | Gasóleo/AdBlue | Oficina | Portagens & Outros | Custos Fixos
      Mensais | Faturas em Falta (e-Fatura); filtro de matrícula, pesquisa e importação de extratos. Junção só
-     no frontend dos endpoints `/api/registos/{gasoleo|oficina|outros_gastos}`.
-  3. **Faturação** (`faturacao`): filtros Pendentes/Vencidas/Pagas, resumo a receber, "Marcar como Paga" (1 clique).
+     no frontend dos endpoints `/api/registos/{gasoleo|oficina|outros_gastos}`. Cada linha mostra "Registado
+     por" e, nos gasóleos de pesados de mercadorias, a etiqueta amarela **⚠ Faltam dados ISP** (auditoria do
+     reembolso de gasóleo profissional: km e fatura/comprovativo).
+  3. **Faturação** (`faturacao`): filtros Pendentes/Vencidas/Pagas, resumo a receber, "Marcar como Paga" (1 clique),
+     botão **Importar SAF-T (XML)** com pré-visualização (matrícula detetada e editável por fatura).
   4. **Frota** (`frota`): cartão por matrícula com dados, km atual, prazos (Seguro/IPO/IUC/Tacógrafo), IUC do
      ano (Marcar IUC Pago + comprovativo) e barras de progresso dos planos de manutenção.
-  5. **Impostos** (`impostos`): IVA mensal/trimestral e reserva de IRC.
-  - Definições: botão ⚙ no cabeçalho (fora da barra). Motorista: só o separador `meus`.
+  5. **Impostos** (`impostos`): IVA mensal/trimestral e reserva de IRC (inclui **tributação autónoma**).
+  - Em Resultados, botão **📦 Pacote Contabilidade (.zip)** (Excel do período + comprovativos por categoria).
+  - Definições: botão ⚙ no cabeçalho (fora da barra); inclui os cartões **Motoristas** (PIN por motorista) e
+    **Cópias de segurança** (criar ZIP, restaurar de lista ou de ficheiro). Motorista: só o separador `meus`.
   - Um único modal **+ Novo Registo** (Gasóleo | Oficina | Outros Gastos | Faturação; o motorista não vê
     Faturação) com o botão "Ler QR Code da Fatura (AT)" em destaque.
   - O seletor Ano/Mês do cabeçalho é global e aplica-se a todos os separadores com período.
   - Ids antigos guardados em `localStorage` (`kaventra.tab`) são mapeados por `TAB_LEGADO` em `app.js`.
+- **Rotas novas (v5, todas só de administrador):** `GET /api/exportar/contabilidade?ano=&mes=` · `GET|POST
+  /api/motoristas`, `PUT|DELETE /api/motoristas/{id}` · `POST /api/faturacao/saft/analisar|importar` ·
+  `GET /api/backups`, `POST /api/backups/zip|restaurar|restaurar-ficheiro` · `GET /api/impostos/irc` devolve
+  também `tributacao_autonoma`.
 - **Tabelas SQLite:** `viaturas`, `gasoleo`, `oficina`, `faturacao`, `outros_gastos`, `iuc_registos`,
-  `custos_fixos`, `manutencao_planos`, `configuracoes`. Migrações aditivas em `database.py`; nunca apagar dados.
+  `custos_fixos`, `manutencao_planos`, `configuracoes`, `motoristas` (v5: `id`, `nome`, `pin_hash` PBKDF2,
+  `ativo`; desativar nunca apaga). Migrações aditivas em `database.py` (`COLUNAS_V5`): `registado_por` em
+  `gasoleo`/`oficina`/`outros_gastos`/`faturacao`; `faturacao` ganha também `import_hash` (índice único parcial)
+  e `nif_cliente`. Nunca apagar dados.
 - **Servidor em segundo plano:** `servidor_tray.py` (ícone junto ao relógio, pystray + uvicorn, porta 8000).
   Lançamento sem janela com `INICIAR_KAVENTRA.vbs` (pythonw). Fechar o browser não para o servidor.
 - **Acesso externo:** Tailscale Funnel (URL HTTPS fixo) ou Cloudflare Tunnel, escolhido por `KAVENTRA_TUNEL`
@@ -66,7 +81,25 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
   ligeiros de passageiros (`tipo_viatura`).
 - **Autenticação em dois níveis:** Administrador (password, acesso total) e Motorista (PIN: só Gasóleo,
   Oficina e Outros Gastos e os seus últimos registos; sem Faturação, impostos nem valores de IUC/km).
-  Cookie HttpOnly de longa duração e bloqueio após falhas repetidas.
+  Cookie HttpOnly de longa duração e bloqueio após falhas repetidas. **Vários PINs de motorista:** o PIN do
+  `.env` (`KAVENTRA_DRIVER_PIN`), `KAVENTRA_DRIVER_PINS` (`PIN:Nome,PIN:Nome`) e os motoristas da tabela
+  `motoristas` (gerida em Definições). O nome do motorista vai no cookie e grava-se em `registado_por`
+  (administrador = "Admin"). Registos feitos offline ficam com o autor autenticado no momento da sincronização.
+- **Backup/restauro seguro (`backup_zip.py`):** a base é copiada com `sqlite3.Connection.backup()` (consistente
+  com WAL; nunca copiar `-wal`/`-shm`). O ZIP leva a base, `comprovativos/` e `segredo.key`. Restaurar cria antes
+  `dados/backups/pre_restore_AAAA-MM-DD_HHMMSS.db`, valida o ZIP/DB, restaura com `backup()` e **não substitui** o `segredo.key`
+  em uso (as sessões continuam válidas).
+- **SAF-T (`saft.py`):** lê `SalesInvoices`; ignora faturas anuladas (`InvoiceStatus=A`) e notas de crédito
+  (`NC`); recusa DOCTYPE/ENTITY; valores de `NetTotal/TaxPayable/GrossTotal`; `import_hash` = sha256(nº+data+total),
+  por isso reimportar não duplica. Faturas sem matrícula válida são ignoradas ao gravar.
+- **Pacote do contabilista (`contabilidade.py`):** ZIP com `KAVENTRA_AAAA-MM.xlsx` e
+  `Comprovativos/{Gasoleo|Oficina|Outros_Gastos|IUC}/AAAA-MM-DD_MATRICULA_Categoria_ValorSemIVA_EUR.ext`.
+- **Auditoria ISP (`relatorios.motivos_isp`):** só para viaturas **Pesado de Mercadorias**. Gasóleo sem `km` ou
+  sem fatura (`comprovativo_path` e `documento_ref` vazios; o gasóleo não tem `estado_efatura`) fica com
+  `isp_em_falta` (lista dos dados em falta) e `isp_incompleto`. Só sinalização; não altera valores.
+- **Tributação autónoma:** estimativa = taxa (`taxa_tributacao_autonoma`, 10 % por omissão, editável em
+  Impostos) × despesas S/IVA (gasóleo, oficina, outros) das viaturas de **Ligeiro de Passageiros**. É somada à
+  reserva de IRC e é devida mesmo sem lucro.
 - **Idempotência offline:** cada registo criado no telemóvel leva `client_uuid` (índice único); a fila offline
   pode reenviar sem duplicar. **Idempotência de importação:** extratos usam `import_hash` por linha.
 - **Matrículas** normalizadas para `00-AA-00` (`normalizar_matricula`). A matrícula `GERAL` é para custos da
@@ -76,7 +109,7 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
   Isento 0 % ou Sujeito 23 % por categoria. **IUC** Pago gera despesa isenta e remove-a se voltar a Agendado.
 - **Manutenção:** km restantes = (última revisão + intervalo) − km atual (maior leitura de gasóleo/oficina).
   Alerta com ≤ 2 500 km ou em atraso.
-- **IRC** é estimativa de gestão (PME 15 % até 50 000 €, 19 % acima, mais derrama).
+- **IRC** é estimativa de gestão (PME 15 % até 50 000 €, 19 % acima, mais derrama) mais a tributação autónoma.
 
 ## Comandos
 
@@ -88,7 +121,9 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
 ```
 
 Instalação inicial: `INSTALAR.bat`. Configuração local: `.env` (modelo em `.env.example`).
-Testes em `tests/` (`test_api`, `test_base_dados`, `test_calculos`, `test_fiscal`, `test_v2`, `test_v4`, `test_v42`).
+Testes em `tests/` (`test_api`, `test_base_dados`, `test_calculos`, `test_fiscal`, `test_v2`, `test_v4`, `test_v42`,
+`test_v5`). Antes de commits que mexam em `static/app.js`: `node --check static/app.js` (nunca escrever `\n` dentro
+de heredocs do shell; usar o editor de ficheiros).
 
 ## Convenções
 

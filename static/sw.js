@@ -1,6 +1,10 @@
 /* Service worker do KAVENTRA: rede primeiro, cache como reserva. A API nunca é guardada em cache. */
-const CACHE = "kaventra-v4-2";
-const ESSENCIAIS = ["/", "/index.html", "/app.js", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png"];
+const CACHE = "kaventra-v5-0";
+const ESSENCIAIS = [
+  "/", "/index.html", "/app.js", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png",
+  // Bibliotecas locais: a PWA arranca 100 % offline, sem CDNs
+  "/static/vendor/tailwindcss.js", "/static/vendor/alpine.min.js", "/static/vendor/chart.umd.min.js", "/static/vendor/jsQR.js",
+];
 
 self.addEventListener("install", (ev) => {
   ev.waitUntil(caches.open(CACHE).then((c) => c.addAll(ESSENCIAIS)).then(() => self.skipWaiting()));

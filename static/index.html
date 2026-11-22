@@ -11,10 +11,10 @@
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/icons/icon-192.png">
   <link rel="apple-touch-icon" href="/icons/icon-192.png">
-  <script src="https://cdn.tailwindcss.com/3.4.5"></script>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <script src="/static/vendor/tailwindcss.js"></script>
+  <script src="/static/vendor/chart.umd.min.js"></script>
   <script defer src="/app.js"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.1/dist/cdn.min.js"></script>
+  <script defer src="/static/vendor/alpine.min.js"></script>
   <style>
     [x-cloak] { display: none !important; }
     body { -webkit-tap-highlight-color: transparent; }
@@ -138,7 +138,10 @@
     <div class="flex flex-wrap items-center gap-2 mb-3">
       <h1 class="text-lg font-bold" x-text="'Resultados · ' + periodoTexto()"></h1>
       <span class="text-xs text-slate-500">(valores S/IVA)</span>
-      <a :href="urlExcel()" class="ml-auto bg-emerald-600 text-white text-sm px-3 py-1.5 rounded shadow">⬇ Exportar Excel</a>
+      <div class="ml-auto flex flex-wrap gap-2">
+        <a :href="urlExcel()" class="bg-emerald-600 text-white text-sm px-3 py-1.5 rounded shadow">⬇ Exportar Excel</a>
+        <a :href="urlContabilidade()" class="bg-slate-700 text-white text-sm px-3 py-1.5 rounded shadow" title="Excel do período + comprovativos organizados por categoria">📦 Pacote Contabilidade (.zip)</a>
+      </div>
     </div>
 
     <div x-show="demo.carregado" class="mb-3 bg-amber-100 border border-amber-300 text-amber-900 text-sm rounded p-2 flex items-center gap-2">
@@ -324,6 +327,54 @@
                   :class="filtros.estado === e.v ? (e.v === 'Vencidas' ? 'bg-red-600 text-white border-red-600' : 'bg-blue-900 text-white border-blue-900') : 'bg-white'"
                   x-text="e.n"></button>
         </template>
+      </div>
+
+      <div x-show="tab === 'faturacao'" class="mb-3">
+        <label class="inline-block bg-slate-700 text-white text-sm px-3 py-1.5 rounded cursor-pointer">
+          📄 Importar SAF-T (PT) XML
+          <input type="file" accept=".xml,text/xml,application/xml" class="hidden" @change="analisarSaft($event)">
+        </label>
+        <div x-show="saft.previsao" x-cloak class="mt-2 bg-white rounded-xl shadow p-3 text-sm">
+          <div class="flex flex-wrap gap-x-4 gap-y-1 mb-2">
+            <span>Novas: <b x-text="saft.previsao?.resumo.novas"></b></span>
+            <span>Duplicadas: <b x-text="saft.previsao?.resumo.duplicadas"></b></span>
+            <span>Anuladas ignoradas: <b x-text="saft.previsao?.resumo.anuladas"></b></span>
+            <span>Notas de crédito ignoradas: <b x-text="saft.previsao?.resumo.notas_credito"></b></span>
+            <span x-show="saft.previsao?.resumo.erros" class="text-red-700">Erros: <b x-text="saft.previsao?.resumo.erros"></b></span>
+          </div>
+          <p class="text-xs text-slate-500 mb-2">Confirme ou corrija a matrícula de cada fatura. Faturas sem matrícula não são importadas.</p>
+          <div class="overflow-x-auto max-h-72 overflow-y-auto border rounded">
+            <table class="w-full text-xs">
+              <thead class="bg-slate-100 sticky top-0"><tr>
+                <th class="p-1 text-left">Fatura</th><th class="p-1 text-left">Data</th><th class="p-1 text-left">Cliente</th>
+                <th class="p-1 text-right">S/IVA</th><th class="p-1 text-right">Total</th><th class="p-1 text-left">Matrícula</th><th class="p-1"></th>
+              </tr></thead>
+              <tbody>
+                <template x-for="f in saft.previsao?.faturas || []" :key="f.n">
+                  <tr class="border-t" :class="f.estado !== 'nova' ? 'opacity-50' : ''">
+                    <td class="p-1" x-text="f.invoice_no"></td>
+                    <td class="p-1 whitespace-nowrap" x-text="f.data || ''"></td>
+                    <td class="p-1" x-text="f.cliente || ''"></td>
+                    <td class="p-1 text-right num" x-text="f.valor_sem_iva != null ? eur(f.valor_sem_iva) : ''"></td>
+                    <td class="p-1 text-right num" x-text="f.valor_final != null ? eur(f.valor_final) : ''"></td>
+                    <td class="p-1">
+                      <select x-show="f.estado === 'nova'" x-model="f.matricula" class="border rounded px-1 py-0.5 bg-white"
+                              :class="!f.matricula ? 'border-amber-500' : ''">
+                        <option value="">— escolher —</option>
+                        <template x-for="m in saft.previsao.viaturas" :key="m"><option :value="m" x-text="m"></option></template>
+                      </select>
+                    </td>
+                    <td class="p-1 text-slate-500" x-text="f.estado === 'nova' ? '' : (f.mensagem || f.estado)"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+          <div class="flex gap-2 mt-2">
+            <button @click="importarSaft()" :disabled="saft.a_trabalhar" class="bg-blue-900 text-white px-3 py-1.5 rounded disabled:opacity-50">Confirmar importação</button>
+            <button @click="saft.previsao = null" class="bg-slate-100 px-3 py-1.5 rounded">Cancelar</button>
+          </div>
+        </div>
       </div>
 
       <div x-show="tab === 'faturacao'" class="grid grid-cols-3 gap-2 mb-3">
@@ -636,7 +687,12 @@
                 <td class="p-2 whitespace-nowrap" x-text="dataPT(r.data)"></td>
                 <td class="p-2 whitespace-nowrap"><span class="text-xs rounded-full px-2 py-0.5" :class="etiquetaDespesa(r).classe" x-text="etiquetaDespesa(r).nome"></span></td>
                 <td class="p-2 whitespace-nowrap font-semibold" x-text="r.matricula"></td>
-                <td class="p-2" x-text="descDespesa(r)"></td>
+                <td class="p-2">
+                  <span x-text="descDespesa(r)"></span>
+                  <span x-show="r.isp_incompleto" class="ml-1 text-xs rounded px-1.5 py-0.5 bg-yellow-100 text-yellow-900 border border-yellow-300"
+                        :title="'Em falta: ' + (r.isp_em_falta || []).join(', ')">⚠️ Faltam dados ISP (Km/Fatura)</span>
+                  <div x-show="r.registado_por" class="text-[10px] text-slate-400" x-text="'Registado por ' + r.registado_por"></div>
+                </td>
                 <td class="p-2 text-right num" x-text="eur(r.valor_sem_iva)"></td>
                 <td class="p-2 text-right num" x-text="eur(ivaDespesa(r))"></td>
                 <td class="p-2 text-right num font-semibold" x-text="eur(r.valor_final)"></td>
@@ -873,6 +929,14 @@
             <div class="text-xl font-bold num text-orange-700" x-text="eur(impostos.irc.reserva_irc)"></div>
             <div class="text-xs text-slate-600" x-text="'Taxa efetiva ' + pct(impostos.irc.taxa_efetiva)
               + (impostos.irc.derrama ? ' · derrama ' + eur(impostos.irc.derrama) : '')"></div>
+            <div class="text-xs text-orange-900 mt-1" x-show="impostos.irc.tributacao_autonoma.aplicavel"
+                 x-text="'IRC ' + eur(impostos.irc.reserva_irc_base) + ' + tributação autónoma ' + eur(impostos.irc.tributacao_autonoma.valor)"></div>
+          </div>
+          <div class="bg-white rounded-xl shadow p-3 border-l-4 border-amber-500" x-show="impostos.irc.tributacao_autonoma.aplicavel">
+            <div class="text-xs text-amber-800 font-semibold">Estimativa de Tributação Autónoma</div>
+            <div class="text-xl font-bold num text-amber-700" x-text="eur(impostos.irc.tributacao_autonoma.valor)"></div>
+            <div class="text-xs text-slate-600" x-text="pct(impostos.irc.tributacao_autonoma.taxa) + ' sobre ' + eur(impostos.irc.tributacao_autonoma.base) + ' de despesas de ligeiros de passageiros (' + impostos.irc.tributacao_autonoma.viaturas.map(v => v.matricula).join(', ') + ')'"></div>
+            <div class="text-xs text-slate-500">Devida mesmo sem lucro. Já somada à Reserva Estimada de IRC.</div>
           </div>
           <div class="bg-white rounded-xl shadow p-3 border-l-4 border-green-500">
             <div class="text-xs text-slate-500">Lucro Líquido Após IRC</div>
@@ -889,12 +953,14 @@
               <input x-model="impostos.cfg.taxa_irc_normal" inputmode="decimal" class="border rounded px-2 py-1.5 w-28"></div>
             <div><label class="text-xs text-slate-500 block">Derrama municipal % (máx. 1,5)</label>
               <input x-model="impostos.cfg.derrama" inputmode="decimal" class="border rounded px-2 py-1.5 w-28"></div>
+            <div x-show="impostos.irc.tributacao_autonoma.aplicavel"><label class="text-xs text-slate-500 block">Tributação autónoma (ligeiros de passageiros) %</label>
+              <input x-model="impostos.cfg.taxa_tributacao_autonoma" inputmode="decimal" class="border rounded px-2 py-1.5 w-28"></div>
             <button class="bg-blue-700 text-white px-3 py-1.5 rounded">Guardar taxas</button>
           </form>
         </div>
         <p class="text-xs text-slate-600 bg-slate-100 rounded p-3">
           ℹ Estimativa de gestão: o IRC final é apurado pelo contabilista e pode diferir (amortizações das viaturas,
-          salários e encargos, tributações autónomas, pagamentos por conta e outros ajustamentos não estão aqui incluídos).
+          salários e encargos, outras tributações autónomas, pagamentos por conta e outros ajustamentos não estão aqui incluídos).
           Cálculo progressivo: taxa PME sobre os primeiros 50 000 € de lucro e taxa normal sobre o excedente; com lucro ≤ 0 não há IRC.
         </p>
       </div>
@@ -923,14 +989,64 @@
         </div>
       </div>
 
+      <div class="bg-white rounded-xl shadow p-4" x-init="carregarMotoristas()">
+        <h2 class="font-bold mb-2">Motoristas (PIN individual)</h2>
+        <p class="text-xs text-slate-500 mb-2">Cada motorista entra com o seu PIN e os lançamentos ficam com o seu nome.
+          Motoristas definidos no <code>.env</code> (<code>KAVENTRA_DRIVER_PINS</code>) aparecem só para consulta.</p>
+        <ul class="text-sm divide-y mb-3">
+          <template x-for="m in motoristas.lista" :key="(m.id || 'env') + m.nome">
+            <li class="py-1.5 flex flex-wrap items-center gap-2">
+              <span class="font-semibold" x-text="m.nome"></span>
+              <span class="text-xs rounded-full px-2 py-0.5" :class="m.ativo ? 'bg-green-100 text-green-800' : 'bg-slate-200 text-slate-600'"
+                    x-text="m.origem === 'env' ? '.env' : (m.ativo ? 'Ativo' : 'Desativado')"></span>
+              <span class="ml-auto flex gap-1" x-show="m.origem === 'bd'">
+                <button @click="mudarPinMotorista(m)" class="px-2 py-1 rounded bg-slate-200 text-xs">Alterar PIN</button>
+                <button x-show="m.ativo" @click="ativarMotorista(m, false)" class="px-2 py-1 rounded bg-red-100 text-red-700 text-xs">Desativar</button>
+                <button x-show="!m.ativo" @click="ativarMotorista(m, true)" class="px-2 py-1 rounded bg-green-100 text-green-800 text-xs">Reativar</button>
+              </span>
+            </li>
+          </template>
+          <li x-show="!motoristas.lista.length" class="py-1.5 text-slate-500">Sem motoristas individuais (a usar o PIN geral, se definido).</li>
+        </ul>
+        <form @submit.prevent="criarMotorista()" class="flex flex-wrap gap-2">
+          <input x-model="motoristas.nome" placeholder="Nome" maxlength="40" class="border rounded px-2 py-1 text-sm flex-1 min-w-[8rem]">
+          <input x-model="motoristas.pin" placeholder="PIN (4-12)" maxlength="12" inputmode="numeric" class="border rounded px-2 py-1 text-sm w-28">
+          <button class="bg-blue-700 text-white text-sm px-3 py-1.5 rounded">Adicionar</button>
+        </form>
+      </div>
+
       <div class="bg-white rounded-xl shadow p-4">
-        <h2 class="font-bold mb-2">Exportar e cópias de segurança</h2>
-        <div class="flex flex-wrap gap-2">
-          <a :href="urlExcel()" class="bg-emerald-600 text-white text-sm px-3 py-1.5 rounded" x-text="'⬇ Excel · ' + periodoTexto()"></a>
-          <button @click="backup()" class="bg-slate-700 text-white text-sm px-3 py-1.5 rounded">💾 Backup agora</button>
+        <h2 class="font-bold mb-2">Exportar</h2>
+        <a :href="urlExcel()" class="inline-block bg-emerald-600 text-white text-sm px-3 py-1.5 rounded" x-text="'⬇ Excel · ' + periodoTexto()"></a>
+      </div>
+
+      <div class="bg-white rounded-xl shadow p-4" x-init="carregarBackups()">
+        <h2 class="font-bold mb-2">Cópias de Segurança (Backup &amp; Restauro)</h2>
+        <p class="text-xs text-slate-500 mb-2">O ZIP inclui a base de dados (cópia consistente, sem ficheiros temporários), os comprovativos e a chave de sessão.
+          Pasta externa (OneDrive/Drive): <code class="break-all" x-text="backups.pasta_externa"></code></p>
+        <div class="flex flex-wrap gap-2 mb-3">
+          <button @click="criarBackupZip()" :disabled="backups.a_trabalhar" class="bg-slate-700 text-white text-sm px-3 py-1.5 rounded disabled:opacity-50">💾 Backup Manual Agora</button>
+          <button @click="carregarBackups()" class="bg-slate-100 text-sm px-3 py-1.5 rounded">↻ Atualizar lista</button>
         </div>
-        <p class="text-xs text-slate-500 mt-2">É criado automaticamente um backup por dia na pasta <code>dados/backups</code> do PC servidor.
-          O backup completo (com as fotografias) para o OneDrive/Google Drive faz-se no ícone do KAVENTRA junto ao relógio → <b>Backup Manual Agora</b>.</p>
+        <div class="text-sm divide-y border rounded mb-3 max-h-60 overflow-y-auto">
+          <template x-for="b in backups.lista" :key="b.origem + b.nome">
+            <label class="flex items-center gap-2 p-2 cursor-pointer">
+              <input type="radio" name="backup_sel" :value="b.origem + '|' + b.nome" x-model="backups.selecionado">
+              <span class="flex-1 min-w-0">
+                <span class="block truncate" x-text="b.nome"></span>
+                <span class="block text-xs text-slate-500" x-text="new Date(b.data).toLocaleString('pt-PT') + ' · ' + (b.tamanho / 1048576).toFixed(1) + ' MB · ' + b.origem"></span>
+              </span>
+            </label>
+          </template>
+          <div x-show="!backups.lista.length" class="p-2 text-slate-500">Ainda não há backups .zip.</div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button @click="restaurarBackup()" :disabled="!backups.selecionado || backups.a_trabalhar" class="bg-red-600 text-white text-sm px-3 py-1.5 rounded disabled:opacity-40">Restaurar Cópia de Segurança</button>
+          <span class="text-xs text-slate-500">ou carregar um .zip:</span>
+          <input type="file" accept=".zip,application/zip" @change="restaurarBackupFicheiro($event)" class="text-sm max-w-full">
+        </div>
+        <p class="text-xs text-slate-500 mt-2">Antes de restaurar é criada automaticamente uma salvaguarda <code>pre_restore_*.db</code> em <code>dados/backups</code>.
+          É criado também um backup .db por dia automaticamente.</p>
       </div>
 
       <div class="bg-white rounded-xl shadow p-4">
@@ -976,6 +1092,7 @@
   <div class="bg-white w-full sm:max-w-lg max-h-[95vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl p-4" @click.outside="if (!qr.aberto) form.aberto = false">
     <div class="flex items-center mb-3">
       <h2 class="font-bold text-lg" x-text="(form.id ? 'Editar · ' : 'Novo · ') + TABELAS[form.tabela].nome"></h2>
+      <span x-show="form.id && form.registadoPor" class="ml-2 text-[10px] text-slate-400" x-text="'Registado por ' + form.registadoPor"></span>
       <button @click="form.aberto = false" class="ml-auto text-2xl leading-none text-slate-500">&times;</button>
     </div>
 

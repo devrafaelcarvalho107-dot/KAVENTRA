@@ -16,6 +16,8 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import auth
+from . import backup_zip
+from . import contabilidade
 from . import custos_fixos
 from . import database as db
 from . import demo
@@ -26,6 +28,7 @@ from . import importacao
 from . import manutencao
 from . import qr_at
 from . import relatorios as rel
+from . import saft
 from . import tunel
 from .calculos import (
     TAXA_IVA_PADRAO,
@@ -40,6 +43,7 @@ from .rede import ip_local
 STATIC_DIR = db.BASE_DIR / "static"
 EXTENSOES_COMPROVATIVO = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".heif", ".pdf"}
 MAX_UPLOAD = 20 * 1024 * 1024  # 20 MB
+MAX_SAFT = 50 * 1024 * 1024  # 50 MB
 UUID_VALIDO = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 CAMPOS_NUMERICOS = ("valor_sem_iva", "valor_final", "taxa_iva", "quantidade", "preco_base", "preco_acordado")
 
@@ -78,12 +82,14 @@ async def _controlo_acesso(request: Request, call_next):
     """Toda a API exige sessão, exceto login/health. O motorista só tem acesso a uma lista curta."""
     caminho = request.url.path
     if caminho.startswith("/api/") and caminho not in auth.ROTAS_PUBLICAS:
-        perfil = auth.perfil_do_pedido(request)
-        if perfil is None:
+        quem = auth.sessao_do_pedido(request)
+        if quem is None:
             return JSONResponse(status_code=401, content={"detail": "Sessão expirada. Entre de novo."})
+        perfil, utilizador = quem
         if perfil == "motorista" and not auth.motorista_pode(request.method, caminho):
             return JSONResponse(status_code=403, content={"detail": "Sem permissão para esta operação"})
         request.state.perfil = perfil
+        request.state.utilizador = utilizador
     resposta = await call_next(request)
     if caminho.startswith("/api/") and "cache-control" not in resposta.headers:
         resposta.headers["Cache-Control"] = "no-store"
@@ -92,6 +98,11 @@ async def _controlo_acesso(request: Request, call_next):
 
 def _perfil(request: Request) -> str:
     return getattr(request.state, "perfil", "admin")
+
+
+def _utilizador(request: Request) -> str:
+    """Nome de quem fez o pedido (Admin ou o motorista autenticado), para o campo registado_por."""
+    return getattr(request.state, "utilizador", None) or "Admin"
 
 
 @contextmanager
@@ -150,23 +161,28 @@ def health():
 
 @app.get("/api/sessao")
 def sessao(request: Request):
-    return {"auth_ativa": auth.ativa(), "perfil": auth.perfil_do_pedido(request)}
+    quem = auth.sessao_do_pedido(request)
+    resposta = {"auth_ativa": auth.ativa(), "perfil": quem[0] if quem else None}
+    if quem:
+        resposta["nome"] = quem[1]
+    return resposta
 
 
 @app.post("/api/login")
 def login(request: Request, dados: dict = Body(...)):
     if not auth.ativa():
-        return {"perfil": "admin", "auth_ativa": False}
+        return {"perfil": "admin", "nome": auth.NOME_ADMIN, "auth_ativa": False}
     origem = auth.origem_pedido(request)
     espera = auth.segundos_bloqueado(origem)
     if espera:
         raise HTTPException(429, f"Demasiadas tentativas. Tente de novo dentro de {espera // 60 + 1} min.")
-    perfil = auth.verificar_credencial(origem, str(dados.get("password") or ""))
-    if not perfil:
+    quem = auth.identificar_credencial(origem, str(dados.get("password") or ""))
+    if not quem:
         raise HTTPException(401, "Password ou PIN incorretos")
-    resposta = JSONResponse({"perfil": perfil, "auth_ativa": True})
+    perfil, nome = quem
+    resposta = JSONResponse({"perfil": perfil, "nome": nome, "auth_ativa": True})
     resposta.set_cookie(
-        auth.COOKIE, auth.emitir_token(perfil), max_age=auth.DURACAO_SESSAO, httponly=True,
+        auth.COOKIE, auth.emitir_token(perfil, nome), max_age=auth.DURACAO_SESSAO, httponly=True,
         samesite="lax", secure=auth.pedido_https(request), path="/",
     )
     return resposta
@@ -518,7 +534,8 @@ def criar_registo(tabela: str, request: Request, dados: dict = Body(...)):
         if uid and (existente := _por_uuid(con, tabela, uid)):
             return _ja_existe(existente, perfil)
         reg = preparar_registo(con, tabela, dados)
-        reg.update(client_uuid=uid, criado_por=perfil, criado_em=datetime.now().isoformat(timespec="seconds"))
+        reg.update(client_uuid=uid, criado_por=perfil, criado_em=datetime.now().isoformat(timespec="seconds"),
+                   registado_por=_utilizador(request))  # quem fez o lançamento (também na sincronização offline)
         cols = list(reg)
         try:
             cur = con.execute(
@@ -798,6 +815,15 @@ def exportar_excel(ano: int = Query(...), mes: int | None = None):
     )
 
 
+@app.get("/api/exportar/contabilidade")
+def exportar_contabilidade(ano: int = Query(...), mes: int | None = None):
+    """ZIP para o contabilista: Excel do período + comprovativos renomeados por categoria."""
+    with conexao() as con:
+        conteudo, nome = contabilidade.gerar_zip(con, ano, mes or None)
+    return Response(content=conteudo, media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{nome}"'})
+
+
 async def _ler_extrato(ficheiro: UploadFile) -> bytes:
     conteudo = await ficheiro.read(MAX_UPLOAD + 1)
     if len(conteudo) > MAX_UPLOAD:
@@ -910,6 +936,94 @@ async def importar_gasoleo(ficheiro: UploadFile = File(...)):
         return importacao.importar_gasoleo_csv(con, conteudo)
 
 
+# ---------------------------------------------------------------- motoristas (vários PINs)
+def _nome_motorista(valor) -> str:
+    nome = re.sub(r"\s+", " ", str(valor or "")).strip()
+    if not 1 <= len(nome) <= 40 or re.search(r"[\x00-\x1f,:|]", nome):
+        raise ValueError("O nome do motorista tem de ter 1 a 40 caracteres (sem vírgulas, dois pontos ou barras)")
+    return nome
+
+
+def _pin_valido(valor) -> str:
+    pin = str(valor or "").strip()
+    if not 4 <= len(pin) <= 12:
+        raise ValueError("O PIN tem de ter entre 4 e 12 caracteres")
+    return pin
+
+
+def _motoristas_listados(con: sqlite3.Connection) -> list[dict]:
+    lista = [{"id": None, "nome": n, "ativo": True, "origem": "env"} for n in auth.nomes_motoristas_env()]
+    for r in con.execute("SELECT id, nome, ativo FROM motoristas ORDER BY nome COLLATE NOCASE"):
+        lista.append({"id": r["id"], "nome": r["nome"], "ativo": bool(r["ativo"]), "origem": "bd"})
+    return lista
+
+
+@app.get("/api/motoristas")
+def listar_motoristas():
+    with conexao() as con:
+        return _motoristas_listados(con)
+
+
+@app.post("/api/motoristas", status_code=201)
+def criar_motorista(dados: dict = Body(...)):
+    nome, pin = _nome_motorista(dados.get("nome")), _pin_valido(dados.get("pin"))
+    with conexao() as con:
+        if nome.lower() in {n.lower() for n in auth.motoristas()} | {auth.NOME_ADMIN.lower()}:
+            raise ValueError("Já existe um motorista com esse nome")
+        if auth.pin_em_uso(pin):
+            raise ValueError("Esse PIN já está a ser usado. Escolha outro.")
+        con.execute("INSERT INTO motoristas (nome, pin_hash, criado_em) VALUES (?, ?, ?)",
+                    (nome, auth.hash_pin(pin), datetime.now().isoformat(timespec="seconds")))
+        return _motoristas_listados(con)
+
+
+@app.put("/api/motoristas/{id_}")
+def editar_motorista(id_: int, dados: dict = Body(...)):
+    with conexao() as con:
+        atual = con.execute("SELECT * FROM motoristas WHERE id = ?", (id_,)).fetchone()
+        if not atual:
+            raise HTTPException(404, "Motorista não encontrado")
+        if dados.get("pin") not in (None, ""):
+            pin = _pin_valido(dados["pin"])
+            if auth.pin_em_uso(pin, ignorar_nome=atual["nome"]):
+                raise ValueError("Esse PIN já está a ser usado. Escolha outro.")
+            con.execute("UPDATE motoristas SET pin_hash = ? WHERE id = ?", (auth.hash_pin(pin), id_))
+        if "ativo" in dados:
+            con.execute("UPDATE motoristas SET ativo = ? WHERE id = ?", (1 if dados["ativo"] else 0, id_))
+        return _motoristas_listados(con)
+
+
+@app.delete("/api/motoristas/{id_}")
+def desativar_motorista(id_: int):
+    """Desativa (a sessão deixa de funcionar); os lançamentos mantêm o nome em registado_por."""
+    with conexao() as con:
+        if not con.execute("SELECT 1 FROM motoristas WHERE id = ?", (id_,)).fetchone():
+            raise HTTPException(404, "Motorista não encontrado")
+        con.execute("UPDATE motoristas SET ativo = 0 WHERE id = ?", (id_,))
+        return _motoristas_listados(con)
+
+
+# ---------------------------------------------------------------- importação SAF-T (PT)
+@app.post("/api/faturacao/saft/analisar")
+async def analisar_saft(ficheiro: UploadFile = File(...)):
+    """Lê o XML SAF-T e devolve a previsão (nada é gravado)."""
+    conteudo = await ficheiro.read(MAX_SAFT + 1)
+    if len(conteudo) > MAX_SAFT:
+        raise HTTPException(413, "O ficheiro SAF-T excede 50 MB")
+    with conexao() as con:
+        return saft.analisar(con, conteudo)
+
+
+@app.post("/api/faturacao/saft/importar")
+def importar_saft(request: Request, dados: dict = Body(...)):
+    """Grava as faturas confirmadas na previsão (com a matrícula escolhida)."""
+    faturas = dados.get("faturas")
+    if not isinstance(faturas, list):
+        raise ValueError("Falta a lista de faturas")
+    with conexao() as con:
+        return saft.gravar(con, faturas, _utilizador(request))
+
+
 # ---------------------------------------------------------------- dados de exemplo e backups
 @app.get("/api/demo")
 def estado_demo():
@@ -938,6 +1052,42 @@ def backup_agora():
     return {"ficheiro": destino.name}
 
 
+@app.get("/api/backups")
+def listar_backups():
+    """Backups .zip (pasta local e pasta externa configurada), com data e tamanho."""
+    return {"pasta_externa": str(backup_zip.pasta_destino()), "backups": backup_zip.listar_zips()}
+
+
+@app.post("/api/backups/zip")
+def criar_backup_zip():
+    """Backup completo manual (BD via Connection.backup() + comprovativos + chave)."""
+    destino = backup_zip.criar_zip()
+    return {"ficheiro": destino.name, "pasta": str(destino.parent)}
+
+
+@app.post("/api/backups/restaurar")
+def restaurar_backup(dados: dict = Body(...)):
+    caminho = backup_zip.caminho_zip(str(dados.get("origem") or ""), str(dados.get("nome") or ""))
+    return backup_zip.restaurar_zip(caminho)
+
+
+@app.post("/api/backups/restaurar-ficheiro")
+async def restaurar_backup_ficheiro(ficheiro: UploadFile = File(...)):
+    """Restauro a partir de um .zip carregado pelo utilizador (ex.: copiado do OneDrive)."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        destino = Path(tmp) / "upload.zip"
+        total = 0
+        with open(destino, "wb") as f:
+            while bloco := await ficheiro.read(1024 * 1024):
+                total += len(bloco)
+                if total > backup_zip.MAX_ZIP_RESTAURO:
+                    raise HTTPException(413, "O ficheiro é demasiado grande")
+                f.write(bloco)
+        return await asyncio.to_thread(backup_zip.restaurar_zip, destino)
+
+
 # ---------------------------------------------------------------- frontend (tem de ficar no fim)
 if STATIC_DIR.is_dir():
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static_prefixo")  # /static/vendor/... (bibliotecas locais)
     app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")

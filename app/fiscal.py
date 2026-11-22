@@ -17,6 +17,7 @@ DERRAMA_MAXIMA = 1.5
 ESTADOS_SEM_FATURA = ("Pedir 2ª Via", "Sem Fatura")
 TRIMESTRES = {1: (1, 3), 2: (4, 6), 3: (7, 9), 4: (10, 12)}
 DIAS_AVISO_IUC = 30
+LIGEIRO_PASSAGEIROS = "Ligeiro de Passageiros"
 
 
 # ---------------------------------------------------------------- configurações
@@ -179,13 +180,49 @@ def irc_anual(con: sqlite3.Connection, ano: int) -> dict:
     ).fetchone()[0]
     cfg = ler_configuracoes(con)
     est = estimativa_irc(somas["faturacao"] - gastos, cfg["taxa_irc_pme"], cfg["taxa_irc_normal"], cfg["derrama"])
+    ta = tributacao_autonoma(con, ini, fim, cfg["taxa_tributacao_autonoma"])
+    est["reserva_irc_base"] = est["reserva_irc"]
+    if ta["aplicavel"]:
+        # A tributação autónoma é devida mesmo com lucro nulo ou negativo
+        est["reserva_irc"] = arred(est["reserva_irc"] + ta["valor"])
+        est["lucro_liquido"] = arred(est["lucro"] - est["reserva_irc"])
+        est["taxa_efetiva"] = arred(est["reserva_irc"] / est["lucro"] * 100, 2) if est["lucro"] > 0 else 0.0
     return {
         "ano": int(ano),
         "faturacao": arred(somas["faturacao"]),
         "gastos": gastos,
         "iuc_pago": arred(iuc_pago),
         "configuracoes": cfg,
+        "tributacao_autonoma": ta,
         **est,
+    }
+
+
+def tributacao_autonoma(con: sqlite3.Connection, ini: str, fim: str, taxa: float) -> dict:
+    """Estimativa de tributação autónoma sobre as despesas S/IVA das viaturas ligeiras de passageiros ativas.
+
+    Só é aplicável se existir pelo menos uma viatura ativa deste tipo com despesas no período; caso contrário
+    devolve `aplicavel: False` e a interface não mostra nada."""
+    por_viatura = []
+    for v in con.execute(
+            "SELECT matricula FROM viaturas WHERE ativa = 1 AND tipo_viatura = ? ORDER BY matricula",
+            (LIGEIRO_PASSAGEIROS,)).fetchall():
+        total = 0.0
+        for t in db.TABELAS_REGISTOS:
+            if t == "faturacao":
+                continue
+            total += con.execute(
+                f"SELECT COALESCE(SUM(valor_sem_iva), 0) FROM {t} WHERE matricula = ? AND data BETWEEN ? AND ?",
+                (v["matricula"], ini, fim)).fetchone()[0]
+        if total > 0:
+            por_viatura.append({"matricula": v["matricula"], "despesas": arred(total)})
+    base = arred(sum(i["despesas"] for i in por_viatura))
+    return {
+        "aplicavel": bool(por_viatura),
+        "taxa": taxa,
+        "base": base,
+        "valor": arred(base * taxa / 100) if por_viatura else 0.0,
+        "viaturas": por_viatura,
     }
 
 

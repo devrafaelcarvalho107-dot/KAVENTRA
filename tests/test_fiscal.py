@@ -97,7 +97,7 @@ def test_irc_anual_usa_configuracoes_e_inclui_iuc_pago(cliente):
 
     assert cliente.put("/api/configuracoes", json={"derrama": 2}).status_code == 400   # máx. 1,5 %
     cfg = cliente.put("/api/configuracoes", json={"derrama": "1,5"}).json()
-    assert cfg == {"taxa_irc_pme": 15.0, "taxa_irc_normal": 19.0, "derrama": 1.5}
+    assert cfg == {"taxa_irc_pme": 15.0, "taxa_irc_normal": 19.0, "derrama": 1.5, "taxa_tributacao_autonoma": 10.0}
 
     irc = cliente.get("/api/impostos/irc", params={"ano": ANO}).json()
     assert irc["gastos"] == 6_000.0 and irc["iuc_pago"] == 1_000.0
@@ -284,6 +284,6 @@ def test_migracao_de_base_antiga_mantem_dados(tmp_path):
         assert con.execute("SELECT valor_final FROM gasoleo").fetchone()[0] == 123
         tabelas = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         assert {"iuc_registos", "configuracoes"} <= tabelas
-        assert fiscal.ler_configuracoes(con) == {"taxa_irc_pme": 15.0, "taxa_irc_normal": 19.0, "derrama": 0.0}
+        assert fiscal.ler_configuracoes(con) == {"taxa_irc_pme": 15.0, "taxa_irc_normal": 19.0, "derrama": 0.0, "taxa_tributacao_autonoma": 10.0}
     finally:
         con.close()

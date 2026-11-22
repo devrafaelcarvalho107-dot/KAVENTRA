@@ -77,7 +77,7 @@ const TIPOS_QR = ["gasoleo", "oficina", "outros_gastos"];
 const FILTROS_COBRANCA = [
   { v: "", n: "Todas" }, { v: "Pendentes", n: "Pendentes" }, { v: "Vencidas", n: "Vencidas" }, { v: "Pagas", n: "Pagas" },
 ];
-const JSQR_URL = "https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js";
+const JSQR_URL = "/static/vendor/jsQR.js";
 const TABS_MOTORISTA = [{ id: "meus", nome: "Os meus registos" }];
 const TABS = [
   { id: "dashboard", nome: "Resultados", icone: "📊" },
@@ -444,7 +444,7 @@ window.kaventra = function () {
       try {
         const r = await api("/api/login", json("POST", { password: this.login.password }));
         this.login.password = "";
-        this.sessao = { verificada: true, auth_ativa: r.auth_ativa, perfil: r.perfil };
+        this.sessao = { verificada: true, auth_ativa: r.auth_ativa, perfil: r.perfil, nome: r.nome };
         gravarLocal("kaventra.perfil", r.perfil);
         await this.entrarNaApp();
       } catch (e) {
@@ -502,6 +502,7 @@ window.kaventra = function () {
       return "text-slate-500";
     },
     periodoTexto() { return this.mes ? `${MESES[Number(this.mes) - 1]} ${this.ano}` : `Ano Completo ${this.ano}`; },
+    urlContabilidade() { return `/api/exportar/contabilidade?ano=${this.ano}` + (this.mes ? `&mes=${this.mes}` : ""); },
     urlExcel() { return `/api/exportar/excel?ano=${this.ano}` + (this.mes ? `&mes=${this.mes}` : ""); },
     paramsPeriodo() { const p = new URLSearchParams({ ano: this.ano }); if (this.mes) p.set("mes", this.mes); return p; },
     avisar(texto, erro = false) {
@@ -768,6 +769,7 @@ window.kaventra = function () {
       this.form.taxaModo = taxa === 23 ? "23" : taxa === 0 ? "0" : "manual";
       this.form.taxaManual = this.form.taxaModo === "manual" ? String(taxa).replace(".", ",") : "";
       this.form.comprovativoAtual = r.comprovativo_path || null;
+      this.form.registadoPor = r.registado_por || null;
       this.form.aberto = true;
       this.prepararPlanos();
     },
@@ -1281,6 +1283,7 @@ window.kaventra = function () {
         taxa_irc_pme: String(c.taxa_irc_pme).replace(".", ","),
         taxa_irc_normal: String(c.taxa_irc_normal).replace(".", ","),
         derrama: String(c.derrama).replace(".", ","),
+        taxa_tributacao_autonoma: String(c.taxa_tributacao_autonoma).replace(".", ","),
       };
     },
 
@@ -1576,6 +1579,115 @@ window.kaventra = function () {
         const r = await api("/api/backup", { method: "POST" });
         this.avisar("Backup criado: " + r.ficheiro);
       } catch (e) { this.erro(e); }
+    },
+
+    saft: { previsao: null, a_trabalhar: false },
+
+    async analisarSaft(ev) {
+      const f = ev.target.files[0];
+      ev.target.value = "";
+      if (!f) return;
+      this.saft.a_trabalhar = true;
+      try {
+        const fd = new FormData();
+        fd.append("ficheiro", f);
+        this.saft.previsao = await api("/api/faturacao/saft/analisar", { method: "POST", body: fd });
+        const r = this.saft.previsao.resumo;
+        if (!r.novas) this.avisar("Nenhuma fatura nova no ficheiro (" + r.duplicadas + " já importadas).");
+      } catch (e) { this.erro(e); }
+      this.saft.a_trabalhar = false;
+    },
+
+    async importarSaft() {
+      const faturas = (this.saft.previsao?.faturas || []).filter(f => f.estado === "nova");
+      if (!faturas.length) { this.saft.previsao = null; return; }
+      this.saft.a_trabalhar = true;
+      try {
+        const r = await api("/api/faturacao/saft/importar", json("POST", { faturas }));
+        this.saft.previsao = null;
+        this.avisar(r.importadas + " fatura(s) importada(s)" + (r.duplicadas ? " · " + r.duplicadas + " duplicada(s)" : "")
+          + (r.ignoradas_sem_matricula ? " · " + r.ignoradas_sem_matricula + " sem matrícula" : ""));
+        await this.recarregarTudo();
+      } catch (e) { this.erro(e); }
+      this.saft.a_trabalhar = false;
+    },
+
+    motoristas: { lista: [], nome: "", pin: "" },
+
+    async carregarMotoristas() {
+      try { this.motoristas.lista = await api("/api/motoristas"); } catch (e) { this.erro(e); }
+    },
+    async criarMotorista() {
+      try {
+        this.motoristas.lista = await api("/api/motoristas", json("POST", { nome: this.motoristas.nome, pin: this.motoristas.pin }));
+        this.motoristas.nome = ""; this.motoristas.pin = "";
+        this.avisar("Motorista adicionado");
+      } catch (e) { this.erro(e); }
+    },
+    async mudarPinMotorista(m) {
+      const pin = prompt("Novo PIN para " + m.nome + " (4 a 12 caracteres):");
+      if (!pin) return;
+      try {
+        this.motoristas.lista = await api("/api/motoristas/" + m.id, json("PUT", { pin }));
+        this.avisar("PIN alterado");
+      } catch (e) { this.erro(e); }
+    },
+    async ativarMotorista(m, ativo) {
+      try { this.motoristas.lista = await api("/api/motoristas/" + m.id, json("PUT", { ativo })); } catch (e) { this.erro(e); }
+    },
+
+    backups: { lista: [], pasta_externa: "", selecionado: "", a_trabalhar: false },
+
+    async carregarBackups() {
+      try {
+        const r = await api("/api/backups");
+        this.backups.lista = r.backups;
+        this.backups.pasta_externa = r.pasta_externa;
+        if (!r.backups.some(b => b.origem + "|" + b.nome === this.backups.selecionado)) this.backups.selecionado = "";
+      } catch (e) { this.erro(e); }
+    },
+
+    async criarBackupZip() {
+      this.backups.a_trabalhar = true;
+      try {
+        const r = await api("/api/backups/zip", { method: "POST" });
+        this.avisar("Backup criado: " + r.ficheiro);
+        await this.carregarBackups();
+      } catch (e) { this.erro(e); }
+      this.backups.a_trabalhar = false;
+    },
+
+    _aposRestauro(r) {
+      this.avisar("Restaurado: " + r.restaurado + (r.salvaguarda ? " · salvaguarda " + r.salvaguarda : ""));
+      return this.recarregarTudo();
+    },
+
+    async restaurarBackup() {
+      const sel = this.backups.selecionado;
+      if (!sel) return;
+      const [origem, nome] = sel.split("|");
+      if (!confirm("Restaurar " + nome + "?\n\nOs dados atuais são substituídos (fica uma salvaguarda pre_restore_*.db).")) return;
+      this.backups.a_trabalhar = true;
+      try {
+        const r = await api("/api/backups/restaurar", json("POST", { origem, nome }));
+        await this._aposRestauro(r);
+      } catch (e) { this.erro(e); }
+      this.backups.a_trabalhar = false;
+    },
+
+    async restaurarBackupFicheiro(ev) {
+      const f = ev.target.files[0];
+      ev.target.value = "";
+      if (!f) return;
+      if (!confirm("Restaurar a partir de " + f.name + "?\n\nOs dados atuais são substituídos (fica uma salvaguarda pre_restore_*.db).")) return;
+      this.backups.a_trabalhar = true;
+      try {
+        const fd = new FormData();
+        fd.append("ficheiro", f);
+        const r = await api("/api/backups/restaurar-ficheiro", { method: "POST", body: fd });
+        await this._aposRestauro(r);
+      } catch (e) { this.erro(e); }
+      this.backups.a_trabalhar = false;
     },
   };
 };

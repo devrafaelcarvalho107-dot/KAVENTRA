@@ -22,7 +22,14 @@ Funciona como aplicação web (PWA) servida a partir de um PC da empresa, que fi
 - **Manutenção preventiva**: planos por viatura (ex.: óleo a cada 30 000 km) com os **km restantes** calculados a partir da última leitura de km. Alerta amarelo a 2 500 km ou menos e vermelho quando passa o limite, nos Resultados e nos cartões da Frota. Ao gravar uma fatura de oficina com km pode marcar **"Atualizar plano de manutenção com esta quilometragem"**.
 - **Exportação para Excel**: 9 folhas (Resultados, GASOLEO, OFICINA, FATURACAO com estado do pagamento e vencimento, OUTROS_GASTOS, IUC, IMPOSTOS, MANUTENCAO, CUSTOS_FIXOS) com fórmulas dinâmicas (SUMIFS).
 - **Importação de CSV** do cartão de frota em Definições, com cabeçalho `Matrícula;DATA;Produto;Km;Quantidade;Valor S/IVA;Valor Final;Iva;Pr. Base;Pr. Acordado`. Os duplicados são ignorados e as viaturas novas são criadas automaticamente.
-- **Backups**: diário automático em `dados/backups/` e backup manual completo (base de dados + fotografias) num ZIP, para uma pasta à escolha (ex.: OneDrive).
+- **Backups**: diário automático em `dados/backups/` e backup manual completo (base de dados + fotografias + chave de sessões) num ZIP, para uma pasta à escolha (ex.: OneDrive). A cópia usa a API de backup do SQLite, por isso é consistente mesmo com o servidor a trabalhar (modo WAL).
+- **Restauro seguro** em Definições → Cópias de segurança: escolhe um backup da lista ou carrega um ZIP. Antes de substituir os dados cria sempre `dados/backups/pre_restore_*.db`, para poder voltar atrás.
+- **Importar SAF-T (XML)** em Faturação: lê as faturas emitidas do ficheiro SAF-T (PT), ignora anuladas e notas de crédito, deteta a matrícula na descrição (editável na pré-visualização) e não duplica ao reimportar.
+- **Pacote Contabilidade (.zip)** em Resultados: o Excel do período e os comprovativos organizados em `Comprovativos/<Categoria>/AAAA-MM-DD_MATRICULA_Categoria_ValorSemIVA_EUR.ext`, pronto para enviar ao contabilista.
+- **Auditoria ISP** em Despesas: etiqueta "Faltam dados ISP" nos gasóleos de pesados de mercadorias sem km ou sem fatura/comprovativo.
+- **Rastreabilidade**: cada registo guarda quem o criou ("Registado por"). Cada motorista pode ter o seu PIN (Definições → Motoristas, ou `KAVENTRA_DRIVER_PINS=PIN:Nome,PIN:Nome` no `.env`).
+- **Tributação autónoma** em Impostos: estimativa (10 % por omissão, editável) sobre as despesas dos ligeiros de passageiros, somada à reserva de IRC.
+- **Funciona offline e sem serviços externos**: as bibliotecas (Alpine, Tailwind, Chart.js, jsQR) estão em `static/vendor/`.
 - **Dados de exemplo** que se carregam e limpam com um botão, sem mexer nos dados reais.
 
 ## Instalação (PC servidor, Windows)
@@ -131,7 +138,7 @@ Tudo fica **apenas no PC servidor**, na pasta `dados/`:
 
 A pasta `dados/`, o `.env` e `bin/` estão no `.gitignore`. Os dados financeiros e as fotografias das faturas **nunca são enviados para o GitHub**. Mantenha o repositório **privado**.
 
-Para restaurar: pare o servidor (ícone → Sair), extraia o ZIP do backup para a pasta do KAVENTRA (substitui `dados/transportes.db` e `dados/comprovativos/`) ou copie um ficheiro de `dados/backups/` para `dados/transportes.db`, e arranque de novo.
+Para restaurar, o caminho recomendado é Definições → Cópias de segurança (com o servidor a funcionar; fica uma salvaguarda `pre_restore_*.db`). Em alternativa, com o servidor parado (ícone → Sair), extraia o ZIP para a pasta do KAVENTRA e apague `dados/transportes.db-wal` e `dados/transportes.db-shm` se existirem, ou copie um ficheiro de `dados/backups/` para `dados/transportes.db`, e arranque de novo.
 
 ## Regras de cálculo
 
@@ -143,7 +150,7 @@ Para restaurar: pare o servidor (ícone → Sair), extraia o ZIP do backup para 
 - **Alertas**: datas de validade (Seguro, IPO, IUC, Tacógrafo) das viaturas ativas, expiradas ou a vencer nos próximos 30 dias. Edite-as em Definições → Viaturas → Editar.
 - **Tipo de viatura** (Definições → Viaturas → Editar): Pesado de Mercadorias, Ligeiro de Mercadorias e Reboque deduzem 100 % do IVA do gasóleo; Ligeiro de Passageiros deduz 50 %.
 - **IVA a entregar** = IVA liquidado na faturação − IVA dedutível confirmado. O IVA de despesas em "Pedir 2ª Via" ou "Sem Fatura" fica retido (não dedutível) até a fatura ser confirmada no e-Fatura. Saldo negativo = crédito de IVA a recuperar.
-- **IRC estimado**: Lucro = Faturação S/IVA − todos os gastos S/IVA (incluindo o IUC pago). Taxa PME (15 %) sobre os primeiros 50 000 € e taxa normal (19 %) sobre o excedente, mais derrama municipal (0 a 1,5 %) sobre o lucro; lucro ≤ 0 não tem IRC. É uma estimativa de gestão: amortizações, salários, tributações autónomas e outros ajustamentos ficam para o contabilista.
+- **IRC estimado**: Lucro = Faturação S/IVA − todos os gastos S/IVA (incluindo o IUC pago). Taxa PME (15 %) sobre os primeiros 50 000 € e taxa normal (19 %) sobre o excedente, mais derrama municipal (0 a 1,5 %) sobre o lucro; lucro ≤ 0 não tem IRC. É uma estimativa de gestão: a tributação autónoma dos ligeiros de passageiros é estimada à parte e somada à reserva; amortizações, salários e outros ajustamentos ficam para o contabilista.
 - A matrícula **GERAL** serve para despesas da empresa sem viatura (contabilidade, etc.) e só pode ser usada em Outros Gastos.
 - **Regime de IVA dos custos fixos** (por omissão, alterável): isentos/não sujeitos (0 %) — Salários / Ordenados, Segurança Social (TSU), Crédito / Financiamento Viatura e Seguro Frota; sujeitos a 23 % — Leasing / ALD Viatura, Instalações / Escritório e Outros Fixos. Nos isentos grava-se valor S/ IVA = valor final. A antiga categoria "Leasing / Crédito Viatura" continua válida nos registos existentes (aparece como "antiga"), mas os custos novos usam as duas categorias separadas.
 - **Custos fixos**: entram em Outros Gastos no dia escolhido de cada mês (1 a 28), desde o mês de início e nunca em meses futuros. Cada mês fica ligado ao custo fixo (`custo_fixo_id` + `periodo_ref`), por isso abrir o Painel várias vezes não cria duplicados. Alterar o valor de um custo fixo só afeta os meses ainda não lançados. Os custos da matrícula GERAL entram no **€/km global** do Painel ("Incl. custos gerais"), mas não no €/km de cada viatura.
@@ -155,6 +162,8 @@ Para restaurar: pare o servidor (ícone → Sair), extraia o ZIP do backup para 
 ```powershell
 .\venv\Scripts\python.exe -m pytest -q
 ```
+
+Da v5: `tests/test_v5.py` (backup e restauro com WAL, SAF-T, pacote do contabilista, auditoria ISP, vários PINs e "Registado por", tributação autónoma, ficheiros em `vendor/`).
 
 Os testes usam uma base de dados temporária e nunca tocam na pasta `dados/` nem no `.env`. Cobrem cálculos de IVA, permissões por perfil, idempotência (`client_uuid`), €/km, alertas de prazos, o backup ZIP e o módulo fiscal: exclusão do IVA retido, dedução de 50 % nos ligeiros de passageiros, crédito de IVA, IRC abaixo e acima de 50 000 € com derrama, sincronização do IUC pago com Outros Gastos, geração do calendário, estados em atraso, comprovativos, folhas IUC/IMPOSTOS do Excel e migração de bases de dados antigas.
 

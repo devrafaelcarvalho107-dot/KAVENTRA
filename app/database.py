@@ -67,6 +67,7 @@ CONFIG_PADRAO = {
     "taxa_irc_pme": "15.0",     # IRC PME até 50 000 €
     "taxa_irc_normal": "19.0",  # IRC acima de 50 000 €
     "derrama": "0.0",           # Derrama municipal (máx. 1,5 %)
+    "taxa_tributacao_autonoma": "10.0",  # Tributação autónoma: ligeiros de passageiros (taxa de gestão)
 }
 
 # Colunas acrescentadas depois da 1.ª versão (bases de dados antigas são migradas no arranque)
@@ -93,8 +94,16 @@ COLUNAS_V4 = {
     "oficina": {"km": "INTEGER CHECK (km IS NULL OR km >= 0)", "import_hash": "TEXT",
                 "nif_emitente": "TEXT", "documento_ref": "TEXT"},
 }
-for _t, _cols in COLUNAS_V4.items():
-    COLUNAS_NOVAS.setdefault(_t, {}).update(_cols)
+# v5: rastreabilidade (quem registou) e importação SAF-T (idempotência por import_hash na faturação)
+COLUNAS_V5 = {
+    "gasoleo": {"registado_por": "TEXT DEFAULT 'Admin'"},
+    "oficina": {"registado_por": "TEXT DEFAULT 'Admin'"},
+    "outros_gastos": {"registado_por": "TEXT DEFAULT 'Admin'"},
+    "faturacao": {"registado_por": "TEXT DEFAULT 'Admin'", "import_hash": "TEXT", "nif_cliente": "TEXT"},
+}
+for _d in (COLUNAS_V4, COLUNAS_V5):
+    for _t, _cols in _d.items():
+        COLUNAS_NOVAS.setdefault(_t, {}).update(_cols)
 
 
 def _lista_sql(valores: tuple[str, ...]) -> str:
@@ -183,6 +192,14 @@ CREATE TABLE IF NOT EXISTS iuc_registos (
     comprovativo_path TEXT,
     outro_gasto_id    INTEGER REFERENCES outros_gastos(id) ON DELETE SET NULL,
     UNIQUE (matricula, ano, prestacao)
+);
+
+CREATE TABLE IF NOT EXISTS motoristas (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    nome      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    pin_hash  TEXT NOT NULL,
+    ativo     INTEGER NOT NULL DEFAULT 1,
+    criado_em TEXT
 );
 
 CREATE TABLE IF NOT EXISTS custos_fixos (
@@ -331,7 +348,7 @@ def migrar(con: sqlite3.Connection) -> None:
         )
     _alargar_categorias(con, "outros_gastos", CATEGORIAS_OUTROS_BD)
     _alargar_categorias(con, "custos_fixos", CATEGORIAS_FIXOS_BD)
-    for tabela in ("gasoleo", "oficina", "outros_gastos"):
+    for tabela in ("gasoleo", "oficina", "outros_gastos", "faturacao"):
         con.execute(
             f"CREATE UNIQUE INDEX IF NOT EXISTS ux_{tabela}_import_hash "
             f"ON {tabela}(import_hash) WHERE import_hash IS NOT NULL"
