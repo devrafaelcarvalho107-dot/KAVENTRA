@@ -14,7 +14,7 @@ from . import database as db
 
 LIMITE_DETALHES = 4000
 ACOES = ("CRIAR", "EDITAR", "APAGAR", "RESTAURAR_BACKUP", "CRIAR_BACKUP", "IMPORTAR", "ALTERAR_CREDENCIAL",
-         "ALTERAR_VIATURAS", "ATIVAR", "DESATIVAR", "TERMINAR_SESSOES", "LOGIN", "LOGIN_FALHADO", "ACESSO_NEGADO")
+         "ALTERAR_VIATURAS", "ATIVAR", "DESATIVAR", "TERMINAR_SESSOES", "LOGIN", "LOGIN_FALHADO", "ACESSO_NEGADO", "ZERAR_SISTEMA")
 
 # Pedidos que apenas analisam/calculam (nada é gravado): não entram no registo
 SEM_REGISTO = re.compile(r"^/api/(importar/extrato/analisar|faturacao/saft/analisar|qr-at/interpretar)$")
@@ -75,6 +75,10 @@ def alvo_do_caminho(caminho: str) -> tuple[str | None, str | None]:
 def acao_do_pedido(metodo: str, caminho: str) -> str:
     if caminho.startswith("/api/backups/restaurar"):
         return "RESTAURAR_BACKUP"
+    if caminho == "/api/sistema/zerar":
+        return "ZERAR_SISTEMA"
+    if caminho == "/api/faturacao/pagar-todas":
+        return "EDITAR"
     if caminho in ("/api/backup", "/api/backups/zip"):
         return "CRIAR_BACKUP"
     if caminho.startswith("/api/importar/") or caminho == "/api/faturacao/saft/importar":

@@ -30,6 +30,9 @@ KAVENTRA_PUBLIC_URL=
 
 # Pasta onde o "Backup Manual Agora" grava o ZIP (ex.: uma pasta do OneDrive ou Google Drive)
 KAVENTRA_BACKUP_DIR=
+
+# Password de limpeza total ("Apagar Todos os Dados" em Definições). Vazia = função desativada
+KAVENTRA_RESET_PASSWORD=
 """
 
 

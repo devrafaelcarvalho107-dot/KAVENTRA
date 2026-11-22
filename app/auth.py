@@ -55,6 +55,7 @@ ESCRITA_CONTABILIDADE = (
     ("POST", re.compile(r"^/api/importar/extrato/(analisar|confirmar)$")),
     ("POST", re.compile(r"^/api/faturacao/saft/(analisar|importar)$")),
     ("POST", re.compile(r"^/api/faturacao/\d+/pagar$")),
+    ("POST", re.compile(r"^/api/faturacao/pagar-todas$")),
     ("POST", re.compile(r"^/api/registos/(oficina|outros_gastos)/\d+/comprovativo$")),
     ("PUT", re.compile(r"^/api/registos/(oficina|outros_gastos)/\d+$")),  # só o estado e-Fatura (ver main.py)
 )

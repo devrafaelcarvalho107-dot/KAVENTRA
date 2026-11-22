@@ -31,6 +31,7 @@ from . import qr_at
 from . import relatorios as rel
 from . import saft
 from . import tunel
+from . import zerar
 from .calculos import (
     TAXA_IVA_PADRAO,
     completar_valores,
@@ -723,6 +724,31 @@ def marcar_paga(id_: int, dados: dict | None = Body(None)):
         return rel._cobranca(_obter(con, "faturacao", id_), date.today())
 
 
+@app.post("/api/faturacao/pagar-todas")
+def marcar_todas_pagas(request: Request, dados: dict = Body(...)):
+    """Confirmar Todos os Pagamentos: marca como Paga toda a fatura Pendente/Vencida do período (por data de
+    emissão; mês vazio = ano inteiro; matrícula opcional). Fica registado em `auditoria_log`."""
+    ano = int(dados.get("ano") or date.today().year)
+    mes = int(dados["mes"]) if dados.get("mes") else None
+    ini, fim = rel.periodo(ano, mes)
+    matricula = db.normalizar_matricula(dados.get("matricula")) if dados.get("matricula") else None
+    hoje = date.today().isoformat()
+    sql = "FROM faturacao WHERE estado_pagamento != 'Paga' AND data BETWEEN ? AND ?"
+    args: list = [ini, fim]
+    if matricula:
+        sql += " AND matricula = ?"
+        args.append(matricula)
+    with conexao() as con:
+        alvo = con.execute(f"SELECT id, valor_final {sql}", args).fetchall()
+        con.execute(f"UPDATE faturacao SET estado_pagamento = 'Paga', data_recebimento = ?, demo = 0 "
+                    f"WHERE id IN (SELECT id {sql})", [hoje, *args])
+        total = round(sum(r["valor_final"] or 0 for r in alvo), 2)
+        _anotar(request, acao="EDITAR", tabela="faturacao",
+                detalhes={"pagar_todas": len(alvo), "valor_total": total, "ano": ano, "mes": mes,
+                          "matricula": matricula, "ids": [r["id"] for r in alvo][:200]})
+        return {"marcadas": len(alvo), "valor_total": total, "ano": ano, "mes": mes}
+
+
 @app.post("/api/qr-at/interpretar")
 def interpretar_qr(dados: dict = Body(...)):
     return qr_at.interpretar(str(dados.get("texto") or ""))
@@ -997,21 +1023,21 @@ def _mapa_json(mapeamento: str | None) -> dict | None:
 @app.post("/api/importar/extrato/analisar")
 async def analisar_extrato(ficheiro: UploadFile = File(...), tipo: str = Form(...),
                            destino: str | None = Form(None), categoria: str | None = Form(None),
-                           mapeamento: str | None = Form(None)):
+                           mapeamento: str | None = Form(None), atribuicoes: str | None = Form(None)):
     conteudo = await _ler_extrato(ficheiro)
     with conexao() as con:
         return extratos.processar(con, conteudo, ficheiro.filename or "", tipo, _mapa_json(mapeamento),
-                                  destino, categoria, gravar=False)
+                                  destino, categoria, gravar=False, atribuicoes=_mapa_json(atribuicoes))
 
 
 @app.post("/api/importar/extrato/confirmar")
 async def confirmar_extrato(ficheiro: UploadFile = File(...), tipo: str = Form(...),
                             mapeamento: str = Form(...), destino: str | None = Form(None),
-                            categoria: str | None = Form(None)):
+                            categoria: str | None = Form(None), atribuicoes: str | None = Form(None)):
     conteudo = await _ler_extrato(ficheiro)
     with conexao() as con:
         r = extratos.processar(con, conteudo, ficheiro.filename or "", tipo, _mapa_json(mapeamento),
-                               destino, categoria, gravar=True)
+                               destino, categoria, gravar=True, atribuicoes=_mapa_json(atribuicoes))
         if r["em_falta"]:
             raise ValueError("Faltam colunas obrigatórias: " + ", ".join(r["em_falta"]))
         return r
@@ -1265,7 +1291,7 @@ def importar_saft(request: Request, dados: dict = Body(...)):
     if not isinstance(faturas, list):
         raise ValueError("Falta a lista de faturas")
     with conexao() as con:
-        return saft.gravar(con, faturas, _utilizador(request))
+        return saft.gravar(con, faturas, _utilizador(request), marcar_pagas=bool(dados.get("marcar_pagas")))
 
 
 # ---------------------------------------------------------------- dados de exemplo e backups
@@ -1329,6 +1355,26 @@ async def restaurar_backup_ficheiro(ficheiro: UploadFile = File(...)):
                     raise HTTPException(413, "O ficheiro é demasiado grande")
                 f.write(bloco)
         return await asyncio.to_thread(backup_zip.restaurar_zip, destino)
+
+
+@app.post("/api/sistema/zerar")
+def zerar_sistema(request: Request, dados: dict = Body(...)):
+    """Apaga todos os dados operacionais (só administrador). Exige a password de limpeza (.env) e a palavra
+    ZERAR; faz antes um backup `pre_zerar_*.db`. Mantém utilizadores, configurações e auditoria."""
+    if not zerar.password_valida(str(dados.get("password") or "")):
+        auditoria.registar(_utilizador(request), getattr(request.state, "perfil", None), "ACESSO_NEGADO",
+                           detalhes={"zerar_sistema": "password de limpeza inválida ou não configurada"},
+                           ip=request.client.host if request.client else None)
+        raise HTTPException(403, "Password de limpeza inválida ou não configurada")
+    if str(dados.get("confirmacao") or "").strip() != zerar.CONFIRMACAO:
+        raise ValueError(f"Escreva {zerar.CONFIRMACAO} para confirmar")
+    backup = zerar.backup_antes_de_zerar()
+    with conexao() as con:
+        apagados = zerar.zerar(con)
+    ficheiros = zerar.apagar_comprovativos()
+    _anotar(request, acao="ZERAR_SISTEMA", detalhes={"backup": backup.name, "registos_apagados": apagados,
+                                                      "comprovativos_apagados": ficheiros})
+    return {"backup": backup.name, "apagados": apagados, "comprovativos": ficheiros}
 
 
 # ---------------------------------------------------------------- frontend (tem de ficar no fim)

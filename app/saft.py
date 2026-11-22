@@ -165,9 +165,11 @@ def analisar(con: sqlite3.Connection, conteudo: bytes) -> dict:
             "viaturas": sorted(conhecidas.values())}
 
 
-def gravar(con: sqlite3.Connection, faturas: list[dict], utilizador: str = "Admin") -> dict:
+def gravar(con: sqlite3.Connection, faturas: list[dict], utilizador: str = "Admin",
+           marcar_pagas: bool = False) -> dict:
     """Grava as faturas confirmadas. Sem matrícula válida da frota, a fatura fica em GERAL (sem viatura
-    específica: serviço a vários camiões ou a todo o cliente). Duplicados são ignorados."""
+    específica: serviço a vários camiões ou a todo o cliente). Duplicados são ignorados. Com `marcar_pagas`
+    entram como Paga (data de recebimento = data da fatura, para ficarem no mês a que pertencem)."""
     importadas = duplicadas = sem_viatura = 0
     erros = []
     agora = datetime.now().isoformat(timespec="seconds")
@@ -191,7 +193,9 @@ def gravar(con: sqlite3.Connection, faturas: list[dict], utilizador: str = "Admi
                 "descricao": (str(f.get("descricao") or "").strip()[:300] or None), "num_fatura": numero,
                 "valor_sem_iva": arred(sem, 2), "taxa_iva": taxa, "valor_iva": arred(iva, 2),
                 "valor_final": arred(fin, 2), "prazo_dias": db.PRAZO_PAGAMENTO_PADRAO,
-                "data_vencimento": rel.vencimento(data, db.PRAZO_PAGAMENTO_PADRAO), "estado_pagamento": "Pendente",
+                "data_vencimento": rel.vencimento(data, db.PRAZO_PAGAMENTO_PADRAO),
+                "estado_pagamento": "Paga" if marcar_pagas else "Pendente",
+                "data_recebimento": data if marcar_pagas else None,
                 "import_hash": h, "nif_cliente": (str(f.get("nif_cliente") or "").strip() or None),
                 "criado_por": "admin", "criado_em": agora, "registado_por": utilizador,
             }

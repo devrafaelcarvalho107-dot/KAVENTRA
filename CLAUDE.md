@@ -17,10 +17,11 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
   - `auth.py` dois perfis · `tunel.py` acesso pela Internet · `vigilante.py` watchdog e log
   - `backup_zip.py` (backup/restauro seguro) · `saft.py` (importação SAF-T PT) · `contabilidade.py` (ZIP do contabilista)
   - `excel.py` · `demo.py` · `importacao.py` · `config.py` · `arranque.py` (autostart)
+  - `zerar.py` (v6.1: limpeza total dos dados operacionais, com cópia automática prévia)
 - **Frontend:** `static/` PWA mobile-first sem build (Alpine.js 3, Tailwind, Chart.js, jsQR). `index.html`,
   `app.js`, `sw.js`. **Bibliotecas locais em `static/vendor/`** (`alpine.min.js`, `tailwindcss.js`,
   `chart.umd.min.js`, `jsQR.js`): a app não faz nenhum pedido externo e funciona offline. Ao mudar ficheiros
-  estáticos subir a versão da cache em `sw.js` (`kaventra-vX-Y`, atual `kaventra-v6-0`); o `sw.js` guarda também `vendor/`.
+  estáticos subir a versão da cache em `sw.js` (`kaventra-vX-Y`, atual `kaventra-v6-1`); o `sw.js` guarda também `vendor/`.
 - **Separadores (administrador), exatamente 5** (barra superior no PC, barra inferior no telemóvel):
   1. **Resultados** (`dashboard`): alertas unificados recolhíveis (prazos legais, manutenção por km, faturas
      vencidas), 4 KPIs S/IVA, tesouraria, tabela por matrícula (L/100 km, €/km), gráfico, exportar Excel.
@@ -30,17 +31,23 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
      por" e, nos gasóleos de pesados de mercadorias, a etiqueta amarela **⚠ Faltam dados ISP** (auditoria do
      reembolso de gasóleo profissional: km e fatura/comprovativo).
   3. **Faturação** (`faturacao`): filtros Pendentes/Vencidas/Pagas, resumo a receber, "Marcar como Paga" (1 clique),
-     botão **Importar SAF-T (XML)** com pré-visualização (matrícula detetada e editável por fatura; sem matrícula = GERAL).
+     botão **✔ Confirmar Todos os Pagamentos** (marca como Paga todas as Pendentes/Vencidas do período, com
+     confirmação e auditoria), botão **Importar SAF-T (XML)** com pré-visualização (matrícula detetada e editável por
+     fatura; sem matrícula = GERAL) e opção «Marcar todas as faturas importadas como Pagas».
   4. **Frota** (`frota`): cartão por matrícula com dados, km atual, prazos (Seguro/IPO/IUC/Tacógrafo), IUC do
      ano (Marcar IUC Pago + comprovativo) e barras de progresso dos planos de manutenção.
   5. **Impostos** (`impostos`): IVA mensal/trimestral e reserva de IRC (inclui **tributação autónoma**).
   - Em Resultados, botão **📦 Pacote Contabilidade (.zip)** (Excel do período + comprovativos por categoria).
-  - Definições: botão ⚙ no cabeçalho (fora da barra); inclui os cartões **Utilizadores e perfis** (criar, alterar credencial, viaturas permitidas, desativar,
+  - Definições: botão ⚙ no cabeçalho (fora da barra); termina com a **Zona de Perigo — Limpar Dados** (password de limpeza + escrever ZERAR); inclui os cartões **Utilizadores e perfis** (criar, alterar credencial, viaturas permitidas, desativar,
     «Terminar Sessões deste Utilizador»), **Registo de auditoria** e **Cópias de segurança** (criar ZIP, restaurar de lista ou de ficheiro). Contabilidade vê os 5 separadores em consulta (sem Definições). Motorista: só o separador `meus`.
   - Um único modal **+ Novo Registo** (Gasóleo | Oficina | Outros Gastos | Faturação; o motorista não vê
     Faturação) com o botão "Ler QR Code da Fatura (AT)" em destaque.
   - O seletor Ano/Mês do cabeçalho é global e aplica-se a todos os separadores com período.
   - Ids antigos guardados em `localStorage` (`kaventra.tab`) são mapeados por `TAB_LEGADO` em `app.js`.
+- **Rotas v6.1:** `POST /api/faturacao/pagar-todas` (corpo `{ano, mes?, matricula?}`; admin e contabilidade; marca
+  Pendente/Vencida do período como Paga com `data_recebimento` = hoje; auditoria `EDITAR`) · `POST /api/faturacao/saft/importar`
+  aceita `marcar_pagas` · `POST /api/sistema/zerar` (**só admin**, corpo `{password, confirmacao: "ZERAR"}`) ·
+  `/api/importar/extrato/analisar|confirmar` aceitam `atribuicoes` (JSON por linha, só e-Fatura).
 - **Rotas novas (v5, todas só de administrador):** `GET /api/exportar/contabilidade?ano=&mes=` · `GET|POST
   /api/utilizadores`, `PUT|DELETE /api/utilizadores/{id}` (DELETE = desativar), `POST
   /api/utilizadores/{id}/terminar-sessoes`, `GET /api/auditoria` (substituem `/api/motoristas`) · `POST /api/faturacao/saft/analisar|importar` ·
@@ -111,6 +118,22 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
   A deteção genérica exige hífen (`00-AA-00`), para não apanhar palavras como "MATRÍCULA 46".
 - **Pacote do contabilista (`contabilidade.py`):** ZIP com `KAVENTRA_AAAA-MM.xlsx` e
   `Comprovativos/{Gasoleo|Oficina|Outros_Gastos|IUC}/AAAA-MM-DD_MATRICULA_Categoria_ValorSemIVA_EUR.ext`.
+- **Extração seletiva de colunas (`extratos.py`, v6.1):** os importadores localizam **só as colunas necessárias**
+  pelo nome/sinónimo do cabeçalho (`CAMPOS`, `_sugerir`) e ignoram em silêncio todas as outras, em qualquer ordem
+  (Via Verde: matrícula, data de saída, valor líquido, fatura, ponto de saída; cartão de combustível: matrícula,
+  data, valor final, IVA, id da transação, produto, km, quantidade). O IVA do cartão pode vir em valor (€).
+  **Deduplicação por conteúdo** (`_conteudo_importado`) além do `import_hash`: reimportar não duplica.
+- **Importação e-Fatura (`tipo=efatura`, CSV/XLSX do portal):** combustível (marcas/palavras: Galp, Prio, HIQ, Repsol,
+  BP, gasóleo…) → `gasoleo` mas **exige matrícula da frota** (nunca GERAL; litros 0) e fica `pendente_matricula`
+  até ser atribuída; restantes → `outros_gastos` em `GERAL`; portagens (Brisa, Via Verde…) ficam `sobreposto` (evita
+  duplicar com o extrato Via Verde; o utilizador pode forçar «Incluir»); notas de crédito ignoradas. A pré-visualização
+  devolve `previsao` por linha e o utilizador altera Importar/Destino/Matrícula; o frontend envia `atribuicoes`.
+- **Zerar sistema (`zerar.py`):** `POST /api/sistema/zerar` exige perfil admin, `KAVENTRA_RESET_PASSWORD` configurada
+  no `.env` (vazia = função desativada → 403; comparação `hmac.compare_digest`) e confirmação `ZERAR`. Antes cria
+  `dados/backups/pre_zerar_AAAA-MM-DD_HHMMSS.db` (`Connection.backup()`). Apaga `gasoleo, oficina, outros_gastos,
+  faturacao, iuc_registos, custos_fixos, manutencao_planos, viaturas` e os ficheiros de `comprovativos/`; **preserva
+  `utilizadores`, `configuracoes` e `auditoria_log`**. Regista `ZERAR_SISTEMA` (e `ACESSO_NEGADO` se a password falhar).
+  A password nunca vai para ficheiros versionados (só o `.env` local; `.env.example` tem a chave vazia).
 - **Auditoria ISP (`relatorios.motivos_isp`):** só para viaturas **Pesado de Mercadorias**. Gasóleo sem `km` ou
   sem fatura (`comprovativo_path` e `documento_ref` vazios; o gasóleo não tem `estado_efatura`) fica com
   `isp_em_falta` (lista dos dados em falta) e `isp_incompleto`. Só sinalização; não altera valores.
@@ -140,7 +163,7 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
 
 Instalação inicial: `INSTALAR.bat`. Configuração local: `.env` (modelo em `.env.example`).
 Testes em `tests/` (`test_api`, `test_base_dados`, `test_calculos`, `test_fiscal`, `test_v2`, `test_v4`, `test_v42`,
-`test_v5`, `test_v6`). Antes de commits que mexam em `static/app.js`: `node --check static/app.js` (nunca escrever `\n` dentro
+`test_v5`, `test_v6`, `test_v61`). Antes de commits que mexam em `static/app.js`: `node --check static/app.js` (nunca escrever `\n` dentro
 de heredocs do shell; usar o editor de ficheiros).
 
 ## Convenções

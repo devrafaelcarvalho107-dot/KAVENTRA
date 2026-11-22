@@ -214,7 +214,7 @@ function pararCamara() {
 
 function novoExtrato() {
   return { tipo: "via_verde", destino: "outros_gastos", categoria: "Outros", ficheiro: null, analise: null,
-    mapa: {}, aAnalisar: false, aGravar: false, resultado: null };
+    mapa: {}, atrib: {}, aAnalisar: false, aGravar: false, resultado: null };
 }
 
 function hojeISO() {
@@ -620,6 +620,19 @@ window.kaventra = function () {
       try {
         await api(`/api/faturacao/${r.id}/pagar`, json("POST", { data_recebimento: hojeISO() }));
         this.avisar(`Fatura ${r.num_fatura || ""} marcada como paga (${this.dataPT(hojeISO())})`);
+        await Promise.all([this.carregarLista(), this.carregarDashboard()]);
+      } catch (e) { this.erro(e); }
+    },
+
+    async pagarTodas() {
+      const mat = this.filtros.matricula ? ` da viatura ${this.filtros.matricula}` : "";
+      if (!confirm(`Marcar como PAGAS todas as faturas pendentes e vencidas${mat} de ${this.periodoTexto()}?\n\n`
+        + "Fica registado no registo de auditoria. Cada fatura pode ser reposta individualmente.")) return;
+      try {
+        const r = await api("/api/faturacao/pagar-todas", json("POST", {
+          ano: this.ano, mes: this.mes || null, matricula: this.filtros.matricula || null }));
+        this.avisar(r.marcadas ? `${r.marcadas} fatura(s) marcada(s) como paga(s) · ${this.eur(r.valor_total)}`
+                               : "Nenhuma fatura pendente ou vencida neste período.");
         await Promise.all([this.carregarLista(), this.carregarDashboard()]);
       } catch (e) { this.erro(e); }
     },
@@ -1509,11 +1522,13 @@ window.kaventra = function () {
       if (!f) return;
       this.extrato.ficheiro = f;
       this.extrato.resultado = null;
+      this.extrato.atrib = {};
       this.analisarExtrato(false);
     },
 
     tipoExtratoMudou() {
       this.extrato.resultado = null;
+      this.extrato.atrib = {};
       if (this.extrato.tipo === "cartao_frota") this.extrato.destino = "gasoleo";
       if (this.extrato.tipo === "via_verde") this.extrato.destino = "outros_gastos";
       if (this.extrato.ficheiro) this.analisarExtrato(false);
@@ -1531,8 +1546,17 @@ window.kaventra = function () {
         for (const [campo, col] of Object.entries(e.mapa)) if (col !== "" && col !== null) mapa[campo] = Number(col);
         corpo.append("mapeamento", JSON.stringify(mapa));
       }
+      if (e.tipo === "efatura" && Object.keys(e.atrib).length) corpo.append("atribuicoes", JSON.stringify(e.atrib));
       return corpo;
     },
+
+    // e-Fatura: escolhas por linha na pré-visualização (matrícula, destino, incluir/excluir)
+    atribuirLinha(l, campo, valor) {
+      this.extrato.atrib = { ...this.extrato.atrib, [l.linha]: { ...(this.extrato.atrib[l.linha] || {}), [campo]: valor } };
+      this.analisarExtrato(true);
+    },
+    linhaIncluida(l) { return !["ignorado", "sobreposto", "duplicado"].includes(l.estado); },
+    linhaFixa(l) { return l.estado === "duplicado" || (l.mensagem || "").startsWith("Nota de crédito"); },
 
     async analisarExtrato(comMapa) {
       const e = this.extrato;
@@ -1550,7 +1574,8 @@ window.kaventra = function () {
     async confirmarExtrato() {
       const e = this.extrato;
       if (!e.analise || e.analise.em_falta.length) return;
-      if (!confirm(`Importar ${e.analise.importados} registo(s) para ${TABELAS[e.analise.destino].nome}?`)) return;
+      const alvo = e.analise.destino === "efatura" ? "Gasóleo e Outros Gastos" : TABELAS[e.analise.destino].nome;
+      if (!confirm(`Importar ${e.analise.importados} registo(s) para ${alvo}?`)) return;
       e.aGravar = true;
       try {
         const r = await api("/api/importar/extrato/confirmar", { method: "POST", body: this._corpoExtrato(true) });
@@ -1568,6 +1593,9 @@ window.kaventra = function () {
       return {
         novo: ["Novo", "bg-green-100 text-green-800"], duplicado: ["Duplicado", "bg-slate-200 text-slate-600"],
         matricula_desconhecida: ["Matrícula desconhecida", "bg-amber-100 text-amber-900"],
+        pendente_matricula: ["Falta matrícula", "bg-amber-100 text-amber-900"],
+        sobreposto: ["Portagem (já no Via Verde)", "bg-slate-200 text-slate-600"],
+        ignorado: ["Ignorado", "bg-slate-200 text-slate-600"],
         erro: [l.mensagem || "Erro", "bg-red-100 text-red-700"],
       }[l.estado] || [l.estado, ""];
     },
@@ -1604,6 +1632,23 @@ window.kaventra = function () {
       } catch (e) { this.erro(e); }
     },
 
+    zerarEstado: { aberto: false, password: "", confirmacao: "", a_trabalhar: false },
+
+    zerarAbrir() { this.zerarEstado = { aberto: true, password: "", confirmacao: "", a_trabalhar: false }; },
+
+    async zerarConfirmar() {
+      const z = this.zerarEstado;
+      if (z.confirmacao.trim() !== "ZERAR" || !z.password) return;
+      if (!confirm("Última confirmação: apagar TODOS os dados operacionais (viaturas, despesas, faturas, comprovativos)?")) return;
+      z.a_trabalhar = true;
+      try {
+        const r = await api("/api/sistema/zerar", json("POST", { password: z.password, confirmacao: z.confirmacao.trim() }));
+        this.zerarEstado = { aberto: false, password: "", confirmacao: "", a_trabalhar: false };
+        this.avisar("Sistema zerado. Cópia de segurança: " + r.backup);
+        await this.recarregarTudo();
+      } catch (e) { z.password = ""; z.a_trabalhar = false; this.erro(e); }
+    },
+
     async backup() {
       try {
         const r = await api("/api/backup", { method: "POST" });
@@ -1611,7 +1656,7 @@ window.kaventra = function () {
       } catch (e) { this.erro(e); }
     },
 
-    saft: { previsao: null, a_trabalhar: false },
+    saft: { previsao: null, a_trabalhar: false, marcar_pagas: false },
 
     async analisarSaft(ev) {
       const f = ev.target.files[0];
@@ -1633,8 +1678,9 @@ window.kaventra = function () {
       if (!faturas.length) { this.saft.previsao = null; return; }
       this.saft.a_trabalhar = true;
       try {
-        const r = await api("/api/faturacao/saft/importar", json("POST", { faturas }));
+        const r = await api("/api/faturacao/saft/importar", json("POST", { faturas, marcar_pagas: !!this.saft.marcar_pagas }));
         this.saft.previsao = null;
+        this.saft.marcar_pagas = false;
         this.avisar(r.importadas + " fatura(s) importada(s)" + (r.duplicadas ? " · " + r.duplicadas + " duplicada(s)" : "")
           + (r.sem_viatura ? " · " + r.sem_viatura + " em GERAL (sem viatura)" : ""));
         await this.recarregarTudo();
