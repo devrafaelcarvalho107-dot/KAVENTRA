@@ -20,7 +20,7 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
 - **Frontend:** `static/` PWA mobile-first sem build (Alpine.js 3, Tailwind, Chart.js, jsQR). `index.html`,
   `app.js`, `sw.js`. **Bibliotecas locais em `static/vendor/`** (`alpine.min.js`, `tailwindcss.js`,
   `chart.umd.min.js`, `jsQR.js`): a app não faz nenhum pedido externo e funciona offline. Ao mudar ficheiros
-  estáticos subir a versão da cache em `sw.js` (`kaventra-vX-Y`, atual `kaventra-v5-0`); o `sw.js` guarda também `vendor/`.
+  estáticos subir a versão da cache em `sw.js` (`kaventra-vX-Y`, atual `kaventra-v5-2`); o `sw.js` guarda também `vendor/`.
 - **Separadores (administrador), exatamente 5** (barra superior no PC, barra inferior no telemóvel):
   1. **Resultados** (`dashboard`): alertas unificados recolhíveis (prazos legais, manutenção por km, faturas
      vencidas), 4 KPIs S/IVA, tesouraria, tabela por matrícula (L/100 km, €/km), gráfico, exportar Excel.
@@ -30,7 +30,7 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
      por" e, nos gasóleos de pesados de mercadorias, a etiqueta amarela **⚠ Faltam dados ISP** (auditoria do
      reembolso de gasóleo profissional: km e fatura/comprovativo).
   3. **Faturação** (`faturacao`): filtros Pendentes/Vencidas/Pagas, resumo a receber, "Marcar como Paga" (1 clique),
-     botão **Importar SAF-T (XML)** com pré-visualização (matrícula detetada e editável por fatura).
+     botão **Importar SAF-T (XML)** com pré-visualização (matrícula detetada e editável por fatura; sem matrícula = GERAL).
   4. **Frota** (`frota`): cartão por matrícula com dados, km atual, prazos (Seguro/IPO/IUC/Tacógrafo), IUC do
      ano (Marcar IUC Pago + comprovativo) e barras de progresso dos planos de manutenção.
   5. **Impostos** (`impostos`): IVA mensal/trimestral e reserva de IRC (inclui **tributação autónoma**).
@@ -91,7 +91,9 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
   em uso (as sessões continuam válidas).
 - **SAF-T (`saft.py`):** lê `SalesInvoices`; ignora faturas anuladas (`InvoiceStatus=A`) e notas de crédito
   (`NC`); recusa DOCTYPE/ENTITY; valores de `NetTotal/TaxPayable/GrossTotal`; `import_hash` = sha256(nº+data+total),
-  por isso reimportar não duplica. Faturas sem matrícula válida são ignoradas ao gravar.
+  por isso reimportar não duplica. Faturas sem matrícula da frota (não detetada, vazia ou desconhecida) **não
+  são ignoradas: ficam em `GERAL`** (serviço a vários camiões ou sem viatura); `gravar()` devolve `sem_viatura`.
+  A deteção genérica exige hífen (`00-AA-00`), para não apanhar palavras como "MATRÍCULA 46".
 - **Pacote do contabilista (`contabilidade.py`):** ZIP com `KAVENTRA_AAAA-MM.xlsx` e
   `Comprovativos/{Gasoleo|Oficina|Outros_Gastos|IUC}/AAAA-MM-DD_MATRICULA_Categoria_ValorSemIVA_EUR.ext`.
 - **Auditoria ISP (`relatorios.motivos_isp`):** só para viaturas **Pesado de Mercadorias**. Gasóleo sem `km` ou
@@ -102,8 +104,9 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
   reserva de IRC e é devida mesmo sem lucro.
 - **Idempotência offline:** cada registo criado no telemóvel leva `client_uuid` (índice único); a fila offline
   pode reenviar sem duplicar. **Idempotência de importação:** extratos usam `import_hash` por linha.
-- **Matrículas** normalizadas para `00-AA-00` (`normalizar_matricula`). A matrícula `GERAL` é para custos da
-  empresa e só existe em Outros Gastos.
+- **Matrículas** normalizadas para `00-AA-00` (`normalizar_matricula`). A matrícula `GERAL` é para custos e
+  faturas sem viatura específica: só é aceite em Outros Gastos e Faturação (nunca em Gasóleo/Oficina). A
+  faturação em `GERAL` conta nos totais, IVA e IRC e aparece como linha própria em Resultados, sem €/km.
 - **Leitor de QR Code da fatura AT** (`qr_at.py`): preenche NIF, documento, data, bases e IVA por taxa.
 - **Custos fixos:** lançados em Outros Gastos uma vez por mês (`custo_fixo_id` + `periodo_ref`); regime de IVA
   Isento 0 % ou Sujeito 23 % por categoria. **IUC** Pago gera despesa isenta e remove-a se voltar a Agendado.

@@ -25,7 +25,9 @@ from .calculos import arred, parse_data, parse_numero
 
 MAX_PREVISAO = 500
 # Duas letras ou dois algarismos, três vezes (formatos 00-AA-00, AA-00-AA, 00-00-AA, AA-AA-00), com ou sem hífens
-RE_MATRICULA = re.compile(r"(?<![A-Z0-9])(?:[A-Z]{2}|\d{2})[-\s.]?(?:[A-Z]{2}|\d{2})[-\s.]?(?:[A-Z]{2}|\d{2})(?![A-Z0-9])")
+# Separadores obrigatórios: sem eles "MATRÍCULA 46" dava o falso positivo "CULA 46". As matrículas da frota
+# são reconhecidas à parte, também sem hífens.
+RE_MATRICULA = re.compile(r"(?<![A-Z0-9])(?:[A-Z]{2}|\d{2})[-.](?:[A-Z]{2}|\d{2})[-.](?:[A-Z]{2}|\d{2})(?![A-Z0-9])")
 
 
 def _sem_ns(tag: str) -> str:
@@ -164,18 +166,18 @@ def analisar(con: sqlite3.Connection, conteudo: bytes) -> dict:
 
 
 def gravar(con: sqlite3.Connection, faturas: list[dict], utilizador: str = "Admin") -> dict:
-    """Grava as faturas confirmadas (com a matrícula escolhida). Ignora duplicados e linhas sem matrícula válida."""
-    importadas = duplicadas = ignoradas = 0
+    """Grava as faturas confirmadas. Sem matrícula válida da frota, a fatura fica em GERAL (sem viatura
+    específica: serviço a vários camiões ou a todo o cliente). Duplicados são ignorados."""
+    importadas = duplicadas = sem_viatura = 0
     erros = []
     agora = datetime.now().isoformat(timespec="seconds")
     for f in faturas:
         numero = str(f.get("invoice_no") or "").strip()
         try:
             matricula = db.normalizar_matricula(f.get("matricula"))
-            if not matricula or matricula == db.MATRICULA_GERAL or not con.execute(
+            if not matricula or not con.execute(
                     "SELECT 1 FROM viaturas WHERE matricula = ?", (matricula,)).fetchone():
-                ignoradas += 1
-                continue
+                matricula = db.MATRICULA_GERAL
             data = parse_data(f.get("data"))
             sem, iva, fin = (parse_numero(f.get(k)) for k in ("valor_sem_iva", "valor_iva", "valor_final"))
             if not numero or sem is None or fin is None:
@@ -199,8 +201,10 @@ def gravar(con: sqlite3.Connection, faturas: list[dict], utilizador: str = "Admi
             )
             if cur.rowcount:
                 importadas += 1
+                if matricula == db.MATRICULA_GERAL:
+                    sem_viatura += 1
             else:
                 duplicadas += 1
         except ValueError as exc:
             erros.append({"invoice_no": numero, "erro": str(exc)})
-    return {"importadas": importadas, "duplicadas": duplicadas, "ignoradas_sem_matricula": ignoradas, "erros": erros}
+    return {"importadas": importadas, "duplicadas": duplicadas, "sem_viatura": sem_viatura, "erros": erros}

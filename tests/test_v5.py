@@ -147,6 +147,37 @@ def test_saft_ignora_anuladas_e_nao_duplica(cliente):
     assert r.json()["importadas"] == 0 and contar("faturacao") == 2
 
 
+def test_saft_fatura_sem_viatura_fica_em_geral(cliente):
+    """Fatura sem matrícula (ou com matrícula fora da frota) é importada em GERAL e conta nos totais."""
+    viatura(cliente, "11-AA-22")
+    prev = cliente.post("/api/faturacao/saft/analisar", files={"ficheiro": ("saft.xml", _saft_xml())}).json()
+    por_no = {f["invoice_no"]: f for f in prev["faturas"]}
+    por_no["FT 2026/3"]["matricula"] = "99-ZZ-99"  # matrícula desconhecida também cai em GERAL
+    r = cliente.post("/api/faturacao/saft/importar", json={"faturas": list(por_no.values())})
+    assert r.status_code == 200, r.text
+    corpo = r.json()
+    assert corpo["importadas"] == 2 and corpo["sem_viatura"] == 1 and not corpo["erros"]
+    assert contar("faturacao") == 2
+
+    lista = cliente.get("/api/registos/faturacao").json()["itens"]
+    por_fatura = {x["num_fatura"]: x["matricula"] for x in lista}
+    assert por_fatura == {"FT 2026/1": "11-AA-22", "FT 2026/3": "GERAL"}
+
+    dash = cliente.get("/api/dashboard?ano=2026&mes=3").json()
+    assert dash["kpis"]["faturacao_total"] == 1200.0  # 1000 (viatura) + 200 (GERAL), sem IVA
+    assert any(ln["matricula"] == "GERAL" and ln["faturacao"] == 200.0 for ln in dash["linhas"])
+
+
+def test_faturacao_manual_aceita_geral(cliente):
+    r = cliente.post("/api/registos/faturacao", json={
+        "matricula": "GERAL", "data": "2026-03-10", "cliente": "Cliente X", "num_fatura": "FT 1",
+        "valor_sem_iva": 100, "taxa_iva": 23})
+    assert r.status_code in (200, 201), r.text
+    r = cliente.post("/api/registos/gasoleo", json={
+        "matricula": "GERAL", "data": "2026-03-10", "litros": 10, "valor_sem_iva": 10, "taxa_iva": 23, "km": 100})
+    assert r.status_code == 400  # GERAL continua proibida em gasóleo/oficina
+
+
 def test_saft_recusa_xml_perigoso_e_invalido(cliente):
     for conteudo in (b"", b"<nao xml", b"<Outro/>",
                      b'<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "b">]><AuditFile/>'):

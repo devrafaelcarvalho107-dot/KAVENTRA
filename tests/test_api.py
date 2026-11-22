@@ -40,9 +40,12 @@ def test_crud_registo_com_iva(cliente):
     assert cliente.delete("/api/viaturas/12-AB-34").status_code == 200
 
 
-def test_geral_so_em_outros_gastos(cliente):
+def test_geral_so_em_outros_gastos_e_faturacao(cliente):
+    for tabela in ("gasoleo", "oficina"):
+        r = cliente.post(f"/api/registos/{tabela}", json={"matricula": "GERAL", "data": "2026-01-01", "valor_sem_iva": 1})
+        assert r.status_code == 400
     r = cliente.post("/api/registos/faturacao", json={"matricula": "GERAL", "data": "2026-01-01", "valor_sem_iva": 1})
-    assert r.status_code == 400
+    assert r.status_code == 201  # fatura sem viatura específica (vários camiões)
     r = cliente.post("/api/registos/outros_gastos", json={
         "matricula": "GERAL", "data": "2026-01-01", "valor_sem_iva": 50, "estado_efatura": "Isento IVA"})
     assert r.status_code == 201 and r.json()["taxa_iva"] == 0 and r.json()["valor_final"] == 50

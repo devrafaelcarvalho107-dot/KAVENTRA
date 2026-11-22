@@ -514,7 +514,7 @@ window.kaventra = function () {
 
     viaturasPara(tabela, incluirInativas = false) {
       return this.viaturas.filter((v) =>
-        (incluirInativas || v.ativa) && (!v.geral || tabela === "outros_gastos" || tabela === undefined));
+        (incluirInativas || v.ativa) && (!v.geral || tabela === "outros_gastos" || tabela === "faturacao" || tabela === undefined));
     },
 
     // ------------------------------------------------ navegação e carregamentos
@@ -1606,7 +1606,7 @@ window.kaventra = function () {
         const r = await api("/api/faturacao/saft/importar", json("POST", { faturas }));
         this.saft.previsao = null;
         this.avisar(r.importadas + " fatura(s) importada(s)" + (r.duplicadas ? " · " + r.duplicadas + " duplicada(s)" : "")
-          + (r.ignoradas_sem_matricula ? " · " + r.ignoradas_sem_matricula + " sem matrícula" : ""));
+          + (r.sem_viatura ? " · " + r.sem_viatura + " em GERAL (sem viatura)" : ""));
         await this.recarregarTudo();
       } catch (e) { this.erro(e); }
       this.saft.a_trabalhar = false;

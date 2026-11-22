@@ -390,8 +390,8 @@ def preparar_registo(con: sqlite3.Connection, tabela: str, dados: dict, atual: d
         raise ValueError("Indique a matrícula")
     if not con.execute("SELECT 1 FROM viaturas WHERE matricula = ?", (m,)).fetchone():
         raise ValueError(f"A matrícula {m} não existe. Crie-a primeiro em Viaturas.")
-    if m == db.MATRICULA_GERAL and tabela != "outros_gastos":
-        raise ValueError("A matrícula GERAL só pode ser usada em Outros Gastos")
+    if m == db.MATRICULA_GERAL and tabela not in ("outros_gastos", "faturacao"):
+        raise ValueError("A matrícula GERAL só pode ser usada em Outros Gastos e Faturação")
     reg["matricula"] = m
     reg["data"] = parse_data(reg.get("data"))
 

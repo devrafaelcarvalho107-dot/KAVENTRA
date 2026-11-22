@@ -56,7 +56,7 @@ def test_cookie_httponly_longo(com_auth):
 def test_admin_tem_acesso_total(com_auth):
     assert entrar(com_auth, ADMIN) == "admin"
     assert com_auth.get("/api/dashboard", params={"ano": 2026}).status_code == 200
-    assert com_auth.post("/api/registos/faturacao", json={
+    assert com_auth.post("/api/registos/gasoleo", json={
         "matricula": "GERAL", "data": "2026-01-01", "valor_sem_iva": 1}).status_code == 400  # validação, não permissão
     assert com_auth.get("/api/alertas").status_code == 200
 
