@@ -119,7 +119,7 @@ const fmtInt = new Intl.NumberFormat("pt-PT", { maximumFractionDigits: 0 });
 const fmt4 = new Intl.NumberFormat("pt-PT", { minimumFractionDigits: 3, maximumFractionDigits: 4 });
 
 let grafico = null; // fora do Alpine para não ser envolvido em Proxy
-const leitor = { stream: null, ativo: false, detetor: null, canvas: null }; // câmara do leitor de QR
+const leitor = { stream: null, ativo: false, detetor: null, canvas: null, cameras: [], atual: null }; // câmara do leitor de QR
 
 /** Interpreta o QR Code das faturas portuguesas (AT). Igual a app/qr_at.py (pré-visualização no telemóvel). */
 function interpretarQrAT(texto) {
@@ -210,6 +210,33 @@ function pararCamara() {
   leitor.ativo = false;
   if (leitor.stream) leitor.stream.getTracks().forEach((t) => t.stop());
   leitor.stream = null;
+}
+
+/** Pede foco automático contínuo à câmara (sem isto, muitos telemóveis Android ficam com foco fixo e desfocado). */
+async function afinarFoco(stream) {
+  const faixa = stream && stream.getVideoTracks && stream.getVideoTracks()[0];
+  if (!faixa || !faixa.getCapabilities) return;
+  try {
+    const cap = faixa.getCapabilities();
+    if (cap.focusMode && cap.focusMode.includes("continuous")) {
+      await faixa.applyConstraints({ advanced: [{ focusMode: "continuous" }] });
+    }
+  } catch (_) { /* o navegador não deixa controlar o foco: fica o automático por omissão */ }
+}
+
+/** Toque no ecrã: força nova focagem (onde o navegador o permite) e volta ao foco contínuo. */
+async function refocar() {
+  const faixa = leitor.stream && leitor.stream.getVideoTracks()[0];
+  if (!faixa || !faixa.getCapabilities) return;
+  try {
+    const cap = faixa.getCapabilities();
+    if (cap.focusMode && cap.focusMode.includes("single-shot")) {
+      await faixa.applyConstraints({ advanced: [{ focusMode: "single-shot" }] });
+      setTimeout(() => afinarFoco(leitor.stream), 1500);
+    } else {
+      await afinarFoco(leitor.stream);
+    }
+  } catch (_) { /* */ }
 }
 
 function novoExtrato() {
@@ -833,21 +860,37 @@ window.kaventra = function () {
     },
 
     // ------------------------------------------------ QR Code da fatura (AT)
-    async abrirQR() {
-      this.qr = { aberto: true, estado: "A abrir a câmara…", erro: "", camara: false };
+    async abrirQR(deviceId) {
+      this.qr = { aberto: true, estado: "A abrir a câmara…", erro: "", camara: false, varias: false };
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         this.qr.estado = "";
         this.qr.erro = "Este endereço não permite usar a câmara em direto. Use \"Fotografar o QR Code\".";
         return;
       }
+      // Resolução alta: o pedido por omissão dá ~640×480, que desfoca o QR Code pequeno da fatura.
+      const resolucao = { width: { ideal: 1920 }, height: { ideal: 1080 } };
+      const video0 = deviceId
+        ? { deviceId: { exact: deviceId }, ...resolucao }
+        : { facingMode: { ideal: "environment" }, ...resolucao };
       try {
-        leitor.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+        leitor.stream = await navigator.mediaDevices.getUserMedia({ video: video0, audio: false });
       } catch (_) {
-        this.qr.estado = "";
-        this.qr.erro = "Sem acesso à câmara. Autorize a câmara ou use \"Fotografar o QR Code\".";
-        return;
+        try {
+          leitor.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+        } catch (_2) {
+          this.qr.estado = "";
+          this.qr.erro = "Sem acesso à câmara. Autorize a câmara ou use \"Fotografar o QR Code\".";
+          return;
+        }
       }
       if (!this.qr.aberto) return pararCamara();
+      await afinarFoco(leitor.stream);
+      try {
+        const todas = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput" && !/front|frontal|user|selfie/i.test(d.label));
+        leitor.cameras = todas;
+        leitor.atual = (leitor.stream.getVideoTracks()[0].getSettings() || {}).deviceId || null;
+        this.qr.varias = todas.length > 1;
+      } catch (_) { /* sem lista de câmaras: fica a câmara atual */ }
       const video = document.getElementById("qr-video");
       video.srcObject = leitor.stream;
       try { await video.play(); } catch (_) { /* */ }
@@ -871,8 +914,20 @@ window.kaventra = function () {
 
     fecharQR() {
       pararCamara();
-      this.qr = { aberto: false, estado: "", erro: "", camara: false };
+      this.qr = { aberto: false, estado: "", erro: "", camara: false, varias: false };
     },
+
+    /** Passa à câmara traseira seguinte (a principal pode estar desfocada de perto se o telemóvel escolheu a grande-angular). */
+    async trocarCamara() {
+      const lista = leitor.cameras || [];
+      if (lista.length < 2) return;
+      const i = lista.findIndex((d) => d.deviceId === leitor.atual);
+      const proxima = lista[(i + 1) % lista.length];
+      pararCamara();
+      await this.abrirQR(proxima.deviceId);
+    },
+
+    refocarQR() { refocar(); },
 
     async lerQrFoto(ev) {
       const f = ev.target.files && ev.target.files[0];

@@ -1623,9 +1623,11 @@
       <button type="button" @click="fecharQR()" class="btn-fechar ml-auto text-2xl leading-none text-slate-500" aria-label="Fechar">&times;</button>
     </div>
     <div class="relative bg-black rounded-xl overflow-hidden aspect-square" x-show="qr.camara">
-      <video id="qr-video" playsinline muted class="w-full h-full object-cover"></video>
+      <video id="qr-video" playsinline muted @click="refocarQR()" class="w-full h-full object-cover"></video>
       <div class="absolute inset-[15%] border-4 border-white/80 rounded-xl pointer-events-none"></div>
     </div>
+    <div x-show="qr.camara" class="text-xs text-slate-500 text-center">Imagem desfocada? Toque no ecrã para focar e afaste o telemóvel uns 15–20 cm.</div>
+    <button type="button" x-show="qr.camara && qr.varias" @click="trocarCamara()" class="min-h-[44px] bg-slate-200 rounded text-sm">🔄 Trocar de câmara</button>
     <div x-show="qr.estado" class="text-sm text-slate-600" x-text="qr.estado"></div>
     <div x-show="qr.erro" class="text-sm text-red-700 bg-red-50 rounded p-2" x-text="qr.erro"></div>
     <label class="text-center bg-slate-200 rounded py-2 cursor-pointer text-sm">

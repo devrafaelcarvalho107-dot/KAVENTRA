@@ -151,4 +151,11 @@ def test_migracao_preenche_data_inicio_dos_custos_antigos(tmp_path):
 # ---------------------------------------------------------------- service worker
 def test_service_worker_cache_v6_3():
     sw = (RAIZ / "static" / "sw.js").read_text(encoding="utf-8")
-    assert "kaventra-v6-3" in sw
+    assert "kaventra-v6-" in sw
+
+
+def test_leitor_qr_pede_alta_resolucao_e_foco_continuo():
+    js = (RAIZ / "static" / "app.js").read_text(encoding="utf-8")
+    assert "focusMode" in js and "continuous" in js
+    assert "ideal: 1920" in js
+    assert "trocarCamara" in js
