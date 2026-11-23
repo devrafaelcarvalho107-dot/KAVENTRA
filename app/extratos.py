@@ -272,6 +272,25 @@ def _consumir(existentes: Counter, matricula: str, data: str, valor_final: float
     return False
 
 
+def _conteudo_global(con: sqlite3.Connection) -> Counter:
+    """Data + total de TODOS os registos de despesa, sem matrícula nem categoria. Serve a e-Fatura, que
+    não traz matrícula: uma fatura já lançada (extrato do cartão, Via Verde, à mão ou importação anterior)
+    tem a mesma data e o mesmo total, seja qual for o destino em que ficou."""
+    c: Counter = Counter()
+    for t in DESTINOS_LINHA:
+        for r in con.execute(f"SELECT substr(data, 1, 10) AS d, valor_final FROM {t}"):
+            c[(r["d"], round(r["valor_final"] or 0, 2))] += 1
+    return c
+
+
+def _consumir_global(existentes: Counter, data: str, valor_final: float) -> bool:
+    chave = ((data or "")[:10], round(valor_final, 2))
+    if existentes[chave] > 0:
+        existentes[chave] -= 1
+        return True
+    return False
+
+
 # ---------------------------------------------------------------- valores, destino, matrícula
 def calcular_valores(bruto: dict, tem_iva_col: bool, taxa_padrao: float, ov: dict | None = None) -> dict:
     """Deduz os valores em falta. Entradas: S/IVA, total e coluna IVA (taxa ou montante), conforme existam.
@@ -490,6 +509,13 @@ def processar(con: sqlite3.Connection, conteudo: bytes, nome_ficheiro: str, tipo
             if not ja_existe and not efatura and mat:
                 ex = existentes.setdefault((dest, cat), _conteudo_importado(con, dest, cat))
                 ja_existe = _consumir(ex, mat, data0, val0["valor_final"])
+            if efatura and "credito" not in _sem_acentos(bruto.get("tipo_doc")) and ov.get("incluir") is not False:
+                # a e-Fatura não traz matrícula: compara data + total com tudo o que já existe. Consome
+                # sempre uma unidade (mesmo quando o hash já bateu), para que N faturas iguais no ficheiro
+                # só sejam consideradas repetidas até ao número que já está registado.
+                glob = existentes.setdefault("*", _conteudo_global(con))
+                presente = _consumir_global(glob, data0, val0["valor_final"])
+                ja_existe = ja_existe or presente
 
             if efatura and "credito" in _sem_acentos(bruto.get("tipo_doc")):
                 item.update(estado="ignorado", mensagem="Nota de crédito (não importada)")

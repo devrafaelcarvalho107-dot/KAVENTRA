@@ -197,6 +197,7 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
     fornecedor/descrição nunca ficam vazios (fallback `ORIGEM_PADRAO`); `estado_efatura` automático (`_estado_efatura`: e-Fatura, Via Verde,
     cartão ou com nº de documento → `Confirmada e-Fatura`; taxa 0 em Outros Gastos → `Isento IVA`; resto → `Pedir 2ª Via`, IVA retido).
     Separadores `;` `,` tab e codificações utf-8-sig/utf-8/cp1252/latin-1/utf-16 (BOM); cabeçalhos sem acentos e sem distinção de maiúsculas.
+- **Deduplicação da e-Fatura (v6.8, `extratos._conteudo_global`):** a e-Fatura não traz matrícula, por isso o `import_hash` e a comparação por conteúdo (matrícula+data+total) nunca apanhavam faturas já lançadas pelo extrato do cartão, Via Verde ou à mão. Agora cada linha e-Fatura (exceto notas de crédito e linhas desmarcadas) é comparada por **data + total** com todos os registos de `gasoleo`, `oficina` e `outros_gastos`, seja qual for a matrícula/categoria, e fica `duplicado`. Contagem consumível: se o ficheiro tem 3 faturas iguais e só 1 existe, só 1 é duplicada (também quando o hash já bateu, para o saldo não falhar). Sem alterações à BD.
 - **Zerar sistema (`zerar.py`):** `POST /api/sistema/zerar` exige perfil admin, `KAVENTRA_RESET_PASSWORD` configurada
   no `.env` (vazia = função desativada → 403; comparação `hmac.compare_digest`) e confirmação `ZERAR`. Antes cria
   `dados/backups/pre_zerar_AAAA-MM-DD_HHMMSS.db` (`Connection.backup()`). Apaga `gasoleo, oficina, outros_gastos,
@@ -244,7 +245,7 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
 
 Instalação inicial: `INSTALAR.bat`. Configuração local: `.env` (modelo em `.env.example`).
 Testes em `tests/` (`test_api`, `test_base_dados`, `test_calculos`, `test_fiscal`, `test_v2`, `test_v4`, `test_v42`,
-`test_v5`, `test_v6`, `test_v61`, `test_v62`, `test_v63`, `test_v64`, `test_v65`, `test_v67`). Antes de commits que mexam em `static/app.js`: `node --check static/app.js` (nunca escrever `\n` dentro
+`test_v5`, `test_v6`, `test_v61`, `test_v62`, `test_v63`, `test_v64`, `test_v65`, `test_v67`, `test_v68`). Antes de commits que mexam em `static/app.js`: `node --check static/app.js` (nunca escrever `\n` dentro
 de heredocs do shell; usar o editor de ficheiros).
 
 ## Convenções
