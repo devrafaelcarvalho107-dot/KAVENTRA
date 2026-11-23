@@ -16,7 +16,7 @@ import sqlite3
 import tempfile
 import time
 import zipfile
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from . import config
@@ -24,7 +24,10 @@ from . import database as db
 
 ZIPS_A_MANTER = 20
 PREFIXO_ZIP = "KAVENTRA_backup_"
-RE_NOME_ZIP = re.compile(r"^KAVENTRA_backup_[\w.\-]+\.zip$")
+PREFIXO_AUTO = "auto_"
+DIAS_RETENCAO_AUTO = 30
+RE_NOME_AUTO = re.compile(r"^auto_(\d{4}-\d{2}-\d{2})\.zip$")
+RE_NOME_ZIP = re.compile(r"^(?:KAVENTRA_backup_[\w.\-]+|auto_\d{4}-\d{2}-\d{2})\.zip$")
 ENTRADA_BD = "dados/transportes.db"
 ENTRADA_CHAVE = "dados/segredo.key"
 PREFIXO_COMPROVATIVOS = "dados/comprovativos/"
@@ -55,8 +58,14 @@ def criar_zip(destino: str | Path | None = None) -> Path:
     destino = Path(destino) if destino else pasta_destino()
     destino.mkdir(parents=True, exist_ok=True)
     final = destino / f"{PREFIXO_ZIP}{datetime.now():%Y-%m-%d_%H%M%S}.zip"
-    parcial = final.with_suffix(".zip.part")
+    _escrever_zip(final)
+    _limpar_antigos(destino)
+    return final
 
+
+def _escrever_zip(final: Path) -> None:
+    """Escreve o ZIP completo em `final` (via ficheiro .part, para nunca deixar um ZIP incompleto)."""
+    parcial = final.with_suffix(".zip.part")
     with tempfile.TemporaryDirectory() as tmp:
         copia = Path(tmp) / "transportes.db"
         copiar_bd_consistente(copia)
@@ -73,8 +82,6 @@ def criar_zip(destino: str | Path | None = None) -> Path:
                         # Fotografias já vêm comprimidas: guardar sem recomprimir
                         z.write(f, f"{PREFIXO_COMPROVATIVOS}{f.name}", compress_type=zipfile.ZIP_STORED)
     parcial.replace(final)
-    _limpar_antigos(destino)
-    return final
 
 
 def _limpar_antigos(destino: Path) -> None:
@@ -83,6 +90,101 @@ def _limpar_antigos(destino: Path) -> None:
             antigo.unlink()
         except OSError:
             pass
+
+
+# ---------------------------------------------------------------- backup automático diário (v6.4)
+def nome_auto(dia: date) -> str:
+    return f"{PREFIXO_AUTO}{dia:%Y-%m-%d}.zip"
+
+
+def limpar_auto_antigos(pasta: Path, hoje: date | None = None, dias: int = DIAS_RETENCAO_AUTO) -> list[str]:
+    """Apaga só `auto_AAAA-MM-DD.zip` com mais de `dias` dias (pela data do nome). Os backups manuais
+    (KAVENTRA_backup_*), `pre_restore_*` e `pre_zerar_*` nunca são tocados."""
+    hoje = hoje or date.today()
+    limite = hoje - timedelta(days=dias)
+    removidos: list[str] = []
+    try:
+        candidatos = list(pasta.glob(f"{PREFIXO_AUTO}*.zip"))
+    except OSError:
+        return removidos
+    for f in candidatos:
+        m = RE_NOME_AUTO.match(f.name)
+        if not m or not f.is_file():
+            continue
+        try:
+            data = date.fromisoformat(m.group(1))
+            if data < limite:
+                f.unlink()
+                removidos.append(f.name)
+        except (ValueError, OSError):
+            continue
+    return removidos
+
+
+def _pasta_externa_distinta() -> Path | None:
+    """Pasta externa configurada (KAVENTRA_BACKUP_DIR), se existir e for diferente de dados/backups."""
+    escolhida = config.obter("KAVENTRA_BACKUP_DIR")
+    if not escolhida:
+        return None
+    ext = Path(escolhida).expanduser()
+    try:
+        if ext.resolve() == db.backups_dir().resolve():
+            return None
+    except OSError:
+        return None
+    return ext
+
+
+def backup_automatico_se_necessario(hoje: date | None = None) -> dict:
+    """Garante o `auto_AAAA-MM-DD.zip` de hoje em dados/backups/ e, se configurada, a cópia na pasta externa;
+    depois aplica a retenção de 30 dias. Idempotente: chamar várias vezes no mesmo dia não repete o trabalho.
+    A cópia externa falhar (disco desligado, OneDrive em pausa) nunca apaga nem impede a cópia local."""
+    hoje = hoje or date.today()
+    resultado: dict = {"ficheiro": nome_auto(hoje), "criado": False, "externa": None, "removidos": [], "erro": None}
+    if not db.db_path().exists():
+        resultado["ficheiro"] = None
+        return resultado
+    db.garantir_pastas()
+    local = db.backups_dir() / resultado["ficheiro"]
+    if not local.is_file():
+        _escrever_zip(local)
+        resultado["criado"] = True
+
+    ext = _pasta_externa_distinta()
+    if ext is not None:
+        try:
+            ext.mkdir(parents=True, exist_ok=True)
+            destino = ext / local.name
+            if not destino.is_file():
+                parcial = destino.with_suffix(".zip.part")
+                shutil.copy2(local, parcial)
+                parcial.replace(destino)
+                resultado["externa"] = True
+            else:
+                resultado["externa"] = True
+        except OSError as e:
+            resultado["externa"] = False
+            resultado["erro"] = f"Cópia externa falhou: {e}"
+    for pasta in [db.backups_dir()] + ([ext] if ext is not None else []):
+        resultado["removidos"] += limpar_auto_antigos(pasta, hoje)
+    return resultado
+
+
+def definir_pasta_externa(pasta: str) -> str:
+    """Grava (ou limpa, se vazia) KAVENTRA_BACKUP_DIR no .env depois de confirmar que a pasta é gravável."""
+    pasta = (pasta or "").strip()
+    if pasta:
+        caminho = Path(pasta).expanduser()
+        try:
+            caminho.mkdir(parents=True, exist_ok=True)
+            teste = caminho / ".kaventra_teste"
+            teste.write_text("ok", encoding="utf-8")
+            teste.unlink()
+        except OSError as e:
+            raise ValueError(f"Não foi possível gravar nessa pasta: {e}") from e
+        pasta = str(caminho)
+    config.gravar("KAVENTRA_BACKUP_DIR", pasta)
+    return pasta
 
 
 # ---------------------------------------------------------------- listagem
@@ -103,7 +205,8 @@ def listar_zips() -> list[dict]:
     itens = []
     for origem, pasta in _pastas():
         try:
-            ficheiros = [f for f in pasta.glob(f"{PREFIXO_ZIP}*.zip") if f.is_file()]
+            ficheiros = [f for f in list(pasta.glob(f"{PREFIXO_ZIP}*.zip")) + list(pasta.glob(f"{PREFIXO_AUTO}*.zip"))
+                         if f.is_file() and RE_NOME_ZIP.match(f.name)]
         except OSError:
             continue
         for f in ficheiros:

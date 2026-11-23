@@ -119,6 +119,7 @@ const fmtInt = new Intl.NumberFormat("pt-PT", { maximumFractionDigits: 0 });
 const fmt4 = new Intl.NumberFormat("pt-PT", { minimumFractionDigits: 3, maximumFractionDigits: 4 });
 
 let grafico = null; // fora do Alpine para não ser envolvido em Proxy
+let graficoEvolucao = null;
 const leitor = { stream: null, ativo: false, detetor: null, canvas: null, cameras: [], atual: null }; // câmara do leitor de QR
 
 /** Interpreta o QR Code das faturas portuguesas (AT). Igual a app/qr_at.py (pré-visualização no telemóvel). */
@@ -303,8 +304,12 @@ function novoUUID() {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
-/** Reduz fotografias para no máximo 1600 px de largura em JPEG 0,75 (rápido em 4G). */
-async function comprimirImagem(ficheiro, larguraMax = 1600, qualidade = 0.75) {
+const IMG_LADO_MAX = 1600;
+const IMG_QUALIDADE = 0.78;
+
+/** Reduz fotografias para no máximo 1600 px no lado maior, em JPEG 0,78 (rápido em 4G).
+ *  PDFs e outros ficheiros que não sejam imagem seguem sem alteração. */
+async function comprimirImagem(ficheiro, ladoMax = IMG_LADO_MAX, qualidade = IMG_QUALIDADE) {
   if (!ficheiro || !ficheiro.type.startsWith("image/") || ficheiro.type === "image/gif") return ficheiro;
   try {
     let fonte;
@@ -317,7 +322,7 @@ async function comprimirImagem(ficheiro, larguraMax = 1600, qualidade = 0.75) {
         img.src = URL.createObjectURL(ficheiro);
       });
     }
-    const escala = Math.min(1, larguraMax / fonte.width);
+    const escala = Math.min(1, ladoMax / Math.max(fonte.width, fonte.height));
     const canvas = document.createElement("canvas");
     canvas.width = Math.round(fonte.width * escala);
     canvas.height = Math.round(fonte.height * escala);
@@ -330,6 +335,10 @@ async function comprimirImagem(ficheiro, larguraMax = 1600, qualidade = 0.75) {
   } catch (_) {
     return ficheiro; // formato que o browser não descodifica (ex.: HEIC): envia o original
   }
+}
+
+function tamanhoKB(bytes) {
+  return bytes >= 1048576 ? (bytes / 1048576).toFixed(1).replace(".", ",") + " MB" : Math.max(1, Math.round(bytes / 1024)) + " KB";
 }
 
 /** Fila de envios guardada no telemóvel (IndexedDB) para quando não há rede. */
@@ -399,7 +408,7 @@ window.kaventra = function () {
     anos: [hoje.getFullYear()],
     config: {},
     viaturas: [],
-    dash: { kpis: {}, linhas: [], alertas: [], tesouraria: null, alertas_manutencao: [] },
+    dash: { kpis: {}, linhas: [], alertas: [], tesouraria: null, alertas_manutencao: [], alertas_contratos: [], evolucao: null },
     lista: { itens: [], total: 0, soma_sem_iva: 0, soma_final: 0 },
     filtros: { matricula: "", q: "", estado: "" },
     pendentes: { itens: [], total: 0, valor_sem_iva: 0 },
@@ -602,7 +611,8 @@ window.kaventra = function () {
     // Limpa tudo o que o utilizador anterior viu (evita mostrar dados dele ao próximo a entrar). A fila offline fica.
     limparEstado() {
       if (grafico) { try { grafico.destroy(); } catch (_) { /* */ } grafico = null; }
-      this.dash = { kpis: {}, linhas: [], alertas: [], tesouraria: null, alertas_manutencao: [] };
+      if (graficoEvolucao) { try { graficoEvolucao.destroy(); } catch (_) { /* */ } graficoEvolucao = null; }
+      this.dash = { kpis: {}, linhas: [], alertas: [], tesouraria: null, alertas_manutencao: [], alertas_contratos: [], evolucao: null };
       this.lista = { itens: [], total: 0, soma_sem_iva: 0, soma_final: 0 };
       this.pendentes = { itens: [], total: 0, valor_sem_iva: 0 };
       this.desp = { tipo: "todas", itens: [], soma_sem_iva: 0, soma_iva: 0, soma_final: 0, importar: false };
@@ -728,7 +738,37 @@ window.kaventra = function () {
     async carregarDashboard() {
       this.dash = await api("/api/dashboard?" + this.paramsPeriodo());
       if (this.dash.custos_fixos_gerados) this.avisar(`${this.dash.custos_fixos_gerados} custo(s) fixo(s) lançado(s) automaticamente em Outros Gastos`);
-      this.$nextTick(() => { this.desenharGrafico(); if (grafico && this.tab === "dashboard") grafico.resize(); });
+      this.$nextTick(() => {
+        this.desenharGrafico(); this.desenharEvolucao();
+        if (this.tab === "dashboard") { if (grafico) grafico.resize(); if (graficoEvolucao) graficoEvolucao.resize(); }
+      });
+    },
+
+    // Evolução anual: 12 meses do ano escolhido (S/IVA), independente do filtro de mês
+    desenharEvolucao() {
+      const canvas = document.getElementById("grafico-evolucao");
+      const ev = this.dash.evolucao;
+      if (!canvas || !ev || typeof Chart === "undefined") return;
+      const meses = ev.meses || [];
+      const dados = {
+        labels: meses.map((m) => MESES[m.mes - 1].slice(0, 3)),
+        datasets: [
+          { type: "bar", label: "Faturação", data: meses.map((m) => m.faturacao), backgroundColor: "#2563eb", order: 2 },
+          { type: "bar", label: "Total Despesas", data: meses.map((m) => m.despesas), backgroundColor: "#f97316", order: 2 },
+          { type: "line", label: "Resultado Líquido", data: meses.map((m) => m.resultado), borderColor: "#16a34a",
+            backgroundColor: "#16a34a", tension: 0.25, pointRadius: 3, order: 1 },
+        ],
+      };
+      if (graficoEvolucao) { graficoEvolucao.data = dados; graficoEvolucao.update(); return; }
+      graficoEvolucao = new Chart(canvas, {
+        data: dados,
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          interaction: { mode: "index", intersect: false },
+          plugins: { tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${fmtEur.format(c.raw)}` } } },
+          scales: { y: { ticks: { callback: (v) => fmtEur.format(v) } } },
+        },
+      });
     },
 
     desenharGrafico() {
@@ -998,6 +1038,39 @@ window.kaventra = function () {
       this.prepararPlanos();
     },
 
+    // Duplicar: abre o modal «Novo Registo» com os mesmos dados, mas data de hoje, sem nº de documento e sem comprovativo
+    duplicar(tabela, r) {
+      if (!this.tiposPermitidos().includes(tabela)) return this.avisar("Sem permissão para criar este tipo de registo.", true);
+      this.form = formVazio(tabela);
+      const f = { matricula: r.matricula, data: hojeISO() };
+      for (const c of TABELAS[tabela].campos) {
+        const v = r[c.campo];
+        f[c.campo] = v === null || v === undefined ? "" : c.tipo ? String(v).replace(".", ",") : v;
+      }
+      if (tabela === "faturacao") {
+        f.num_fatura = "";
+        f.data_vencimento = "";
+        f.data_recebimento = "";
+        f.estado_pagamento = (this.config.estados_pagamento || ["Pendente"])[0];
+      }
+      this.form.f = f;
+      this.form.valor = String(r.valor_sem_iva).replace(".", ",");
+      const taxa = Number(r.taxa_iva);
+      this.form.taxaModo = taxa === 23 ? "23" : taxa === 0 ? "0" : "manual";
+      this.form.taxaManual = this.form.taxaModo === "manual" ? String(taxa).replace(".", ",") : "";
+      this.form.aberto = true;
+      this.prepararPlanos();
+      this.avisar("Registo duplicado: confirme a data e os valores antes de gravar");
+    },
+
+    // Motorista: duplica um dos seus registos (vai buscar os dados completos ao servidor)
+    async duplicarMeu(r) {
+      try {
+        const reg = await api(`/api/registos/${r.tabela}/${r.id}`);
+        this.duplicar(r.tabela, reg);
+      } catch (e) { this.erro(e); }
+    },
+
     taxa() {
       if (this.form.taxaModo === "manual") {
         const t = lerNumero(this.form.taxaManual);
@@ -1047,6 +1120,9 @@ window.kaventra = function () {
       fm.aGuardar = true;
       try {
         const ficheiro = fm.ficheiro ? await comprimirImagem(fm.ficheiro) : null;
+        if (ficheiro && ficheiro !== fm.ficheiro) {
+          this.avisar(`Foto otimizada: ${tamanhoKB(fm.ficheiro.size)} → ${tamanhoKB(ficheiro.size)}`);
+        }
         if (fm.id) {
           // Edição (só administrador, com ligação ao PC)
           const reg = await api(`/api/registos/${fm.tabela}/${fm.id}`, json("PUT", dados));
@@ -1257,11 +1333,18 @@ window.kaventra = function () {
       const prazos = (this.dash.alertas || []).length;
       const manut = (this.dash.alertas_manutencao || []).length;
       const venc = (this.dash.tesouraria || {}).n_vencidas || 0;
+      const contr = (this.dash.alertas_contratos || []).length;
       const partes = [];
       if (prazos) partes.push(`${prazos} prazo(s) legal(is)`);
       if (manut) partes.push(`${manut} manutenção(ões)`);
+      if (contr) partes.push(`${contr} contrato(s) a terminar`);
       if (venc) partes.push(`${venc} fatura(s) vencida(s)`);
-      return { total: prazos + manut + venc, resumo: partes.join(" · ") };
+      return { total: prazos + manut + contr + venc, resumo: partes.join(" · ") };
+    },
+    textoContrato(c) {
+      if (c.dias < 0) return `terminou há ${-c.dias} dia(s)`;
+      if (c.dias === 0) return "termina hoje";
+      return `termina em ${c.dias} dia(s)`;
     },
 
     // ------------------------------------------------ frota (cartões por matrícula)
@@ -2069,7 +2152,7 @@ window.kaventra = function () {
       return typeof d === "string" ? d : JSON.stringify(d);
     },
 
-    backups: { lista: [], pasta_externa: "", selecionado: "", a_trabalhar: false },
+    backups: { lista: [], pasta_externa: "", pasta_local: "", pasta_configurada: "", pasta_edit: "", retencao: 30, selecionado: "", a_trabalhar: false },
 
     async carregarBackups() {
       if (!this.ehAdmin()) return;
@@ -2077,8 +2160,23 @@ window.kaventra = function () {
         const r = await api("/api/backups");
         this.backups.lista = r.backups;
         this.backups.pasta_externa = r.pasta_externa;
+        this.backups.pasta_local = r.pasta_local || "";
+        this.backups.pasta_configurada = r.pasta_configurada || "";
+        this.backups.pasta_edit = r.pasta_configurada || "";
+        this.backups.retencao = r.retencao_auto_dias || 30;
         if (!r.backups.some(b => b.origem + "|" + b.nome === this.backups.selecionado)) this.backups.selecionado = "";
       } catch (e) { this.erro(e); }
+    },
+
+    async guardarPastaBackup() {
+      this.backups.a_trabalhar = true;
+      try {
+        const r = await api("/api/backups/destino", json("PUT", { pasta: this.backups.pasta_edit.trim() }));
+        this.avisar(r.pasta_configurada ? "Cópia extra ativa em " + r.pasta_configurada : "Cópia extra desativada");
+        await api("/api/backups/automatico", { method: "POST" });  // já faz a cópia de hoje para a nova pasta
+        await this.carregarBackups();
+      } catch (e) { this.erro(e); }
+      this.backups.a_trabalhar = false;
     },
 
     async criarBackupZip() {

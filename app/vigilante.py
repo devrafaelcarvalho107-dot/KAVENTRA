@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 import urllib.error
 import urllib.request
 from logging.handlers import RotatingFileHandler
@@ -17,6 +18,7 @@ from typing import Callable
 INTERVALO_S = 60
 TIMEOUT_PUBLICO_S = 10
 FALHAS_PARA_REINICIAR = 2
+INTERVALO_TAREFA_S = 1800  # verifica meia em meia hora se já existe o backup automático do dia
 LOG_MAX_BYTES = 5 * 1024 * 1024
 LOG_BACKUPS = 3
 
@@ -49,7 +51,9 @@ class Vigilante:
     def __init__(self, url_local: str, obter_url_publica: Callable[[], str | None],
                  reiniciar_tunel: Callable[[], None], logger: logging.Logger,
                  verificar: Callable[[str, float], bool] = responde,
-                 intervalo: float = INTERVALO_S) -> None:
+                 intervalo: float = INTERVALO_S,
+                 tarefa_diaria: Callable[[], object] | None = None,
+                 intervalo_tarefa: float = INTERVALO_TAREFA_S) -> None:
         self.url_local = url_local.rstrip("/") + "/api/health"
         self.obter_url_publica = obter_url_publica
         self.reiniciar_tunel = reiniciar_tunel
@@ -59,8 +63,35 @@ class Vigilante:
         self.falhas_publico = 0
         self.local_ok = True
         self.reinicios = 0
+        self.tarefa_diaria = tarefa_diaria
+        self.intervalo_tarefa = intervalo_tarefa
+        self._ultima_tarefa: float | None = None
         self._parar = threading.Event()
         self._thread: threading.Thread | None = None
+
+    def correr_tarefa_diaria(self, agora: float | None = None) -> bool:
+        """Corre a tarefa diária (backup automático) no arranque e depois, no máximo, de `intervalo_tarefa` em
+        `intervalo_tarefa` segundos. A própria tarefa é idempotente (só faz algo se ainda não existir o backup
+        do dia), por isso uma falha (ex.: pasta externa offline) é repetida mais tarde, sem sobrecarregar.
+        Nunca levanta exceções. Devolve True se a tarefa correu."""
+        if self.tarefa_diaria is None:
+            return False
+        agora = time.monotonic() if agora is None else agora
+        if self._ultima_tarefa is not None and agora - self._ultima_tarefa < self.intervalo_tarefa:
+            return False
+        self._ultima_tarefa = agora
+        try:
+            resultado = self.tarefa_diaria()
+            if isinstance(resultado, dict):
+                if resultado.get("criado"):
+                    self.log.info("Backup automático criado: %s", resultado.get("ficheiro"))
+                if resultado.get("removidos"):
+                    self.log.info("Backups automáticos antigos removidos: %s", ", ".join(resultado["removidos"]))
+                if resultado.get("erro"):
+                    self.log.warning("Backup automático: %s", resultado["erro"])
+        except Exception:  # noqa: BLE001 - o vigilante nunca pode morrer
+            self.log.exception("Erro no backup automático diário")
+        return True
 
     def verificar_uma_vez(self) -> str:
         """Uma ronda. Devolve 'ok', 'local_falhou', 'publico_falhou', 'tunel_reiniciado' ou 'sem_tunel'."""
@@ -97,11 +128,13 @@ class Vigilante:
         return "tunel_reiniciado"
 
     def _ciclo(self) -> None:
+        self.correr_tarefa_diaria()  # no arranque: cria o backup do dia se ainda não existir
         while not self._parar.wait(self.intervalo):
             try:
                 self.verificar_uma_vez()
             except Exception:  # noqa: BLE001
                 self.log.exception("Erro no vigilante")
+            self.correr_tarefa_diaria()
 
     def iniciar(self) -> None:
         self._parar.clear()

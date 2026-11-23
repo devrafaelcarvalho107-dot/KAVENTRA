@@ -1416,7 +1416,25 @@ def backup_agora():
 @app.get("/api/backups")
 def listar_backups():
     """Backups .zip (pasta local e pasta externa configurada), com data e tamanho."""
-    return {"pasta_externa": str(backup_zip.pasta_destino()), "backups": backup_zip.listar_zips()}
+    from . import config as cfg
+    return {"pasta_externa": str(backup_zip.pasta_destino()),
+            "pasta_configurada": cfg.obter("KAVENTRA_BACKUP_DIR"),
+            "pasta_local": str(db.backups_dir()),
+            "retencao_auto_dias": backup_zip.DIAS_RETENCAO_AUTO,
+            "backups": backup_zip.listar_zips()}
+
+
+@app.put("/api/backups/destino")
+def definir_destino_backup(dados: dict = Body(...)):
+    """Define (ou limpa, com texto vazio) a pasta externa extra para os backups (KAVENTRA_BACKUP_DIR)."""
+    pasta = backup_zip.definir_pasta_externa(str(dados.get("pasta") or ""))
+    return {"pasta_configurada": pasta, "pasta_externa": str(backup_zip.pasta_destino())}
+
+
+@app.post("/api/backups/automatico")
+def correr_backup_automatico():
+    """Corre já a verificação do backup automático do dia (idempotente)."""
+    return backup_zip.backup_automatico_se_necessario()
 
 
 @app.post("/api/backups/zip")

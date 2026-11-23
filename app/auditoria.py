@@ -79,7 +79,7 @@ def acao_do_pedido(metodo: str, caminho: str) -> str:
         return "ZERAR_SISTEMA"
     if caminho == "/api/faturacao/pagar-todas":
         return "EDITAR"
-    if caminho in ("/api/backup", "/api/backups/zip"):
+    if caminho in ("/api/backup", "/api/backups/zip", "/api/backups/automatico"):
         return "CRIAR_BACKUP"
     if caminho.startswith("/api/importar/") or caminho == "/api/faturacao/saft/importar":
         return "IMPORTAR"

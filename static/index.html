@@ -204,6 +204,9 @@
             <div class="text-xs" :class="r.tem_comprovativo ? 'text-emerald-700' : 'text-slate-400'"
                  x-text="r.tem_comprovativo ? '📷 com foto' : 'sem foto'"></div>
           </div>
+          <div class="flex flex-col items-end gap-1">
+            <button @click="duplicarMeu(r)" class="px-2 py-1 rounded bg-slate-200 text-xs" title="Novo registo com os mesmos dados e a data de hoje">Duplicar</button>
+          </div>
           <div class="flex flex-col items-end gap-1" x-show="r.editavel">
             <button @click="corrigirMeu(r)" class="px-2 py-1 rounded bg-slate-200 text-xs">Corrigir</button>
             <button @click="apagar(r.tabela, r)" class="px-2 py-1 rounded bg-red-100 text-red-700 text-xs">Apagar</button>
@@ -266,6 +269,22 @@
                 <b x-text="m.matricula"></b>
                 <span x-text="m.tipo_servico"></span>
                 <span class="ml-auto text-xs text-right font-semibold" x-text="textoManut(m)"></span>
+              </div>
+            </template>
+          </div>
+        </div>
+        <div x-show="dash.alertas_contratos && dash.alertas_contratos.length">
+          <div class="text-xs font-semibold text-slate-600 mb-1 flex items-center">📅 Custos fixos / contratos a terminar
+            <button @click="irDespesas('fixos')" class="ml-auto text-xs text-blue-700 underline">Ver Custos Fixos</button></div>
+          <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            <template x-for="c in dash.alertas_contratos || []" :key="c.id">
+              <div class="rounded-lg px-3 py-2 text-sm flex items-center gap-2"
+                   :class="c.estado === 'terminado' ? 'bg-red-100 text-red-800' : 'bg-amber-100 text-amber-900'">
+                <b class="truncate" x-text="c.descricao || c.categoria"></b>
+                <span class="text-xs text-slate-600" x-text="c.matricula === 'GERAL' ? '' : c.matricula"></span>
+                <span class="ml-auto text-xs text-right">
+                  <span x-text="textoContrato(c)"></span><br><span x-text="dataPT(c.data_fim)"></span>
+                </span>
               </div>
             </template>
           </div>
@@ -412,6 +431,16 @@
     <div x-show="!dash.linhas.length" class="bg-white rounded-xl shadow mb-4 p-8 text-center text-slate-500"><svg class="w-10 h-10 mx-auto mb-2 text-slate-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" stroke-linejoin="round"/></svg><div class="font-medium">Sem registos neste período</div>
   <button x-show="ehAdmin()" @click="novo()" class="mt-3 text-sm bg-orange-500 text-white px-3 py-1.5 rounded shadow min-h-[44px]">+ Novo Registo</button></div>
 
+    <div class="bg-white rounded-xl shadow p-4 mb-4">
+      <div class="text-sm font-semibold mb-2">Evolução mensal · <span x-text="ano"></span> <span class="text-xs text-slate-500 font-normal">(S/IVA, os 12 meses do ano)</span></div>
+      <div class="relative h-72"><canvas id="grafico-evolucao" role="img" aria-label="Faturação, despesas e resultado líquido por mês"></canvas></div>
+      <div x-show="dash.evolucao" class="text-xs text-slate-600 num mt-2">
+        Ano: Faturação <span x-text="eur(dash.evolucao && dash.evolucao.total_faturacao)"></span> ·
+        Despesas <span x-text="eur(dash.evolucao && dash.evolucao.total_despesas)"></span> ·
+        Resultado <span :class="cor(dash.evolucao && dash.evolucao.total_resultado)" x-text="eur(dash.evolucao && dash.evolucao.total_resultado)"></span>
+      </div>
+    </div>
+
     <div class="bg-white rounded-xl shadow p-4">
       <div class="text-sm font-semibold mb-2">Faturação vs Gastos por matrícula</div>
       <div class="relative h-72"><canvas id="grafico"></canvas></div>
@@ -551,6 +580,7 @@
                   <button x-show="r.estado_pagamento !== 'Paga'" @click="marcarPaga(r)" :disabled="!!ocupado['paga' + r.id]"
                           class="px-2 py-1 rounded bg-green-600 text-white text-xs disabled:opacity-50" title="Regista o recebimento com a data de hoje" x-text="ocupado['paga' + r.id] ? 'A registar...' : '✓ Marcar como Paga'"></button>
                   <button x-show="ehAdmin()" @click="editar(tab, r)" class="px-2 py-1 rounded bg-slate-200 text-xs">Editar</button>
+                  <button x-show="ehAdmin()" @click="duplicar(tab, r)" class="px-2 py-1 rounded bg-slate-200 text-xs" title="Novo registo com os mesmos dados e a data de hoje">Duplicar</button>
                   <button x-show="ehAdmin()" @click="apagar(tab, r)" class="px-2 py-1 rounded bg-red-100 text-red-700 text-xs">Apagar</button>
                 </td>
               </tr>
@@ -592,6 +622,7 @@
                       class="col-span-2 min-h-[44px] rounded-lg bg-green-600 text-white text-sm font-medium disabled:opacity-50"
                       x-text="ocupado['paga' + r.id] ? 'A registar...' : '✓ Marcar como Paga'"></button>
               <button x-show="ehAdmin()" @click="editar(tab, r)" class="min-h-[44px] rounded-lg bg-slate-200 text-sm">Editar</button>
+              <button x-show="ehAdmin()" @click="duplicar(tab, r)" class="min-h-[44px] rounded-lg bg-slate-200 text-sm">Duplicar</button>
               <button x-show="ehAdmin()" @click="apagar(tab, r)" class="min-h-[44px] rounded-lg bg-red-100 text-red-700 text-sm">Apagar</button>
             </div>
           </div>
@@ -967,6 +998,7 @@
                           :title="r.confirmado_por ? 'Retirar confirmação (só administrador)' : 'Confirmar: o motorista deixa de poder alterar'"
                           x-text="r.confirmado_por ? '✔ Confirmado' : 'Confirmar'"></button>
                   <button x-show="ehAdmin()" @click="editar(r._tabela, r)" class="px-2 py-1 rounded bg-slate-200 text-xs">Editar</button>
+                  <button x-show="ehAdmin()" @click="duplicar(r._tabela, r)" class="px-2 py-1 rounded bg-slate-200 text-xs" title="Novo registo com os mesmos dados e a data de hoje">Duplicar</button>
                   <button x-show="ehAdmin()" @click="apagar(r._tabela, r)" class="px-2 py-1 rounded bg-red-100 text-red-700 text-xs">Apagar</button>
                   <select x-show="ehContab() && r._tabela !== 'gasoleo'" @change="mudarEstadoEfatura(r, r._tabela, $event.target.value)"
                           class="border rounded px-1 py-1 text-xs bg-white" title="Alterar o estado e-Fatura">
@@ -1018,6 +1050,7 @@
                       class="col-span-2 min-h-[44px] rounded-lg text-sm font-medium disabled:opacity-50" :class="r.confirmado_por ? 'bg-green-100 text-green-800' : 'bg-emerald-600 text-white'"
                       x-text="r.confirmado_por ? '✔ Confirmado' : 'Confirmar'"></button>
               <button x-show="ehAdmin()" @click="editar(r._tabela, r)" class="min-h-[44px] rounded-lg bg-slate-200 text-sm">Editar</button>
+              <button x-show="ehAdmin()" @click="duplicar(r._tabela, r)" class="min-h-[44px] rounded-lg bg-slate-200 text-sm">Duplicar</button>
               <button x-show="ehAdmin()" @click="apagar(r._tabela, r)" class="min-h-[44px] rounded-lg bg-red-100 text-red-700 text-sm">Apagar</button>
               <select x-show="ehContab() && r._tabela !== 'gasoleo'" @change="mudarEstadoEfatura(r, r._tabela, $event.target.value)"
                       class="col-span-2 min-h-[44px] border rounded-lg px-2 text-sm bg-white" title="Alterar o estado e-Fatura">
@@ -1404,7 +1437,18 @@
       <div class="bg-white rounded-xl shadow p-4" x-init="carregarBackups()">
         <h2 class="font-bold mb-2">Cópias de Segurança (Backup &amp; Restauro)</h2>
         <p class="text-xs text-slate-500 mb-2">O ZIP inclui a base de dados (cópia consistente, sem ficheiros temporários), os comprovativos e a chave de sessão.
-          Pasta externa (OneDrive/Drive): <code class="break-all" x-text="backups.pasta_externa"></code></p>
+          Backups manuais vão para: <code class="break-all" x-text="backups.pasta_externa"></code></p>
+        <div class="bg-slate-50 border rounded p-3 mb-3 text-sm">
+          <p class="font-semibold mb-1">Backup automático diário</p>
+          <p class="text-xs text-slate-500 mb-2">Todos os dias é criado <code>auto_AAAA-MM-DD.zip</code> em <code class="break-all" x-text="backups.pasta_local || 'dados/backups'"></code>
+            (no arranque do servidor, se ainda não existir o de hoje). Os automáticos com mais de <span x-text="backups.retencao"></span> dias são apagados;
+            os manuais, <code>pre_restore_*</code> e <code>pre_zerar_*</code> nunca.</p>
+          <label class="block text-xs text-slate-600 mb-1" for="pasta_backup_extra">Cópia extra numa pasta externa (OneDrive, Google Drive…) — deixe vazio para desativar</label>
+          <div class="flex flex-wrap gap-2">
+            <input id="pasta_backup_extra" type="text" x-model="backups.pasta_edit" placeholder="C:\Users\...\OneDrive\KAVENTRA" class="flex-1 min-w-0 border rounded px-2 py-1.5 text-sm">
+            <button @click="guardarPastaBackup()" :disabled="backups.a_trabalhar || backups.pasta_edit.trim() === backups.pasta_configurada" class="bg-slate-700 text-white text-sm px-3 py-1.5 rounded disabled:opacity-40">Guardar pasta</button>
+          </div>
+        </div>
         <div class="flex flex-wrap gap-2 mb-3">
           <button @click="criarBackupZip()" :disabled="backups.a_trabalhar" class="bg-slate-700 text-white text-sm px-3 py-1.5 rounded disabled:opacity-50">💾 Backup Manual Agora</button>
           <button @click="carregarBackups()" class="bg-slate-100 text-sm px-3 py-1.5 rounded">↻ Atualizar lista</button>
@@ -1427,7 +1471,7 @@
           <input type="file" accept=".zip,application/zip" @change="restaurarBackupFicheiro($event)" class="text-sm max-w-full">
         </div>
         <p class="text-xs text-slate-500 mt-2">Antes de restaurar é criada automaticamente uma salvaguarda <code>pre_restore_*.db</code> em <code>dados/backups</code>.
-          É criado também um backup .db por dia automaticamente.</p>
+          Ao arrancar é criado também um backup .db por dia em <code>dados/backups</code>.</p>
       </div>
 
       <div class="bg-white rounded-xl shadow p-4">

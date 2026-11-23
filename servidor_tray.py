@@ -265,10 +265,11 @@ def main() -> None:
     except Exception:  # noqa: BLE001
         log(traceback.format_exc(), erro=True)
 
-    from app import tunel
+    from app import backup_zip, tunel
     from app.vigilante import Vigilante
 
-    vigilante = Vigilante(URL_LOCAL, lambda: tunel.estado().get("url"), servidor.tunel.reiniciar, _logger)
+    vigilante = Vigilante(URL_LOCAL, lambda: tunel.estado().get("url"), servidor.tunel.reiniciar, _logger,
+                          tarefa_diaria=backup_zip.backup_automatico_se_necessario)
     vigilante.iniciar()
 
     if novas:

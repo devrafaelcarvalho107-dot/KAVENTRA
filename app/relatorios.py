@@ -221,6 +221,59 @@ def alertas_prazos(con: sqlite3.Connection, hoje: date | None = None, dias: int 
     return alertas
 
 
+def alertas_contratos(con: sqlite3.Connection, hoje: date | None = None,
+                      dias_antes: int = 30, dias_depois: int = 15) -> list[dict]:
+    """Custos fixos ativos com `data_fim` a terminar nos próximos `dias_antes` dias ou terminados há
+    no máximo `dias_depois` dias (contratos, rendas, leasings, seguros a renovar)."""
+    hoje = hoje or date.today()
+    alertas = []
+    rows = con.execute(
+        "SELECT id, matricula, categoria, descricao, data_fim FROM custos_fixos "
+        "WHERE ativo = 1 AND data_fim IS NOT NULL AND data_fim != '' ORDER BY data_fim, id")
+    for r in rows:
+        try:
+            fim = date.fromisoformat(str(r["data_fim"])[:10])
+        except ValueError:
+            continue
+        faltam = (fim - hoje).days
+        if -dias_depois <= faltam <= dias_antes:
+            alertas.append({
+                "id": r["id"], "matricula": r["matricula"], "categoria": r["categoria"],
+                "descricao": r["descricao"], "data_fim": fim.isoformat(), "dias": faltam,
+                "estado": "terminado" if faltam < 0 else "a_terminar",
+            })
+    return alertas
+
+
+def evolucao_mensal(con: sqlite3.Connection, ano: int) -> dict:
+    """Os 12 meses de `ano` (S/IVA): faturação, total de despesas (gasóleo + oficina + outros) e resultado."""
+    ano = int(ano)
+    ini, fim = periodo(ano, None)
+
+    def por_mes(tabela: str) -> dict[int, float]:
+        rows = con.execute(
+            f"SELECT CAST(substr(data, 6, 2) AS INTEGER) AS m, COALESCE(SUM(valor_sem_iva), 0) AS s "
+            f"FROM {tabela} WHERE data BETWEEN ? AND ? GROUP BY 1", (ini, fim))
+        return {r["m"]: r["s"] or 0.0 for r in rows}
+
+    fat = por_mes("faturacao")
+    desp = {m: 0.0 for m in range(1, 13)}
+    for tabela in ("gasoleo", "oficina", "outros_gastos"):
+        for m, v in por_mes(tabela).items():
+            if m in desp:
+                desp[m] += v
+    meses = []
+    for m in range(1, 13):
+        f, d = arred(fat.get(m, 0.0)), arred(desp[m])
+        meses.append({"mes": m, "faturacao": f, "despesas": d, "resultado": arred(f - d)})
+    return {
+        "ano": ano, "meses": meses,
+        "total_faturacao": arred(sum(x["faturacao"] for x in meses)),
+        "total_despesas": arred(sum(x["despesas"] for x in meses)),
+        "total_resultado": arred(sum(x["resultado"] for x in meses)),
+    }
+
+
 def dashboard(con: sqlite3.Connection, ano: int, mes: int | None) -> dict:
     ini, fim = periodo(ano, mes)
     fat = _somas(con, "faturacao", ini, fim)
@@ -274,6 +327,8 @@ def dashboard(con: sqlite3.Connection, ano: int, mes: int | None) -> dict:
         "alertas": alertas_prazos(con),
         "tesouraria": tesouraria(con, ini, fim),
         "alertas_manutencao": manutencao.alertas(con),
+        "alertas_contratos": alertas_contratos(con),
+        "evolucao": evolucao_mensal(con, ano),
     }
 
 

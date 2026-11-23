@@ -21,7 +21,7 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
 - **Frontend:** `static/` PWA mobile-first sem build (Alpine.js 3, Tailwind, Chart.js, jsQR). `index.html`,
   `app.js`, `sw.js`. **Bibliotecas locais em `static/vendor/`** (`alpine.min.js`, `tailwindcss.js`,
   `chart.umd.min.js`, `jsQR.js`): a app não faz nenhum pedido externo e funciona offline. Ao mudar ficheiros
-  estáticos subir a versão da cache em `sw.js` (`kaventra-vX-Y`, atual `kaventra-v6-4`); o `sw.js` guarda também `vendor/` e serve `index.html`/`app.js`/navegações em
+  estáticos subir a versão da cache em `sw.js` (`kaventra-vX-Y`, atual `kaventra-v6-5`); o `sw.js` guarda também `vendor/` e serve `index.html`/`app.js`/navegações em
   **network-first** (`no-store`) com cache só como recurso offline.
 - **Separadores (administrador), exatamente 5** (barra superior no PC, barra inferior no telemóvel):
   1. **Resultados** (`dashboard`): alertas unificados recolhíveis (prazos legais, manutenção por km, faturas
@@ -121,6 +121,25 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
   `.env` (`KAVENTRA_DRIVER_PIN`), `KAVENTRA_DRIVER_PINS` (`PIN:Nome,PIN:Nome`) e os motoristas da tabela
   `utilizadores` (gerida em Definições). O nome do motorista vai no cookie e grava-se em `registado_por`
   (administrador = "Admin"). Registos feitos offline ficam com o autor autenticado no momento da sincronização.
+- **Backups automáticos diários (v6.4, `backup_zip.py` + `vigilante.py`):** o vigilante corre
+  `backup_automatico_se_necessario()` no arranque e, no máximo, de 30 em 30 min (`INTERVALO_TAREFA_S`); só cria algo se
+  ainda não existir `dados/backups/auto_AAAA-MM-DD.zip` do dia (idempotente, mesmo formato e `Connection.backup()` do
+  backup manual). `KAVENTRA_BACKUP_DIR` (`.env`, editável em Definições ⚙ → Cópias de segurança via `PUT /api/backups/destino`
+  `{pasta}`; vazio = limpa) recebe uma **cópia extra**; a cópia local em `dados/backups/` mantém-se sempre e uma falha da
+  pasta externa nunca a impede (`externa: false` + `erro`). **Retenção:** apaga só `auto_AAAA-MM-DD.zip` com mais de 30
+  dias (local e externa); nunca toca em `KAVENTRA_backup_*`, `pre_restore_*`, `pre_zerar_*` nem noutros ficheiros.
+  `POST /api/backups/automatico` corre a verificação já; `GET /api/backups` devolve também `pasta_configurada`, `pasta_local`,
+  `retencao_auto_dias`; os `auto_*.zip` aparecem na lista e podem ser restaurados. Os testes redirecionam `config.ENV_PATH`.
+- **Resultados v6.4:** `dashboard` devolve `evolucao` (`relatorios.evolucao_mensal`: 12 meses do ano com Faturação S/IVA,
+  Total Despesas S/IVA = gasóleo + oficina + outros, Resultado Líquido; ignora o filtro de mês) e `alertas_contratos`
+  (`relatorios.alertas_contratos`: `custos_fixos` ativos com `data_fim` a ≤ 30 dias de terminar ou terminados há ≤ 15 dias,
+  `estado` `a_terminar|terminado`). Gráfico «Evolução mensal» (`#grafico-evolucao`) e bloco «Custos fixos / contratos a
+  terminar» no painel de alertas unificado.
+- **Telemóvel v6.4 (`static/app.js`):** `comprimirImagem` reduz imagens (não PDFs) para 1600 px no lado maior, JPEG 0,78, antes de
+  enviar e antes de guardar na fila IndexedDB (aviso «Foto otimizada: X → Y»). Botão **Duplicar** (`duplicar`/`duplicarMeu`)
+  nas linhas e cartões de Despesas e Faturação (admin) e nos «meus registos» do motorista: abre **+ Novo Registo** com
+  mesma matrícula, fornecedor/cliente, categoria, descrição, taxa e valores, mas data de hoje, sem nº de fatura/documento
+  e sem comprovativo; na Faturação o estado volta ao primeiro (Pendente) e sem vencimento/recebimento.
 - **Backup/restauro seguro (`backup_zip.py`):** a base é copiada com `sqlite3.Connection.backup()` (consistente
   com WAL; nunca copiar `-wal`/`-shm`). O ZIP leva a base, `comprovativos/` e `segredo.key`. Restaurar cria antes
   `dados/backups/pre_restore_AAAA-MM-DD_HHMMSS.db`, valida o ZIP/DB, restaura com `backup()` e **não substitui** o `segredo.key`
@@ -189,7 +208,7 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
 
 Instalação inicial: `INSTALAR.bat`. Configuração local: `.env` (modelo em `.env.example`).
 Testes em `tests/` (`test_api`, `test_base_dados`, `test_calculos`, `test_fiscal`, `test_v2`, `test_v4`, `test_v42`,
-`test_v5`, `test_v6`, `test_v61`, `test_v62`, `test_v63`). Antes de commits que mexam em `static/app.js`: `node --check static/app.js` (nunca escrever `\n` dentro
+`test_v5`, `test_v6`, `test_v61`, `test_v62`, `test_v63`, `test_v64`). Antes de commits que mexam em `static/app.js`: `node --check static/app.js` (nunca escrever `\n` dentro
 de heredocs do shell; usar o editor de ficheiros).
 
 ## Convenções
