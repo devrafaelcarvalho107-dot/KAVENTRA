@@ -23,7 +23,7 @@ ALVOS = (
     (re.compile(r"^/api/registos/(?P<t>\w+)/(?P<id>\d+)(/comprovativo)?$"), None),
     (re.compile(r"^/api/faturacao/(?P<id>\d+)/pagar$"), "faturacao"),
     (re.compile(r"^/api/iuc/(?P<id>\d+)"), "iuc_registos"),
-    (re.compile(r"^/api/custos-fixos/(?P<id>\d+)$"), "custos_fixos"),
+    (re.compile(r"^/api/custos-fixos/(?P<id>\d+)(/gerar-em-falta)?$"), "custos_fixos"),
     (re.compile(r"^/api/manutencao/(?P<id>\d+)$"), "manutencao_planos"),
     (re.compile(r"^/api/utilizadores/(?P<id>\d+)"), "utilizadores"),
     (re.compile(r"^/api/viaturas/(?P<id>[^/]+)$"), "viaturas"),

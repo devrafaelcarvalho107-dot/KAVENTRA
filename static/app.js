@@ -1167,6 +1167,36 @@ window.kaventra = function () {
       return [r.categoria, r.descricao].filter(Boolean).join(" · ");
     },
 
+    // Tabelas de duas linhas (v6.3): linha principal, sublinha técnica e totais das linhas visíveis
+    principalDespesa(r) {
+      if (r._tabela === "gasoleo") return [r.fornecedor, r.produto].filter(Boolean).join(" · ") || "Gasóleo";
+      if (r._tabela === "oficina") return r.fornecedor || r.descricao || "Oficina";
+      return r.descricao || r.categoria || "Outros";
+    },
+    precoLitro(r) {
+      return r.quantidade > 0 && r.valor_sem_iva != null ? fmt4.format(r.valor_sem_iva / r.quantidade) + " €/L" : "";
+    },
+    subDespesa(r) {
+      const partes = [];
+      if (r.documento_ref) partes.push(r.documento_ref);
+      if (r._tabela === "gasoleo") {
+        if (r.quantidade) partes.push(fmtNum.format(r.quantidade) + " L");
+        const pl = this.precoLitro(r);
+        if (pl) partes.push(pl);
+        if (r.km) partes.push(fmtInt.format(r.km) + " km");
+      } else if (r._tabela === "oficina") {
+        if (r.fornecedor && r.descricao) partes.push(r.descricao);
+      } else if (r.descricao && r.categoria) {
+        partes.push(r.categoria);
+      }
+      return partes.join(" · ");
+    },
+    totaisLinhas(itens) {
+      const s = (f) => Math.round((itens || []).reduce((acc, r) => acc + (Number(f(r)) || 0), 0) * 100) / 100;
+      return { sem: s((r) => r.valor_sem_iva), iva: s((r) => this.ivaDespesa(r)), final: s((r) => r.valor_final) };
+    },
+    estadoPagamentoTexto(r) { return this.celula(r, { campo: "estado_pagamento" }); },
+
     // ------------------------------------------------ alertas unificados (Resultados)
     alertasUnif() {
       const prazos = (this.dash.alertas || []).length;
@@ -1528,10 +1558,43 @@ window.kaventra = function () {
         try {
           const r = await api("/api/custos-fixos/gerar", json("POST", { ano: this.ano, mes }));
           this.avisar(`${r.criados} custo(s) fixo(s) lançado(s) em Outros Gastos (${MESES[mes - 1]} ${this.ano})`
-            + (r.existentes ? ` · ${r.existentes} já estavam lançados` : ""));
+            + (r.existentes ? ` · ${r.existentes} já estavam lançados` : "")
+            + (r.fora_vigencia ? ` · ${r.fora_vigencia} fora de vigência` : ""));
           await this.carregarCustos();
         } catch (e) { this.erro(e); }
       });
+    },
+
+    // lança todos os meses em falta de um custo fixo (da data de início até ao mês atual ou data de fim)
+    async gerarMesesEmFalta(c) {
+      return this.comEstado("falta" + c.id, async () => {
+        try {
+          const r = await api(`/api/custos-fixos/${c.id}/gerar-em-falta`, json("POST", {}));
+          this.avisar(r.criados ? `${r.criados} mês(es) lançado(s) em Outros Gastos` : "Não havia meses em falta");
+          await this.carregarCustos();
+        } catch (e) { this.erro(e); }
+      });
+    },
+
+    // totais mensais dos custos fixos em vigor (rodapé da tabela)
+    totaisCustos() {
+      const v = (this.custos.itens || []).filter((c) => c.ativo && c.estado_vigencia === "Ativo");
+      const soma = (k) => arred2(v.reduce((s, c) => s + (Number(c[k]) || 0), 0));
+      return { sem: soma("valor_sem_iva"), iva: soma("valor_iva"), final: soma("valor_final") };
+    },
+
+    // 2026-01-31 -> "01/2026"
+    mesAno(d) { return d ? `${String(d).slice(5, 7)}/${String(d).slice(0, 4)}` : ""; },
+
+    // "01/2026 → 12/2028" ou "Desde 01/2026 · Contínuo"
+    vigenciaCusto(c) {
+      const ini = this.mesAno(c.data_inicio || (c.inicio ? c.inicio + "-01" : ""));
+      return c.data_fim ? `${ini} → ${this.mesAno(c.data_fim)}` : `Desde ${ini} · Contínuo`;
+    },
+
+    classeVigencia(estado) {
+      return { Ativo: "bg-green-100 text-green-800", Agendado: "bg-blue-100 text-blue-800",
+        Terminado: "bg-slate-200 text-slate-600" }[estado] || "bg-slate-200 text-slate-600";
     },
 
     pctTaxa(t) { return String(Number(t) || 0).replace(".", ","); },
@@ -1587,12 +1650,11 @@ window.kaventra = function () {
     },
 
     novoCusto() {
-      const h = new Date();
       this.custoForm = {
         id: null, matricula: this.config.matricula_geral || "GERAL", matriculaManual: false,
         categoria: (this.config.categorias_fixos || [""])[0], descricao: "",
         regime: "isento", taxa: 23, base: "sem", valor: "", dia_vencimento: "1", ativo: true,
-        inicio: `${h.getFullYear()}-${String(h.getMonth() + 1).padStart(2, "0")}`, aGuardar: false,
+        data_inicio: hojeISO(), data_fim: "", aGuardar: false,
       };
       this.categoriaCustoMudou();
     },
@@ -1603,7 +1665,8 @@ window.kaventra = function () {
         id: c.id, matricula: c.matricula, matriculaManual: true, categoria: c.categoria, descricao: c.descricao || "",
         regime: sujeito ? "sujeito" : "isento", taxa: sujeito ? Number(c.taxa_iva) : 23, base: "sem",
         valor: String(c.valor_sem_iva).replace(".", ","),
-        dia_vencimento: String(c.dia_vencimento), ativo: !!c.ativo, inicio: c.inicio || "", aGuardar: false,
+        dia_vencimento: String(c.dia_vencimento), ativo: !!c.ativo,
+        data_inicio: c.data_inicio || (c.inicio ? c.inicio + "-01" : ""), data_fim: c.data_fim || "", aGuardar: false,
       };
     },
 
@@ -1611,9 +1674,13 @@ window.kaventra = function () {
       const f = this.custoForm;
       const v = paraNumero(f.valor);
       if (v === null || v < 0) { this.erro(new Error("Indique um valor mensal válido")); return; }
+      if (!f.data_inicio) { this.erro(new Error("Indique a data de início")); return; }
+      if (f.data_fim && f.data_fim < f.data_inicio) {
+        this.erro(new Error("A data de fim não pode ser anterior à data de início")); return;
+      }
       const dados = {
         matricula: f.matricula, categoria: f.categoria, descricao: f.descricao,
-        dia_vencimento: f.dia_vencimento, ativo: f.ativo, inicio: f.inicio,
+        dia_vencimento: f.dia_vencimento, ativo: f.ativo, data_inicio: f.data_inicio, data_fim: f.data_fim || null,
       };
       if (f.regime !== "sujeito") Object.assign(dados, { valor_sem_iva: v, taxa_iva: 0 });
       else if (f.base === "com") Object.assign(dados, { valor_final: v, taxa_iva: Number(f.taxa) });

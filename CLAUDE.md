@@ -21,7 +21,7 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
 - **Frontend:** `static/` PWA mobile-first sem build (Alpine.js 3, Tailwind, Chart.js, jsQR). `index.html`,
   `app.js`, `sw.js`. **Bibliotecas locais em `static/vendor/`** (`alpine.min.js`, `tailwindcss.js`,
   `chart.umd.min.js`, `jsQR.js`): a app não faz nenhum pedido externo e funciona offline. Ao mudar ficheiros
-  estáticos subir a versão da cache em `sw.js` (`kaventra-vX-Y`, atual `kaventra-v6-2`); o `sw.js` guarda também `vendor/` e serve `index.html`/`app.js`/navegações em
+  estáticos subir a versão da cache em `sw.js` (`kaventra-vX-Y`, atual `kaventra-v6-3`); o `sw.js` guarda também `vendor/` e serve `index.html`/`app.js`/navegações em
   **network-first** (`no-store`) com cache só como recurso offline.
 - **Separadores (administrador), exatamente 5** (barra superior no PC, barra inferior no telemóvel):
   1. **Resultados** (`dashboard`): alertas unificados recolhíveis (prazos legais, manutenção por km, faturas
@@ -163,6 +163,17 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
 - **Leitor de QR Code da fatura AT** (`qr_at.py`): preenche NIF, documento, data, bases e IVA por taxa.
 - **Custos fixos:** lançados em Outros Gastos uma vez por mês (`custo_fixo_id` + `periodo_ref`); regime de IVA
   Isento 0 % ou Sujeito 23 % por categoria. **IUC** Pago gera despesa isenta e remove-a se voltar a Agendado.
+  **Vigência (v6.3):** `custos_fixos` ganha `data_inicio` (obrigatória ao criar/editar; migração aditiva `COLUNAS_V63`
+  preenche os existentes com o dia 1 do mês de criação) e `data_fim` (NULL = contínuo; nunca anterior a `data_inicio`,
+  senão 400). «Gerar Custos Fixos do Mês» ignora custos por iniciar ou terminados e devolve `criados`, `existentes` e
+  `fora_vigencia`. `POST /api/custos-fixos/{id}/gerar-em-falta` (só admin) lança os meses de `data_inicio` até
+  min(mês atual, `data_fim`) sem duplicar (`custo_fixo_id` + `periodo_ref`). A listagem devolve `estado_vigencia`
+  (Ativo/Agendado/Terminado) e `meses_em_falta`.
+- **Interface v6.3 (`static/index.html`):** tabelas de Resultados, Despesas, Faturação e Custos Fixos têm vista de
+  secretária (`hidden md:table`, cabeçalho discreto, célula a dois níveis fornecedor + matrícula, `<tfoot>` com totais
+  S/IVA, IVA e final) e cartões detalhados no telemóvel (`md:hidden`, botões de 44 px). Modais viram *bottom-sheet*
+  abaixo de 640 px (`max-h-[88dvh]`, cabeçalho e barra de gravar fixos, `pb-safe`); pills de filtro numa só faixa com
+  scroll horizontal.
 - **Manutenção:** km restantes = (última revisão + intervalo) − km atual (maior leitura de gasóleo/oficina).
   Alerta com ≤ 2 500 km ou em atraso.
 - **IRC** é estimativa de gestão (PME 15 % até 50 000 €, 19 % acima, mais derrama) mais a tributação autónoma.
@@ -178,7 +189,7 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
 
 Instalação inicial: `INSTALAR.bat`. Configuração local: `.env` (modelo em `.env.example`).
 Testes em `tests/` (`test_api`, `test_base_dados`, `test_calculos`, `test_fiscal`, `test_v2`, `test_v4`, `test_v42`,
-`test_v5`, `test_v6`, `test_v61`, `test_v62`). Antes de commits que mexam em `static/app.js`: `node --check static/app.js` (nunca escrever `\n` dentro
+`test_v5`, `test_v6`, `test_v61`, `test_v62`, `test_v63`). Antes de commits que mexam em `static/app.js`: `node --check static/app.js` (nunca escrever `\n` dentro
 de heredocs do shell; usar o editor de ficheiros).
 
 ## Convenções

@@ -26,8 +26,8 @@ def test_custos_fixos_idempotentes(con):
                              "dia_vencimento": 28})
     custos_fixos.criar(con, {"categoria": "Seguro Frota", "matricula": "12-AB-34", "valor_sem_iva": 100,
                              "taxa_iva": 23, "inicio": "2026-01"})
-    assert custos_fixos.gerar_mes(con, 2026, 3) == {"periodo": "2026-03", "criados": 2, "existentes": 0}
-    assert custos_fixos.gerar_mes(con, 2026, 3) == {"periodo": "2026-03", "criados": 0, "existentes": 2}
+    assert custos_fixos.gerar_mes(con, 2026, 3) == {"periodo": "2026-03", "criados": 2, "existentes": 0, "fora_vigencia": 0}
+    assert custos_fixos.gerar_mes(con, 2026, 3) == {"periodo": "2026-03", "criados": 0, "existentes": 2, "fora_vigencia": 0}
     rows = con.execute("SELECT * FROM outros_gastos ORDER BY valor_sem_iva").fetchall()
     assert len(rows) == 2
     assert rows[0]["valor_final"] == 123.0 and rows[0]["estado_efatura"] == "Confirmada e-Fatura"
@@ -398,7 +398,7 @@ def test_categorias_custos_fixos_e_regras_no_config(cliente):
 
 @pytest.mark.parametrize("categoria", ISENTAS)
 def test_custo_fixo_isento_por_omissao(con, categoria):
-    c = custos_fixos.criar(con, {"categoria": categoria, "valor_sem_iva": "1.250,00"})
+    c = custos_fixos.criar(con, {"categoria": categoria, "valor_sem_iva": "1.250,00", "data_inicio": "2026-01-01"})
     assert (c["taxa_iva"], c["valor_iva"], c["valor_sem_iva"], c["valor_final"]) == (0, 0, 1250, 1250)
     custos_fixos.gerar_mes(con, int(c["inicio"][:4]), int(c["inicio"][5:]))
     o = con.execute("SELECT * FROM outros_gastos WHERE custo_fixo_id = ?", (c["id"],)).fetchone()
@@ -407,7 +407,7 @@ def test_custo_fixo_isento_por_omissao(con, categoria):
 
 @pytest.mark.parametrize("categoria", SUJEITAS_23)
 def test_custo_fixo_sujeito_a_23_por_omissao(con, categoria):
-    c = custos_fixos.criar(con, {"categoria": categoria, "valor_sem_iva": 450})
+    c = custos_fixos.criar(con, {"categoria": categoria, "valor_sem_iva": 450, "data_inicio": "2026-01-01"})
     assert (c["taxa_iva"], c["valor_sem_iva"], c["valor_iva"], c["valor_final"]) == (23, 450, 103.5, 553.5)
 
 
@@ -415,16 +415,17 @@ def test_custo_fixo_regime_escolhido_manda_sobre_a_categoria(cliente):
     _viatura(cliente)
     # valor C/ IVA: o servidor calcula o S/ IVA pelo método inverso
     r = cliente.post("/api/custos-fixos", json={"categoria": "Leasing / ALD Viatura", "matricula": "12-AB-34",
-                                                "valor_final": 553.5, "taxa_iva": 23})
+                                                "valor_final": 553.5, "taxa_iva": 23, "data_inicio": "2026-01-01"})
     assert r.status_code == 201
     c = r.json()
     assert (c["valor_sem_iva"], c["valor_iva"], c["valor_final"]) == (450, 103.5, 553.5)
     # leasing marcado à mão como isento
     r = cliente.post("/api/custos-fixos", json={"categoria": "Leasing / ALD Viatura", "valor_sem_iva": 300,
-                                                "taxa_iva": 0})
+                                                "taxa_iva": 0, "data_inicio": "2026-01-01"})
     assert (r.json()["taxa_iva"], r.json()["valor_final"]) == (0, 300)
     # seguro (isento por omissão) passado a 23 %
-    r = cliente.post("/api/custos-fixos", json={"categoria": "Seguro Frota", "valor_sem_iva": 100, "taxa_iva": 23})
+    r = cliente.post("/api/custos-fixos", json={"categoria": "Seguro Frota", "valor_sem_iva": 100, "taxa_iva": 23,
+                                                "data_inicio": "2026-01-01"})
     assert r.json()["valor_final"] == 123
     # editar: passar de 23 % a isento, e depois a 23 % indicando o valor C/ IVA
     r = cliente.put(f"/api/custos-fixos/{c['id']}", json={"taxa_iva": 0, "valor_sem_iva": 500})
@@ -481,7 +482,8 @@ def test_categoria_antiga_leasing_credito_continua_valida(tmp_path):
         assert custos_fixos.gerar_mes(con, 2026, 2)["criados"] == 1
         # ...e pode passar para uma das categorias novas (que a BD migrada já aceita)
         assert custos_fixos.editar(con, antigo["id"], {"categoria": "Leasing / ALD Viatura"})["taxa_iva"] == 23
-        assert custos_fixos.criar(con, {"categoria": "Crédito / Financiamento Viatura", "valor_sem_iva": 800})
+        assert custos_fixos.criar(con, {"categoria": "Crédito / Financiamento Viatura", "valor_sem_iva": 800,
+                                         "data_inicio": "2026-01-01"})
         con.execute("INSERT INTO outros_gastos (matricula, data, categoria, valor_sem_iva) "
                     "VALUES ('GERAL','2026-03-01','Crédito / Financiamento Viatura',10)")
         # mas já não se criam custos novos com a categoria antiga

@@ -107,7 +107,9 @@ COLUNAS_V6 = {
     "oficina": {"confirmado_por": "TEXT"},
     "outros_gastos": {"confirmado_por": "TEXT"},
 }
-for _d in (COLUNAS_V4, COLUNAS_V5, COLUNAS_V6):
+# v6.3: vigência dos custos fixos (data_fim vazia = contínuo)
+COLUNAS_V63 = {"custos_fixos": {"data_inicio": "TEXT", "data_fim": "TEXT"}}
+for _d in (COLUNAS_V4, COLUNAS_V5, COLUNAS_V6, COLUNAS_V63):
     for _t, _cols in _d.items():
         COLUNAS_NOVAS.setdefault(_t, {}).update(_cols)
 
@@ -387,6 +389,12 @@ def migrar(con: sqlite3.Connection) -> None:
     con.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_outros_custo_fixo_periodo "
         "ON outros_gastos(custo_fixo_id, periodo_ref) WHERE custo_fixo_id IS NOT NULL"
+    )
+    # v6.3: custos fixos antigos sem data de início: `inicio` (AAAA-MM, por omissão o mês de criação) -> dia 1
+    con.execute(
+        "UPDATE custos_fixos SET data_inicio = COALESCE(NULLIF(substr(inicio, 1, 7), '') || '-01', "
+        "NULLIF(substr(criado_em, 1, 7), '') || '-01', strftime('%Y-%m-01', 'now', 'localtime')) "
+        "WHERE data_inicio IS NULL OR data_inicio = ''"
     )
     # v6: os motoristas da tabela antiga passam para `utilizadores` (a tabela antiga fica intacta, só deixa de ser usada)
     if con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'motoristas'").fetchone():

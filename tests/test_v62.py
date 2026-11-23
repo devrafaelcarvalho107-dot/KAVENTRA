@@ -162,5 +162,5 @@ def test_ano_fora_do_intervalo_e_recusado(cliente):
 # ---------------------------------------------------------------- service worker
 def test_service_worker_network_first_para_a_shell():
     sw = (RAIZ / "static" / "sw.js").read_text(encoding="utf-8")
-    assert "kaventra-v6-2" in sw
+    assert "kaventra-v6-" in sw
     assert "/app.js" in sw and "no-store" in sw

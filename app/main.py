@@ -1149,6 +1149,13 @@ def gerar_custos_fixos(dados: dict = Body(...)):
         return custos_fixos.gerar_mes(con, int(ano), int(mes))
 
 
+@app.post("/api/custos-fixos/{id_}/gerar-em-falta")
+def gerar_custo_fixo_em_falta(id_: int):
+    """Lança os meses em falta deste custo fixo (de data_inicio ao menor entre o mês atual e data_fim)."""
+    with conexao() as con:
+        return custos_fixos.gerar_meses_em_falta(con, id_)
+
+
 @app.put("/api/custos-fixos/{id_}")
 def editar_custo_fixo(id_: int, dados: dict = Body(...)):
     with conexao() as con:
