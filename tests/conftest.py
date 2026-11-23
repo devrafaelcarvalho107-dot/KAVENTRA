@@ -10,6 +10,15 @@ from app import database as db  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
+def _env_isolado(tmp_path, monkeypatch):
+    """Nenhum teste lê o .env real nem escreve na pasta externa de backups configurada nele."""
+    from app import config
+
+    monkeypatch.delenv("KAVENTRA_BACKUP_DIR", raising=False)
+    monkeypatch.setattr(config, "ENV_PATH", tmp_path / "env_teste")
+
+
+@pytest.fixture(autouse=True)
 def _sem_autenticacao():
     """Por omissão os testes correm sem autenticação (ignora o .env real do PC)."""
     auth.definir()

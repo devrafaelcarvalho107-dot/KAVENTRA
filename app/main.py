@@ -993,6 +993,26 @@ def impostos_irc(ano: int = Query(...)):
         return fiscal.irc_anual(con, ano)
 
 
+@app.get("/api/impostos/iva/documentos")
+def impostos_iva_documentos(ano: int = Query(...), mes: int | None = None, trimestre: int | None = None):
+    """Faturas e despesas que compõem o apuramento do IVA do período (para conferência)."""
+    with conexao() as con:
+        return fiscal.documentos_iva(con, ano, mes or None, trimestre or None)
+
+
+@app.get("/api/impostos/config")
+def obter_config_fiscal():
+    with conexao() as con:
+        return fiscal.config_fiscal(con)
+
+
+@app.put("/api/impostos/config")
+def guardar_config_fiscal(dados: dict = Body(...)):
+    """Regime de IVA (mensal/trimestral), derrama e taxas, de uma só vez (só administrador)."""
+    with conexao() as con:
+        return fiscal.guardar_config_fiscal(con, dados)
+
+
 @app.get("/api/configuracoes")
 def obter_configuracoes():
     with conexao() as con:

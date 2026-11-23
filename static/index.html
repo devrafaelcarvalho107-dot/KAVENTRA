@@ -1189,127 +1189,211 @@
   </section>
 
   <!-- ===================== IMPOSTOS ===================== -->
-  <section x-show="tab === 'impostos'" x-cloak>
-    <div class="flex flex-wrap items-center gap-2 mb-3">
+  <section x-show="tab === 'impostos'" x-cloak class="max-w-5xl mx-auto">
+    <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1 mb-3">
       <h1 class="text-lg font-bold" x-text="'Impostos · ' + periodoImpostosTexto()"></h1>
-      <span class="text-xs text-slate-500">(valores S/IVA)</span>
-      <div class="ml-auto flex flex-wrap gap-2 items-center text-sm">
-        <select x-model.number="ano" @change="carregarImpostos().catch((e) => erro(e))" class="border rounded px-2 py-1.5 bg-white">
-          <template x-for="a in anos" :key="a"><option :value="a" x-text="a" :selected="a === ano"></option></template>
-        </select>
-        <div class="flex rounded overflow-hidden border">
-          <button @click="mudarModoImpostos('trimestral')" :class="impostos.modo === 'trimestral' ? 'bg-blue-900 text-white' : 'bg-white'" class="px-3 py-1.5">Trimestral</button>
-          <button @click="mudarModoImpostos('mensal')" :class="impostos.modo === 'mensal' ? 'bg-blue-900 text-white' : 'bg-white'" class="px-3 py-1.5">Mensal</button>
-        </div>
-        <select x-model="impostos.periodo" @change="carregarImpostos().catch((e) => erro(e))" class="border rounded px-2 py-1.5 bg-white">
-          <option value="">Ano completo</option>
-          <template x-for="o in periodosImpostos()" :key="impostos.modo + o.v"><option :value="o.v" x-text="o.n" :selected="o.v === impostos.periodo"></option></template>
-        </select>
-      </div>
+      <span class="text-xs text-slate-500">(valores S/IVA, estimativas de gestão)</span>
     </div>
 
+    <!-- Parâmetros fiscais rápidos -->
+    <template x-if="impostos.cfg"><div class="bg-white rounded-xl shadow p-3 mb-4 text-sm">
+      <div class="font-semibold mb-2">Parâmetros fiscais</div>
+      <form @submit.prevent="guardarConfigFiscal()" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+        <div class="min-w-0">
+          <span class="text-xs text-slate-500 block mb-1">Regime de IVA</span>
+          <div class="flex rounded overflow-hidden border w-full">
+            <button type="button" @click="mudarRegimeIva('mensal')" :disabled="!ehAdmin()"
+                    :class="ivaMensal() ? 'bg-blue-900 text-white' : 'bg-white'" class="flex-1 px-3 py-2 min-h-[44px]">Mensal</button>
+            <button type="button" @click="mudarRegimeIva('trimestral')" :disabled="!ehAdmin()"
+                    :class="!ivaMensal() ? 'bg-blue-900 text-white' : 'bg-white'" class="flex-1 px-3 py-2 min-h-[44px]">Trimestral</button>
+          </div>
+        </div>
+        <div class="min-w-0"><label class="text-xs text-slate-500 block mb-1" for="imp-derrama">Taxa de Derrama (%, máx. 1,5)</label>
+          <input id="imp-derrama" x-model="impostos.cfg.derrama" inputmode="decimal" :disabled="!ehAdmin()" class="border rounded px-2 py-2 w-full min-h-[44px]"></div>
+        <div class="min-w-0"><label class="text-xs text-slate-500 block mb-1" for="imp-ta">Tributação Autónoma Ligeiros (%)</label>
+          <input id="imp-ta" x-model="impostos.cfg.taxa_tributacao_autonoma" inputmode="decimal" :disabled="!ehAdmin()" class="border rounded px-2 py-2 w-full min-h-[44px]"></div>
+        <button x-show="ehAdmin()" class="bg-blue-700 text-white px-3 py-2 rounded min-h-[44px]">Guardar e recalcular</button>
+        <details class="sm:col-span-2 lg:col-span-4" x-show="ehAdmin()">
+          <summary class="text-xs text-slate-600 cursor-pointer">Taxas de IRC (avançado)</summary>
+          <div class="grid grid-cols-2 gap-3 mt-2 max-w-md">
+            <div><label class="text-xs text-slate-500 block mb-1">IRC PME (até 50 000 €) %</label>
+              <input x-model="impostos.cfg.taxa_irc_pme" inputmode="decimal" class="border rounded px-2 py-2 w-full min-h-[44px]"></div>
+            <div><label class="text-xs text-slate-500 block mb-1">IRC normal (acima) %</label>
+              <input x-model="impostos.cfg.taxa_irc_normal" inputmode="decimal" class="border rounded px-2 py-2 w-full min-h-[44px]"></div>
+          </div>
+        </details>
+      </form>
+    </div></template>
+
+    <!-- ===================== CARTÃO 1: IVA ===================== -->
     <template x-if="impostos.iva">
-      <div>
-        <h2 class="font-bold mb-2">IVA</h2>
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-3">
-          <div class="bg-white rounded-xl shadow p-3 border-l-4 border-blue-600">
-            <div class="text-xs text-slate-500">IVA Liquidado (faturação)</div>
-            <div class="text-xl font-bold num" x-text="eur(impostos.iva.iva_liquidado)"></div>
-          </div>
-          <div class="bg-white rounded-xl shadow p-3 border-l-4 border-emerald-500">
-            <div class="text-xs text-slate-500">IVA Dedutível Confirmado</div>
-            <div class="text-xl font-bold num" x-text="eur(impostos.iva.iva_dedutivel)"></div>
-            <div class="text-xs text-slate-500" x-show="impostos.iva.iva_nao_dedutivel_gasoleo"
-                 x-text="eur(impostos.iva.iva_nao_dedutivel_gasoleo) + ' de gasóleo não dedutível (ligeiros de passageiros)'"></div>
-          </div>
-          <div class="rounded-xl shadow p-3 border-l-4"
-               :class="impostos.iva.iva_retido_falta_fatura ? 'bg-amber-50 border-amber-500' : 'bg-white border-slate-300'">
-            <div class="text-xs" :class="impostos.iva.iva_retido_falta_fatura ? 'text-amber-800 font-semibold' : 'text-slate-500'">⚠ IVA Retido (falta de fatura)</div>
-            <div class="text-xl font-bold num" :class="impostos.iva.iva_retido_falta_fatura && 'text-amber-800'" x-text="eur(impostos.iva.iva_retido_falta_fatura)"></div>
-            <div class="text-xs text-amber-800" x-show="impostos.iva.iva_retido_falta_fatura">
-              Despesas "Pedir 2ª Via" / "Sem Fatura": não é dedutível até a fatura estar no e-Fatura.
-              <button @click="irDespesas('falta')" class="underline">Ver faturas em falta</button>
-            </div>
-          </div>
-          <div class="rounded-xl shadow p-3 border-l-4"
-               :class="impostos.iva.situacao === 'a_entregar' ? 'bg-orange-50 border-red-500' : impostos.iva.situacao === 'credito' ? 'bg-green-50 border-green-500' : 'bg-white border-slate-300'">
-            <div class="text-xs font-semibold"
-                 :class="impostos.iva.situacao === 'a_entregar' ? 'text-red-700' : impostos.iva.situacao === 'credito' ? 'text-green-700' : 'text-slate-500'"
-                 x-text="impostos.iva.situacao === 'a_entregar' ? 'IVA Estimado a Entregar ao Estado' : impostos.iva.situacao === 'credito' ? 'Crédito de IVA a Recuperar' : 'Saldo de IVA'"></div>
-            <div class="text-2xl font-bold num"
-                 :class="impostos.iva.situacao === 'a_entregar' ? 'text-red-700' : impostos.iva.situacao === 'credito' ? 'text-green-700' : ''"
-                 x-text="eur(Math.abs(impostos.iva.saldo))"></div>
+      <div class="bg-white rounded-xl shadow p-3 sm:p-4 mb-4">
+        <div class="flex flex-wrap items-center gap-2 mb-3">
+          <h2 class="font-bold text-base">IVA · <span x-text="periodoImpostosTexto()"></span></h2>
+          <span class="text-xs text-slate-500" x-text="dataPT(impostos.iva.data_inicio) + ' a ' + dataPT(impostos.iva.data_fim)"></span>
+        </div>
+
+        <!-- período: mensal usa o mês do cabeçalho; trimestral mostra botões -->
+        <div class="mb-3" x-show="ivaMensal()">
+          <label class="text-xs text-slate-500 block mb-1" for="imp-mes">Mês (o mesmo do seletor do cabeçalho)</label>
+          <select id="imp-mes" x-model="mes" @change="mudarMesImpostos()" class="border rounded px-2 py-2 bg-white min-h-[44px] w-full sm:w-auto">
+            <option value="">Mês atual</option>
+            <template x-for="(m, i) in MESES" :key="i"><option :value="String(i + 1)" x-text="m" :selected="String(i + 1) === String(mes)"></option></template>
+          </select>
+        </div>
+        <div class="mb-3 grid grid-cols-2 sm:grid-cols-4 gap-2" x-show="!ivaMensal()" role="group" aria-label="Trimestre do IVA">
+          <template x-for="q in trimestresIva()" :key="q.t">
+            <button type="button" @click="escolherTrimestre(q.t)"
+                    :class="trimestreIva() === q.t ? 'bg-blue-900 text-white border-blue-900' : 'bg-white hover:bg-slate-50'"
+                    class="border rounded px-2 py-2 min-h-[44px] text-left leading-tight">
+              <span class="block text-sm font-semibold" x-text="q.nome"></span>
+              <span class="block text-xs opacity-80" x-text="q.meses"></span>
+            </button>
+          </template>
+        </div>
+
+        <!-- banner principal -->
+        <div class="rounded-xl p-4 mb-3 border-l-8"
+             :class="impostos.iva.situacao === 'a_entregar' ? 'bg-amber-50 border-amber-500' : 'bg-emerald-50 border-emerald-500'">
+          <div class="text-sm font-semibold"
+               :class="impostos.iva.situacao === 'a_entregar' ? 'text-amber-800' : 'text-emerald-800'"
+               x-text="impostos.iva.situacao === 'a_entregar' ? 'IVA a Pagar ao Estado' : impostos.iva.situacao === 'credito' ? 'Crédito de IVA a Recuperar' : 'Sem IVA a pagar nem a recuperar'"></div>
+          <div class="text-3xl sm:text-4xl font-bold num break-words"
+               :class="impostos.iva.situacao === 'a_entregar' ? 'text-amber-700' : 'text-emerald-700'"
+               x-text="eur(Math.abs(impostos.iva.saldo))"></div>
+          <div class="text-xs mt-2" x-show="impostos.iva.prazo"
+               :class="impostos.iva.prazo && impostos.iva.prazo.estado === 'em_atraso' ? 'text-red-700 font-semibold' : impostos.iva.prazo && impostos.iva.prazo.estado === 'proximo' ? 'text-amber-800 font-semibold' : 'text-slate-600'">
+            📅 Prazo legal de entrega e pagamento: <span x-text="prazoIvaTexto()"></span>
           </div>
         </div>
 
-        <div class="bg-white rounded-xl shadow overflow-x-auto mb-6">
-          <table class="w-full text-sm">
-            <thead class="bg-slate-100 text-slate-600 text-xs">
-              <tr><th class="text-left p-2">Categoria</th><th class="text-right p-2">Base Tributável S/IVA</th>
-                <th class="text-right p-2">IVA Total</th><th class="text-right p-2">IVA Dedutível</th>
-                <th class="text-right p-2">IVA Não Dedutível / Retido</th></tr>
-            </thead>
-            <tbody class="divide-y num">
-              <template x-for="d in impostos.iva.detalhe" :key="d.categoria">
-                <tr><td class="p-2 font-medium" x-text="d.categoria"></td><td class="p-2 text-right" x-text="eur(d.base)"></td>
-                  <td class="p-2 text-right" x-text="eur(d.iva_total)"></td><td class="p-2 text-right text-emerald-700" x-text="eur(d.iva_dedutivel)"></td>
-                  <td class="p-2 text-right" :class="d.iva_nao_dedutivel && 'text-amber-700 font-semibold'" x-text="eur(d.iva_nao_dedutivel)"></td></tr>
-              </template>
-            </tbody>
-          </table>
+        <!-- resumo comparativo -->
+        <div class="rounded-lg border divide-y num text-sm mb-3">
+          <div class="flex justify-between gap-3 p-2"><span class="min-w-0">(+) IVA Liquidado (Vendas)</span><b x-text="eur(impostos.iva.iva_liquidado)"></b></div>
+          <div class="flex justify-between gap-3 p-2"><span class="min-w-0">(−) IVA Dedutível Confirmado</span><b class="text-emerald-700" x-text="eur(impostos.iva.iva_dedutivel)"></b></div>
+          <div class="flex justify-between gap-3 p-2 bg-slate-50"><span class="min-w-0 font-semibold">(=) Saldo do Período</span>
+            <b :class="impostos.iva.saldo > 0 ? 'text-amber-700' : 'text-emerald-700'" x-text="(impostos.iva.saldo > 0 ? '' : impostos.iva.saldo < 0 ? '−' : '') + eur(Math.abs(impostos.iva.saldo))"></b></div>
+        </div>
+
+        <!-- IVA retido -->
+        <div class="rounded-lg border border-amber-400 bg-amber-50 p-3 mb-3 text-sm" x-show="impostos.iva.iva_retido_falta_fatura > 0">
+          <div class="font-semibold text-amber-900">⚠ IVA Retido por falta de fatura: <span class="num" x-text="eur(impostos.iva.iva_retido_falta_fatura)"></span></div>
+          <p class="text-xs text-amber-900 mt-1">Despesas em «Pedir 2.ª Via» ou «Sem Fatura» não deduzem IVA até a fatura estar no e-Fatura. Quando for confirmada, este valor passa a dedutível.</p>
+          <button @click="irDespesas('falta')" class="mt-2 bg-amber-600 text-white px-3 py-2 rounded min-h-[44px] w-full sm:w-auto">Resolver Faturas em Falta →</button>
+        </div>
+
+        <!-- repartição por origem -->
+        <div class="mb-3">
+          <div class="text-xs font-semibold text-slate-600 mb-1">IVA dedutível por origem</div>
+          <div class="rounded-lg border divide-y num text-sm">
+            <template x-for="o in impostos.iva.origens" :key="o.id">
+              <div class="p-2" x-show="o.id !== 'gasoleo_50' || o.aplicavel">
+                <div class="flex justify-between gap-3"><span class="min-w-0" x-text="o.categoria"></span>
+                  <b class="text-emerald-700" x-text="eur(o.iva_dedutivel)"></b></div>
+                <div class="text-xs text-slate-500" x-show="o.iva_total || o.documentos"
+                     x-text="'IVA total ' + eur(o.iva_total) + ' · ' + o.documentos + ' doc.'
+                       + (o.iva_nao_dedutivel ? ' · ' + eur(o.iva_nao_dedutivel) + ' não dedutível' : '')
+                       + (o.iva_retido ? ' · ' + eur(o.iva_retido) + ' retido' : '')"></div>
+              </div>
+            </template>
+          </div>
+        </div>
+
+        <!-- faturas incluídas -->
+        <div>
+          <button type="button" @click="alternarDocumentosIva()" :aria-expanded="impostos.docsAberto"
+                  class="w-full flex justify-between items-center gap-2 border rounded px-3 py-2 min-h-[44px] text-sm font-medium bg-slate-50 hover:bg-slate-100">
+            <span>Ver faturas incluídas neste apuramento</span><span x-text="impostos.docsAberto ? '▲' : '▼'" aria-hidden="true"></span>
+          </button>
+          <div x-show="impostos.docsAberto" class="mt-2 text-sm">
+            <p class="text-slate-500 text-xs" x-show="!impostos.docs">A carregar…</p>
+            <template x-if="impostos.docs">
+              <div class="space-y-3">
+                <template x-for="grupo in [{ n: 'Vendas (IVA liquidado)', l: impostos.docs.vendas }, { n: 'Despesas (IVA dedutível)', l: impostos.docs.despesas }]" :key="grupo.n">
+                  <div>
+                    <div class="text-xs font-semibold text-slate-600 mb-1" x-text="grupo.n + ' · ' + grupo.l.length"></div>
+                    <p class="text-xs text-slate-500 border rounded p-2" x-show="!grupo.l.length">Sem documentos neste período.</p>
+                    <div class="rounded-lg border divide-y">
+                      <template x-for="d in grupo.l" :key="d.origem + d.id">
+                        <div class="p-2 flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
+                          <div class="min-w-0 flex-1 basis-48">
+                            <div class="font-medium break-words" x-text="(d.entidade || d.descricao || d.origem) + (d.documento ? ' · ' + d.documento : '')"></div>
+                            <div class="text-xs text-slate-500 break-words" x-text="dataPT(d.data) + ' · ' + d.matricula + ' · ' + ({ faturacao: 'Faturação', gasoleo: 'Gasóleo', oficina: 'Oficina', outros_gastos: 'Outros' })[d.origem]"></div>
+                          </div>
+                          <div class="text-right num">
+                            <div x-text="'IVA ' + eur(d.iva)"></div>
+                            <div class="text-xs text-slate-500" x-text="'Base ' + eur(d.base)"></div>
+                          </div>
+                          <span class="text-xs rounded px-2 py-0.5" :class="estadoDocumentoIva(d).cls" x-text="estadoDocumentoIva(d).texto"></span>
+                        </div>
+                      </template>
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </template>
+          </div>
         </div>
       </div>
     </template>
 
+    <!-- ===================== CARTÃO 2: IRC e TA ===================== -->
     <template x-if="impostos.irc">
-      <div>
-        <h2 class="font-bold mb-2" x-text="'IRC · estimativa acumulada de ' + impostos.irc.ano"></h2>
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-3">
-          <div class="bg-white rounded-xl shadow p-3 border-l-4" :class="impostos.irc.lucro < 0 ? 'border-red-500' : 'border-blue-600'">
-            <div class="text-xs text-slate-500">Lucro Acumulado (S/IVA)</div>
-            <div class="text-xl font-bold num" :class="cor(impostos.irc.lucro)" x-text="eur(impostos.irc.lucro)"></div>
-            <div class="text-xs text-slate-500" x-text="'Faturação ' + eur(impostos.irc.faturacao) + ' − Gastos ' + eur(impostos.irc.gastos)"></div>
-            <div class="text-xs text-slate-500" x-show="impostos.irc.iuc_pago" x-text="'(inclui IUC pago: ' + eur(impostos.irc.iuc_pago) + ')'"></div>
+      <div class="bg-white rounded-xl shadow p-3 sm:p-4 mb-4">
+        <h2 class="font-bold text-base" x-text="'IRC e Tributação Autónoma · Acumulado Anual (Ano ' + impostos.irc.ano + ')'"></h2>
+        <p class="text-xs text-slate-500 mb-3">Soma do ano inteiro, independente do mês ou trimestre escolhido no IVA.</p>
+        <div class="rounded-lg border divide-y num text-sm">
+          <div class="p-2 flex justify-between gap-3"><span class="min-w-0">1. Faturação Acumulada (S/IVA)</span><b x-text="eur(impostos.irc.faturacao)"></b></div>
+          <div class="p-2">
+            <div class="flex justify-between gap-3"><span class="min-w-0">2. (−) Total de Gastos Operacionais (S/IVA)</span><b x-text="eur(impostos.irc.gastos)"></b></div>
+            <div class="text-xs text-slate-500" x-show="impostos.irc.iuc_pago" x-text="'inclui IUC pago: ' + eur(impostos.irc.iuc_pago)"></div>
           </div>
-          <div class="bg-orange-50 rounded-xl shadow p-3 border-l-4 border-orange-500">
-            <div class="text-xs text-orange-800 font-semibold">Reserva Estimada de IRC</div>
-            <div class="text-xl font-bold num text-orange-700" x-text="eur(impostos.irc.reserva_irc)"></div>
-            <div class="text-xs text-slate-600" x-text="'Taxa efetiva ' + pct(impostos.irc.taxa_efetiva)
-              + (impostos.irc.derrama ? ' · derrama ' + eur(impostos.irc.derrama) : '')"></div>
-            <div class="text-xs text-orange-900 mt-1" x-show="impostos.irc.tributacao_autonoma.aplicavel"
-                 x-text="'IRC ' + eur(impostos.irc.reserva_irc_base) + ' + tributação autónoma ' + eur(impostos.irc.tributacao_autonoma.valor)"></div>
+          <div class="p-2 flex justify-between gap-3 bg-slate-50"><span class="min-w-0 font-semibold">3. (=) Resultado Antes de Imposto</span>
+            <b :class="cor(impostos.irc.lucro)" x-text="eur(impostos.irc.lucro)"></b></div>
+          <div class="p-2">
+            <div class="flex justify-between gap-3"><span class="min-w-0">4. (+) Coleta IRC Estimada</span><b x-text="eur(impostos.irc.irc_escalao_pme + impostos.irc.irc_escalao_normal)"></b></div>
+            <div class="text-xs text-slate-500" x-text="impostos.irc.lucro > 0
+              ? pct(impostos.irc.configuracoes.taxa_irc_pme) + ' até 50 000 € = ' + eur(impostos.irc.irc_escalao_pme) + ' · ' + pct(impostos.irc.configuracoes.taxa_irc_normal) + ' no excedente = ' + eur(impostos.irc.irc_escalao_normal)
+              : 'Sem lucro, sem IRC.'"></div>
+            <div class="flex justify-between gap-3 mt-1" x-show="impostos.irc.derrama">
+              <span class="min-w-0 text-xs text-slate-600" x-text="'(+) Derrama municipal (' + pct(impostos.irc.configuracoes.derrama) + ' do lucro)'"></span>
+              <span x-text="eur(impostos.irc.derrama)"></span></div>
           </div>
-          <div class="bg-white rounded-xl shadow p-3 border-l-4 border-amber-500" x-show="impostos.irc.tributacao_autonoma.aplicavel">
-            <div class="text-xs text-amber-800 font-semibold">Estimativa de Tributação Autónoma</div>
-            <div class="text-xl font-bold num text-amber-700" x-text="eur(impostos.irc.tributacao_autonoma.valor)"></div>
-            <div class="text-xs text-slate-600" x-text="pct(impostos.irc.tributacao_autonoma.taxa) + ' sobre ' + eur(impostos.irc.tributacao_autonoma.base) + ' de despesas de ligeiros de passageiros (' + impostos.irc.tributacao_autonoma.viaturas.map(v => v.matricula).join(', ') + ')'"></div>
-            <div class="text-xs text-slate-500">Devida mesmo sem lucro. Já somada à Reserva Estimada de IRC.</div>
+          <div class="p-2">
+            <div class="flex justify-between gap-3"><span class="min-w-0">5. (+) Tributação Autónoma (Ligeiros de Passageiros)</span><b x-text="eur(impostos.irc.tributacao_autonoma.valor)"></b></div>
+            <div class="text-xs text-slate-500" x-show="impostos.irc.tributacao_autonoma.aplicavel"
+                 x-text="pct(impostos.irc.tributacao_autonoma.taxa) + ' sobre ' + eur(impostos.irc.tributacao_autonoma.base) + ' de despesas (' + impostos.irc.tributacao_autonoma.viaturas.map(v => v.matricula).join(', ') + '). Devida mesmo sem lucro.'"></div>
+            <div class="text-xs text-slate-500" x-show="!impostos.irc.tributacao_autonoma.aplicavel">Sem despesas de ligeiros de passageiros neste ano.</div>
           </div>
-          <div class="bg-white rounded-xl shadow p-3 border-l-4 border-green-500">
-            <div class="text-xs text-slate-500">Lucro Líquido Após IRC</div>
-            <div class="text-xl font-bold num" :class="cor(impostos.irc.lucro_liquido)" x-text="eur(impostos.irc.lucro_liquido)"></div>
-          </div>
+          <div class="p-3 bg-orange-50 flex justify-between gap-3 items-baseline"><span class="min-w-0 font-semibold text-orange-900">6. (=) Reserva Total Recomendada de IRC</span>
+            <b class="text-xl text-orange-700" x-text="eur(impostos.irc.reserva_irc)"></b></div>
         </div>
-
-        <div class="bg-white rounded-xl shadow p-3 mb-3 text-sm">
-          <div class="font-semibold mb-2">Taxas usadas na estimativa</div>
-          <form @submit.prevent="guardarConfigFiscal()" class="flex flex-wrap items-end gap-3" x-show="impostos.cfg && ehAdmin()">
-            <div><label class="text-xs text-slate-500 block">IRC PME (até 50 000 €) %</label>
-              <input x-model="impostos.cfg.taxa_irc_pme" inputmode="decimal" class="border rounded px-2 py-1.5 w-28"></div>
-            <div><label class="text-xs text-slate-500 block">IRC normal (acima) %</label>
-              <input x-model="impostos.cfg.taxa_irc_normal" inputmode="decimal" class="border rounded px-2 py-1.5 w-28"></div>
-            <div><label class="text-xs text-slate-500 block">Derrama municipal % (máx. 1,5)</label>
-              <input x-model="impostos.cfg.derrama" inputmode="decimal" class="border rounded px-2 py-1.5 w-28"></div>
-            <div x-show="impostos.irc.tributacao_autonoma.aplicavel"><label class="text-xs text-slate-500 block">Tributação autónoma (ligeiros de passageiros) %</label>
-              <input x-model="impostos.cfg.taxa_tributacao_autonoma" inputmode="decimal" class="border rounded px-2 py-1.5 w-28"></div>
-            <button class="bg-blue-700 text-white px-3 py-1.5 rounded">Guardar taxas</button>
-          </form>
+        <div class="mt-2 text-sm rounded-lg bg-slate-50 border p-2" x-show="impostos.irc.meses_decorridos">
+          Média mensal a reservar: <b class="num" x-text="eur(impostos.irc.reserva_mensal_media)"></b>
+          <span class="text-xs text-slate-500" x-text="'(' + eur(impostos.irc.reserva_irc) + ' ÷ ' + impostos.irc.meses_decorridos + ' meses decorridos)'"></span>
         </div>
-        <p class="text-xs text-slate-600 bg-slate-100 rounded p-3">
+        <p class="text-xs text-slate-600 bg-slate-100 rounded p-3 mt-3">
           ℹ Estimativa de gestão: o IRC final é apurado pelo contabilista e pode diferir (amortizações das viaturas,
           salários e encargos, outras tributações autónomas, pagamentos por conta e outros ajustamentos não estão aqui incluídos).
-          Cálculo progressivo: taxa PME sobre os primeiros 50 000 € de lucro e taxa normal sobre o excedente; com lucro ≤ 0 não há IRC.
         </p>
+      </div>
+    </template>
+
+    <!-- ===================== CARTÃO 3: IUC ===================== -->
+    <template x-if="impostos.iuc">
+      <div class="bg-white rounded-xl shadow p-3 sm:p-4 mb-4">
+        <h2 class="font-bold text-base mb-2" x-text="'IUC · resumo de ' + impostos.iuc.ano"></h2>
+        <p class="text-sm text-slate-500" x-show="!impostos.iuc.itens.length" x-text="'Sem IUC registado em ' + impostos.iuc.ano + '.'"></p>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3" x-show="impostos.iuc.itens.length">
+          <div class="rounded-lg border p-3"><div class="text-xs text-slate-500">Total Anual</div><div class="text-lg font-bold num" x-text="eur(impostos.iuc.resumo.previsto)"></div></div>
+          <div class="rounded-lg border p-3"><div class="text-xs text-slate-500">Já Pago</div><div class="text-lg font-bold num text-emerald-700" x-text="eur(impostos.iuc.resumo.pago)"></div></div>
+          <div class="rounded-lg border p-3" :class="impostos.iuc.resumo.em_atraso > 0 ? 'border-red-400 bg-red-50' : ''">
+            <div class="text-xs" :class="impostos.iuc.resumo.em_atraso > 0 ? 'text-red-700 font-semibold' : 'text-slate-500'" x-text="impostos.iuc.resumo.em_atraso > 0 ? 'Por Pagar · em atraso' : 'Por Pagar'"></div>
+            <div class="text-lg font-bold num" :class="impostos.iuc.resumo.em_atraso > 0 && 'text-red-700'" x-text="eur(impostos.iuc.resumo.pendente)"></div>
+            <div class="text-xs text-red-700" x-show="impostos.iuc.resumo.em_atraso > 0" x-text="eur(impostos.iuc.resumo.em_atraso) + ' em atraso'"></div>
+          </div>
+        </div>
+        <button @click="abrirTab('frota')" class="mt-3 border border-blue-700 text-blue-800 px-3 py-2 rounded min-h-[44px] w-full sm:w-auto">Gerir IUC na Frota →</button>
       </div>
     </template>
   </section>

@@ -429,7 +429,7 @@ window.kaventra = function () {
     alertasAberto: true,
     extrato: novoExtrato(),
     qr: { aberto: false, estado: "", erro: "", camara: false },
-    impostos: { modo: "trimestral", periodo: String(Math.floor(hoje.getMonth() / 3) + 1), iva: null, irc: null, cfg: null },
+    impostos: { modo: "trimestral", trimestre: null, iva: null, irc: null, iuc: null, cfg: null, docs: null, docsAberto: false },
     aviso: { texto: "", erro: false },
     _avisoTimer: null,
 
@@ -619,7 +619,7 @@ window.kaventra = function () {
       this.iuc = { itens: [], resumo: {} };
       this.custos = { itens: [], total_mensal_sem_iva: 0, total_mensal_final: 0 };
       this.manut = { itens: [], limiar_aviso_km: 2500 };
-      this.impostos = { modo: "trimestral", periodo: String(Math.floor(new Date().getMonth() / 3) + 1), iva: null, irc: null, cfg: null };
+      this.impostos = { modo: "trimestral", trimestre: null, iva: null, irc: null, iuc: null, cfg: null, docs: null, docsAberto: false };
       this.filtros = { matricula: "", q: "", estado: "" };
       this.meus = [];
       this.viaturas = [];
@@ -716,7 +716,7 @@ window.kaventra = function () {
       } catch (e) { this.erro(e); }
     },
 
-    async periodoMudou() { await this.abrirTab(this.tab); },
+    async periodoMudou() { this.impostos.trimestre = null; await this.abrirTab(this.tab); },
 
     async recarregarTudo() {
       if (!this.ehGestao()) {
@@ -1644,43 +1644,92 @@ window.kaventra = function () {
     },
 
     // ------------------------------------------------ impostos (IVA e IRC)
-    mudarModoImpostos(modo) {
+    // O período do IVA acompanha SEMPRE o seletor Ano/Mês do cabeçalho: no regime mensal é o mês escolhido,
+    // no trimestral é o trimestre desse mês (ou o escolhido nos botões, até o cabeçalho voltar a mudar).
+    // Sem mês no cabeçalho usa-se o mês atual (ano corrente) ou dezembro (anos passados).
+    mesBaseIva() {
+      if (this.mes) return Number(this.mes);
       const h = new Date();
-      this.impostos.modo = modo;
-      this.impostos.periodo = modo === "mensal" ? String(h.getMonth() + 1) : String(Math.floor(h.getMonth() / 3) + 1);
-      this.carregarImpostos().catch((e) => this.erro(e));
+      return Number(this.ano) === h.getFullYear() ? h.getMonth() + 1 : 12;
+    },
+    trimestreIva() { return this.impostos.trimestre || Math.ceil(this.mesBaseIva() / 3); },
+    ivaMensal() { return this.impostos.modo === "mensal"; },
+    periodoImpostosTexto() {
+      if (this.ivaMensal()) return `${MESES[this.mesBaseIva() - 1]} ${this.ano}`;
+      return `${this.trimestreIva()}.º Trimestre ${this.ano}`;
+    },
+    trimestresIva() {
+      return [["1.º Trimestre", "Jan–Mar"], ["2.º Trimestre", "Abr–Jun"], ["3.º Trimestre", "Jul–Set"], ["4.º Trimestre", "Out–Dez"]]
+        .map(([nome, meses], i) => ({ t: i + 1, nome, meses }));
+    },
+    prazoIvaTexto() {
+      const p = this.impostos.iva && this.impostos.iva.prazo;
+      if (!p) return "";
+      const d = p.dias;
+      const quando = d < 0 ? `em atraso há ${-d} dia${d === -1 ? "" : "s"}` : d === 0 ? "termina hoje" : `faltam ${d} dia${d === 1 ? "" : "s"}`;
+      return `${this.dataPT(p.data_limite)} (${quando})`;
     },
 
-    periodosImpostos() {
-      return this.impostos.modo === "mensal"
-        ? MESES.map((n, i) => ({ v: String(i + 1), n }))
-        : [1, 2, 3, 4].map((t) => ({ v: String(t), n: `${t}º Trimestre` }));
+    async mudarMesImpostos() { await this.periodoMudou(); },
+    async escolherTrimestre(t) {
+      this.impostos.trimestre = t;
+      await this.carregarImpostos().catch((e) => this.erro(e));
     },
-    periodoImpostosTexto() {
-      const p = this.impostos.periodo;
-      if (!p) return `Ano ${this.ano}`;
-      return this.impostos.modo === "mensal" ? `${MESES[Number(p) - 1]} ${this.ano}` : `${p}º Trimestre ${this.ano}`;
+    async mudarRegimeIva(regime) {
+      if (!this.ehAdmin() || regime === this.impostos.modo) return;
+      try {
+        await api("/api/impostos/config", json("PUT", { regime_iva: regime }));
+        this.impostos.trimestre = null;
+        this.avisar(regime === "mensal" ? "Regime de IVA mensal guardado" : "Regime de IVA trimestral guardado");
+        await this.carregarImpostos();
+      } catch (e) { this.erro(e); }
     },
 
     async carregarImpostos() {
+      const seq = (this._impSeq = (this._impSeq || 0) + 1);
+      const cfg = await api("/api/impostos/config");
+      this.impostos.modo = cfg.regime_iva === "mensal" ? "mensal" : "trimestral";
       const p = new URLSearchParams({ ano: this.ano });
-      if (this.impostos.periodo) p.set(this.impostos.modo === "mensal" ? "mes" : "trimestre", this.impostos.periodo);
-      const [iva, irc] = await Promise.all([api("/api/impostos/iva?" + p), api(`/api/impostos/irc?ano=${this.ano}`)]);
+      p.set(this.ivaMensal() ? "mes" : "trimestre", this.ivaMensal() ? this.mesBaseIva() : this.trimestreIva());
+      const [iva, irc, iuc] = await Promise.all([
+        api("/api/impostos/iva?" + p), api(`/api/impostos/irc?ano=${this.ano}`), api(`/api/iuc?ano=${this.ano}`),
+      ]);
+      if (seq !== this._impSeq) return;   // resposta de um pedido antigo (o período já mudou)
       this.impostos.iva = iva;
       this.impostos.irc = irc;
-      const c = irc.configuracoes;
+      this.impostos.iuc = iuc;
+      const f = (v) => String(v ?? "").replace(".", ",");
       this.impostos.cfg = {
-        taxa_irc_pme: String(c.taxa_irc_pme).replace(".", ","),
-        taxa_irc_normal: String(c.taxa_irc_normal).replace(".", ","),
-        derrama: String(c.derrama).replace(".", ","),
-        taxa_tributacao_autonoma: String(c.taxa_tributacao_autonoma).replace(".", ","),
+        taxa_irc_pme: f(cfg.taxa_irc_pme), taxa_irc_normal: f(cfg.taxa_irc_normal),
+        derrama: f(cfg.derrama), taxa_tributacao_autonoma: f(cfg.taxa_tributacao_autonoma),
       };
+      if (this.impostos.docsAberto) await this.carregarDocumentosIva(p);
+      else this.impostos.docs = null;
+    },
+
+    async alternarDocumentosIva() {
+      this.impostos.docsAberto = !this.impostos.docsAberto;
+      if (!this.impostos.docsAberto) return;
+      try { await this.carregarDocumentosIva(); } catch (e) { this.erro(e); }
+    },
+    async carregarDocumentosIva(p) {
+      if (!p) {
+        p = new URLSearchParams({ ano: this.ano });
+        p.set(this.ivaMensal() ? "mes" : "trimestre", this.ivaMensal() ? this.mesBaseIva() : this.trimestreIva());
+      }
+      this.impostos.docs = await api("/api/impostos/iva/documentos?" + p);
+    },
+    estadoDocumentoIva(d) {
+      if (d.origem === "faturacao") return { texto: "Liquidado", cls: "bg-blue-100 text-blue-800" };
+      if (d.iva_retido) return { texto: "Retido · sem fatura", cls: "bg-amber-100 text-amber-800" };
+      if (d.pct_deducao !== null && d.pct_deducao < 100) return { texto: `Dedutível ${d.pct_deducao} %`, cls: "bg-slate-100 text-slate-700" };
+      return { texto: "Dedutível", cls: "bg-emerald-100 text-emerald-800" };
     },
 
     async guardarConfigFiscal() {
       try {
-        await api("/api/configuracoes", json("PUT", { ...this.impostos.cfg }));
-        this.avisar("Taxas de IRC guardadas");
+        await api("/api/impostos/config", json("PUT", { ...this.impostos.cfg }));
+        this.avisar("Parâmetros fiscais guardados · valores recalculados");
         await this.carregarImpostos();
       } catch (e) { this.erro(e); }
     },

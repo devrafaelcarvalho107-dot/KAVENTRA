@@ -21,7 +21,7 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
 - **Frontend:** `static/` PWA mobile-first sem build (Alpine.js 3, Tailwind, Chart.js, jsQR). `index.html`,
   `app.js`, `sw.js`. **Bibliotecas locais em `static/vendor/`** (`alpine.min.js`, `tailwindcss.js`,
   `chart.umd.min.js`, `jsQR.js`): a app não faz nenhum pedido externo e funciona offline. Ao mudar ficheiros
-  estáticos subir a versão da cache em `sw.js` (`kaventra-vX-Y`, atual `kaventra-v6-5`); o `sw.js` guarda também `vendor/` e serve `index.html`/`app.js`/navegações em
+  estáticos subir a versão da cache em `sw.js` (`kaventra-vX-Y`, atual `kaventra-v6-6`); o `sw.js` guarda também `vendor/` e serve `index.html`/`app.js`/navegações em
   **network-first** (`no-store`) com cache só como recurso offline.
 - **Separadores (administrador), exatamente 5** (barra superior no PC, barra inferior no telemóvel):
   1. **Resultados** (`dashboard`): alertas unificados recolhíveis (prazos legais, manutenção por km, faturas
@@ -37,7 +37,16 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
      fatura; sem matrícula = GERAL) e opção «Marcar todas as faturas importadas como Pagas».
   4. **Frota** (`frota`): cartão por matrícula com dados, km atual, prazos (Seguro/IPO/IUC/Tacógrafo), IUC do
      ano (Marcar IUC Pago + comprovativo) e barras de progresso dos planos de manutenção.
-  5. **Impostos** (`impostos`): IVA mensal/trimestral e reserva de IRC (inclui **tributação autónoma**).
+  5. **Impostos** (`impostos`, v6.5): barra de **parâmetros fiscais** (regime de IVA Mensal|Trimestral, Derrama %, Tributação
+     Autónoma Ligeiros %, IRC PME/normal em «avançado»; só admin grava). O período do IVA **acompanha o seletor Ano/Mês do
+     cabeçalho** (`mesBaseIva`: mês escolhido; sem mês, o mês atual no ano corrente ou dezembro em anos passados): mensal usa
+     esse mês; trimestral mostra 4 botões (1.º Jan–Mar … 4.º Out–Dez) sincronizados com o trimestre do mês do cabeçalho
+     (mudar o cabeçalho repõe `impostos.trimestre = null`). Cartão **IVA**: banner (IVA a Pagar ao Estado / Crédito de IVA a
+     Recuperar), (+) Liquidado, (−) Dedutível Confirmado, (=) Saldo, prazo legal, IVA dedutível por origem (Gasóleo 100 %
+     Mercadorias, Gasóleo 50 % Passageiros só se existir, Oficina, Portagens & Outros), alerta de **IVA Retido** com
+     «Resolver Faturas em Falta →» (`irDespesas('falta')`) e acordeão «Ver faturas incluídas neste apuramento». Cartão **IRC e
+     Tributação Autónoma**: sempre **Acumulado Anual** (passos 1–6, média mensal = reserva ÷ meses decorridos). Cartão **IUC**
+     (Total Anual, Já Pago, Por Pagar/Em Atraso, «Gerir IUC na Frota →»).
   - Em Resultados, botão **📦 Pacote Contabilidade (.zip)** (Excel do período + comprovativos por categoria).
   - Definições: botão ⚙ no cabeçalho (fora da barra); termina com a **Zona de Perigo — Limpar Dados** (password de limpeza + escrever ZERAR); inclui os cartões **Utilizadores e perfis** (criar, alterar credencial, viaturas permitidas, desativar,
     «Terminar Sessões deste Utilizador»), **Registo de auditoria** e **Cópias de segurança** (criar ZIP, restaurar de lista ou de ficheiro). Contabilidade vê os 5 separadores em consulta (sem Definições). Motorista: só o separador `meus`.
@@ -49,6 +58,15 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
   Pendente/Vencida do período como Paga com `data_recebimento` = hoje; auditoria `EDITAR`) · `POST /api/faturacao/saft/importar`
   aceita `marcar_pagas` · `POST /api/sistema/zerar` (**só admin**, corpo `{password, confirmacao: "ZERAR"}`) ·
   `/api/importar/extrato/analisar|confirmar` aceitam `atribuicoes` (JSON por linha, só e-Fatura).
+- **Rotas v6.5 (Impostos, `fiscal.py`):** `GET /api/impostos/iva/documentos?ano=&mes=|trimestre=` (vendas e despesas que compõem
+  o apuramento; mesma fonte `_documentos_iva` que os totais, por isso batem sempre) · `GET /api/impostos/config` (taxas + `regime_iva`)
+  e `PUT /api/impostos/config` (**só admin**; valida tudo antes de gravar; `regime_iva` `mensal|trimestral`, omissão `trimestral`,
+  guardado na linha `regime_iva` de `configuracoes`, sem migração; `GET/PUT /api/configuracoes` continuam só com as 4 taxas numéricas;
+  contabilidade só lê). `GET /api/impostos/iva` devolve também `origens` (`gasoleo_100`, `gasoleo_50` com `aplicavel`, `oficina`,
+  `outros`), `prazo` (`data_limite`, `dias`, `estado` em_atraso|proximo|no_prazo; dia 20 do 2.º mês seguinte ao fim do período,
+  constante `DIA_PRAZO_IVA`; sem prazo para o ano completo) e `documentos`. `GET /api/impostos/irc` devolve `periodo:
+  "acumulado_anual"`, `meses_decorridos` e `reserva_mensal_media`. Datas filtradas com `substr(data,1,10) BETWEEN` (1.º e último
+  dia incluídos); anos fora de 2000–2100 dão 400; NULL/NaN contam como 0.
 - **Rotas v6.2:** `GET /api/auth/perfis` (**público**; devolve `{auth_ativa, perfis:[{id,nome,perfil}]}` só dos
   utilizadores ativos, nunca hashes nem dados do `.env`) · `POST /api/login` aceita `{password, utilizador_id?}`
   (com `utilizador_id` só valida esse utilizador; sem ele aceita qualquer credencial, p. ex. o administrador do
@@ -95,7 +113,7 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
 - O repositório GitHub tem de continuar **privado**.
 - Antes de reiniciar o servidor real após alterações ao esquema, fazer cópia de `dados/transportes.db`
   (ex.: `pre_vXX_`) e voltar a contar os registos depois.
-- Os testes usam base de dados temporária; nunca apontar testes para `dados/`.
+- Os testes usam base de dados temporária; nunca apontar testes para `dados/`. `tests/conftest.py` isola também o `.env` e `KAVENTRA_BACKUP_DIR`, para os testes nunca escreverem na pasta externa de backups real.
 
 ## Regras de negócio
 
@@ -208,7 +226,7 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
 
 Instalação inicial: `INSTALAR.bat`. Configuração local: `.env` (modelo em `.env.example`).
 Testes em `tests/` (`test_api`, `test_base_dados`, `test_calculos`, `test_fiscal`, `test_v2`, `test_v4`, `test_v42`,
-`test_v5`, `test_v6`, `test_v61`, `test_v62`, `test_v63`, `test_v64`). Antes de commits que mexam em `static/app.js`: `node --check static/app.js` (nunca escrever `\n` dentro
+`test_v5`, `test_v6`, `test_v61`, `test_v62`, `test_v63`, `test_v64`, `test_v65`). Antes de commits que mexam em `static/app.js`: `node --check static/app.js` (nunca escrever `\n` dentro
 de heredocs do shell; usar o editor de ficheiros).
 
 ## Convenções
