@@ -21,7 +21,7 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
 - **Frontend:** `static/` PWA mobile-first sem build (Alpine.js 3, Tailwind, Chart.js, jsQR). `index.html`,
   `app.js`, `sw.js`. **Bibliotecas locais em `static/vendor/`** (`alpine.min.js`, `tailwindcss.js`,
   `chart.umd.min.js`, `jsQR.js`): a app não faz nenhum pedido externo e funciona offline. Ao mudar ficheiros
-  estáticos subir a versão da cache em `sw.js` (`kaventra-vX-Y`, atual `kaventra-v6-6`); o `sw.js` guarda também `vendor/` e serve `index.html`/`app.js`/navegações em
+  estáticos subir a versão da cache em `sw.js` (`kaventra-vX-Y`, atual `kaventra-v6-7`); o `sw.js` guarda também `vendor/` e serve `index.html`/`app.js`/navegações em
   **network-first** (`no-store`) com cache só como recurso offline.
 - **Separadores (administrador), exatamente 5** (barra superior no PC, barra inferior no telemóvel):
   1. **Resultados** (`dashboard`): alertas unificados recolhíveis (prazos legais, manutenção por km, faturas
@@ -179,6 +179,24 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
   até ser atribuída; restantes → `outros_gastos` em `GERAL`; portagens (Brisa, Via Verde…) ficam `sobreposto` (evita
   duplicar com o extrato Via Verde; o utilizador pode forçar «Incluir»); notas de crédito ignoradas. A pré-visualização
   devolve `previsao` por linha e o utilizador altera Importar/Destino/Matrícula; o frontend envia `atribuicoes`.
+- **Importação de CSV/XLSX completa (v6.7, `extratos.py`, `importacao.py`, `database.py`):**
+  - **Base de dados (aditivo):** `CATEGORIAS_OUTROS` ganha `Escritório`, `Comunicações` e `Impostos / Taxas` (o `migrar()` reconstrói
+    `outros_gastos` com o novo CHECK via `_alargar_categorias`: copiar `dados/transportes.db` antes de reiniciar o servidor real) e
+    `gasoleo` ganha `fornecedor` (`COLUNAS_V67`, guarda o posto/emitente que antes se perdia).
+  - **Destinos por linha:** `gasoleo` (Gasóleo / AdBlue), `oficina`, `outros_gastos`; `faturacao` já não é destino de importação. Os
+    tipos `personalizado` (`destino=auto`, omissão da UI) e `efatura` deduzem o destino pelo texto (`detetar`): combustível/AdBlue →
+    gasóleo; oficina/pneus/marcas de camiões → oficina; portagens → Outros Gastos + `Portagens / Via Verde`; seguros → `Seguro`;
+    telecomunicações → `Comunicações`; escritório/software/eletricidade/contabilidade → `Escritório`; impostos → `Impostos / Taxas`.
+  - **Matrícula:** `GERAL` (rótulo «GERAL — Escritório / Empresa») só em Outros Gastos (por omissão sem matrícula); Gasóleo e Oficina exigem
+    viatura da frota: sem ela a linha fica `pendente_matricula` (`precisa_viatura`, não é gravada) e a UI mostra «⚠ Escolher viatura».
+    Mudar uma linha sem matrícula para Outros Gastos preenche GERAL.
+  - **Correções por linha (`atribuicoes`, todos os tipos):** `destino`, `categoria`, `matricula`, `data`, `fornecedor`, `documento`,
+    `valor_sem_iva`, `valor_iva`, `incluir`; destino ou categoria inválidos → 400 (`_validar_atribuicoes`, antes de gravar). A pré-visualização
+    é editável (secretária e telemóvel) e tem «Aplicar a todas as linhas visíveis» (matrícula, destino, categoria) e filtro «precisam de atenção».
+  - **Dados em falta:** valores derivados (`calcular_valores`: final+sem → IVA e taxa; final+taxa, assume 23 % → sem e IVA; sem+taxa → IVA e total);
+    fornecedor/descrição nunca ficam vazios (fallback `ORIGEM_PADRAO`); `estado_efatura` automático (`_estado_efatura`: e-Fatura, Via Verde,
+    cartão ou com nº de documento → `Confirmada e-Fatura`; taxa 0 em Outros Gastos → `Isento IVA`; resto → `Pedir 2ª Via`, IVA retido).
+    Separadores `;` `,` tab e codificações utf-8-sig/utf-8/cp1252/latin-1/utf-16 (BOM); cabeçalhos sem acentos e sem distinção de maiúsculas.
 - **Zerar sistema (`zerar.py`):** `POST /api/sistema/zerar` exige perfil admin, `KAVENTRA_RESET_PASSWORD` configurada
   no `.env` (vazia = função desativada → 403; comparação `hmac.compare_digest`) e confirmação `ZERAR`. Antes cria
   `dados/backups/pre_zerar_AAAA-MM-DD_HHMMSS.db` (`Connection.backup()`). Apaga `gasoleo, oficina, outros_gastos,
@@ -226,7 +244,7 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
 
 Instalação inicial: `INSTALAR.bat`. Configuração local: `.env` (modelo em `.env.example`).
 Testes em `tests/` (`test_api`, `test_base_dados`, `test_calculos`, `test_fiscal`, `test_v2`, `test_v4`, `test_v42`,
-`test_v5`, `test_v6`, `test_v61`, `test_v62`, `test_v63`, `test_v64`, `test_v65`). Antes de commits que mexam em `static/app.js`: `node --check static/app.js` (nunca escrever `\n` dentro
+`test_v5`, `test_v6`, `test_v61`, `test_v62`, `test_v63`, `test_v64`, `test_v65`, `test_v67`). Antes de commits que mexam em `static/app.js`: `node --check static/app.js` (nunca escrever `\n` dentro
 de heredocs do shell; usar o editor de ficheiros).
 
 ## Convenções

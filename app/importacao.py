@@ -44,6 +44,8 @@ def _chave(texto: str) -> str:
 
 
 def _descodificar(conteudo: bytes) -> str:
+    if conteudo[:2] in (b"\xff\xfe", b"\xfe\xff"):  # Excel «Unicode» (UTF-16 com BOM)
+        return conteudo.decode("utf-16")
     for enc in ("utf-8-sig", "cp1252"):
         try:
             return conteudo.decode(enc)

@@ -679,8 +679,8 @@
             <div>
               <label class="text-xs text-slate-500 block">Gravar em</label>
               <select x-model="extrato.destino" @change="extrato.ficheiro && analisarExtrato(false)" class="border rounded px-2 py-1.5 text-sm bg-white">
-                <option value="outros_gastos">Outros Gastos</option><option value="gasoleo">Gasóleo</option>
-                <option value="oficina">Oficina</option><option value="faturacao">Faturação</option>
+                <option value="auto">Automático (deteta pelo texto)</option><option value="outros_gastos">Outros Gastos</option>
+                <option value="gasoleo">Gasóleo / AdBlue</option><option value="oficina">Oficina</option>
               </select>
             </div>
             <div x-show="extrato.destino === 'outros_gastos'">
@@ -737,70 +737,129 @@
           <div class="font-semibold text-sm mb-2">2. Pré-visualização
             <span class="text-xs font-normal text-slate-600"
                   x-text="extrato.analise.importados + ' novos · ' + extrato.analise.duplicados + ' duplicados · ' + extrato.analise.linhas_desconhecidas + ' com matrícula desconhecida · ' + extrato.analise.erros.length + ' com erro'"></span></div>
-          <div x-show="extrato.analise.tipo === 'efatura'" class="mb-2">
-            <p class="text-xs text-slate-600 mb-1" x-text="extrato.analise.mensagem"></p>
-            <p class="text-xs text-slate-500 mb-2">Postos de combustível vão para <b>Gasóleo</b> (atribua a matrícula da frota; litros ficam a 0) e as restantes
-              despesas para <b>Outros Gastos</b> (GERAL se não escolher viatura). Portagens já vêm do Via Verde. Desmarque «Importar» para excluir uma linha.</p>
-            <div class="overflow-x-auto max-h-96 overflow-y-auto border rounded">
-              <table class="w-full text-xs">
-                <thead class="bg-slate-100 sticky top-0"><tr>
-                  <th class="p-1 text-left">Importar</th><th class="p-1 text-left">Linha</th><th class="p-1 text-left">Estado</th><th class="p-1 text-left">Data</th>
-                  <th class="p-1 text-left">Emitente</th><th class="p-1 text-left">Destino</th><th class="p-1 text-left">Matrícula</th>
-                  <th class="p-1 text-right">S/IVA</th><th class="p-1 text-right">Total</th></tr></thead>
-                <tbody>
-                  <template x-for="l in extrato.analise.previsao" :key="l.linha">
-                    <tr class="border-t" :class="['ignorado','duplicado','sobreposto'].includes(l.estado) ? 'opacity-60' : ''">
-                      <td class="p-1"><input type="checkbox" :checked="linhaIncluida(l)" :disabled="linhaFixa(l)"
-                                             @change="atribuirLinha(l, 'incluir', $event.target.checked)"></td>
-                      <td class="p-1 num" x-text="l.linha"></td>
-                      <td class="p-1"><span class="inline-block rounded-full px-2 py-0.5 whitespace-nowrap" :class="estadoLinha(l)[1]" x-text="estadoLinha(l)[0]"></span></td>
-                      <td class="p-1 whitespace-nowrap" x-text="l.data ? dataPT(l.data) : '—'"></td>
-                      <td class="p-1" x-text="l.emitente || ''"></td>
-                      <td class="p-1">
-                        <select :value="l.destino || ''" @change="atribuirLinha(l, 'destino', $event.target.value)" :disabled="linhaFixa(l)" class="border rounded px-1 py-0.5 bg-white">
-                          <option value="outros_gastos" :selected="l.destino === 'outros_gastos'">Outros Gastos</option>
-                          <option value="gasoleo" :selected="l.destino === 'gasoleo'">Gasóleo</option>
-                        </select>
-                      </td>
-                      <td class="p-1">
-                        <select @change="atribuirLinha(l, 'matricula', $event.target.value)" :disabled="linhaFixa(l)" class="border rounded px-1 py-0.5 bg-white"
-                                :class="l.estado === 'pendente_matricula' ? 'border-amber-500' : ''">
-                          <option value="" x-text="l.destino === 'gasoleo' ? '— escolher —' : 'GERAL'"></option>
-                          <template x-for="m in extrato.analise.matriculas || []" :key="m"><option :value="m" x-text="m" :selected="m === (extrato.atrib[l.linha]?.matricula || l.matricula)"></option></template>
-                        </select>
-                      </td>
-                      <td class="p-1 text-right num" x-text="l.valor_sem_iva != null ? eur(l.valor_sem_iva) : '—'"></td>
-                      <td class="p-1 text-right num" x-text="l.valor_final != null ? eur(l.valor_final) : '—'"></td>
-                    </tr>
-                  </template>
-                </tbody>
-              </table>
+          <p class="text-xs text-slate-600 mb-1" x-text="extrato.analise.mensagem"></p>
+          <p class="text-xs text-slate-500 mb-2">Cada linha é editável antes de gravar. <b>Gasóleo/AdBlue</b> e <b>Oficina</b> exigem uma viatura da frota;
+            <b>Outros Gastos</b> aceita qualquer viatura ou <b>GERAL — Escritório / Empresa</b>. Desmarque «Importar» para excluir uma linha.</p>
+          <div x-show="extrato.analise.pendentes" class="mb-2 text-sm bg-amber-50 border border-amber-300 text-amber-900 rounded p-2"
+               x-text="extrato.analise.pendentes + ' linha(s) sem viatura: escolha a viatura (ou mude o destino para Outros Gastos) para as importar.'"></div>
+
+          <!-- Aplicar a várias linhas de uma vez -->
+          <div class="mb-2 border rounded-lg bg-slate-50 p-2 flex flex-wrap gap-2 items-end">
+            <div>
+              <label class="text-xs text-slate-500 block">Mostrar</label>
+              <select x-model="extrato.filtro" @change="extrato.limite = 100" class="border rounded px-2 py-1.5 text-sm bg-white">
+                <option value="todas">Todas as linhas</option><option value="atencao">Só as que precisam de atenção</option>
+              </select>
             </div>
+            <div>
+              <label class="text-xs text-slate-500 block">Matrícula</label>
+              <select x-model="extrato.lote.matricula" class="border rounded px-2 py-1.5 text-sm bg-white">
+                <option value="">— não alterar —</option>
+                <option value="GERAL">GERAL — Escritório / Empresa</option>
+                <template x-for="m in extrato.analise.matriculas || []" :key="m"><option :value="m" x-text="m"></option></template>
+              </select>
+            </div>
+            <div>
+              <label class="text-xs text-slate-500 block">Destino</label>
+              <select x-model="extrato.lote.destino" class="border rounded px-2 py-1.5 text-sm bg-white">
+                <option value="">— não alterar —</option>
+                <option value="gasoleo">Gasóleo / AdBlue</option><option value="oficina">Oficina</option><option value="outros_gastos">Outros Gastos</option>
+              </select>
+            </div>
+            <div>
+              <label class="text-xs text-slate-500 block">Categoria (Outros Gastos)</label>
+              <select x-model="extrato.lote.categoria" class="border rounded px-2 py-1.5 text-sm bg-white">
+                <option value="">— não alterar —</option>
+                <template x-for="c in config.categorias_outros || []" :key="c"><option :value="c" x-text="c"></option></template>
+              </select>
+            </div>
+            <button @click="aplicarLote()" :disabled="extrato.aAnalisar" class="bg-blue-900 disabled:opacity-50 text-white text-sm px-3 py-1.5 rounded"
+                    x-text="'Aplicar a todas as linhas visíveis (' + linhasFiltradas().length + ')'"></button>
           </div>
-          <div x-show="extrato.analise.tipo !== 'efatura'" class="overflow-x-auto">
-            <table class="w-full text-sm">
-              <thead class="bg-slate-100 text-xs"><tr>
-                <th class="p-1.5 text-left">Linha</th><th class="p-1.5 text-left">Estado</th><th class="p-1.5 text-left">Data</th>
-                <th class="p-1.5 text-left">Matrícula</th><th class="p-1.5 text-left">Referência</th>
-                <th class="p-1.5 text-right">S/IVA</th><th class="p-1.5 text-right">IVA %</th><th class="p-1.5 text-right">Final</th></tr></thead>
-              <tbody>
-                <template x-for="l in extrato.analise.previsao" :key="l.linha">
-                  <tr class="border-t">
-                    <td class="p-1.5 num" x-text="l.linha"></td>
-                    <td class="p-1.5"><span class="inline-block rounded-full px-2 py-0.5 text-xs whitespace-nowrap" :class="estadoLinha(l)[1]" x-text="estadoLinha(l)[0]"></span></td>
-                    <td class="p-1.5 whitespace-nowrap" x-text="l.data ? dataPT(l.data) : '—'"></td>
-                    <td class="p-1.5 whitespace-nowrap font-semibold" x-text="l.matricula || '—'"></td>
-                    <td class="p-1.5" x-text="l.referencia || ''"></td>
-                    <td class="p-1.5 text-right num" x-text="l.valor_sem_iva != null ? eur(l.valor_sem_iva) : '—'"></td>
-                    <td class="p-1.5 text-right num" x-text="l.taxa_iva != null ? num(l.taxa_iva) : '—'"></td>
-                    <td class="p-1.5 text-right num" x-text="l.valor_final != null ? eur(l.valor_final) : '—'"></td>
-                  </tr>
-                </template>
-              </tbody>
-            </table>
+
+          <!-- cabeçalho (só em ecrãs largos) -->
+          <div class="hidden md:grid grid-cols-12 gap-1 text-xs font-semibold text-slate-500 px-2 pb-1">
+            <div class="col-span-2">Importar · Estado</div><div class="col-span-2">Data</div><div class="col-span-3">Destino</div>
+            <div class="col-span-2">Categoria</div><div class="col-span-3">Matrícula</div>
+            <div class="col-span-5">Fornecedor / Descrição</div><div class="col-span-3">Nº documento</div>
+            <div class="col-span-2">Valor S/IVA</div><div class="col-span-2">IVA</div>
           </div>
+          <div class="max-h-[32rem] overflow-y-auto border rounded divide-y">
+            <template x-for="l in linhasVisiveis()" :key="l.linha">
+              <div class="grid grid-cols-2 md:grid-cols-12 gap-1.5 p-2 text-sm" :class="linhaIncluida(l) ? '' : 'bg-slate-50 opacity-70'">
+                <div class="col-span-2 md:col-span-2 flex md:block items-center gap-2">
+                  <label class="inline-flex items-center gap-1.5">
+                    <input type="checkbox" class="w-5 h-5 md:w-4 md:h-4" :checked="linhaIncluida(l)" :disabled="linhaFixa(l) || l.estado === 'erro'"
+                           @change="atribuirLinha(l, 'incluir', $event.target.checked)">
+                    <span class="text-xs text-slate-500 num" x-text="'#' + l.linha"></span>
+                  </label>
+                  <span class="inline-block rounded-full px-2 py-0.5 text-xs whitespace-nowrap" :class="estadoLinha(l)[1]" x-text="estadoLinha(l)[0]"></span>
+                  <div class="text-xs text-slate-600 num md:mt-1 ml-auto md:ml-0" x-text="l.valor_final != null ? 'Total ' + eur(l.valor_final) : ''"></div>
+                </div>
+                <div class="col-span-1 md:col-span-2">
+                  <label class="md:hidden text-xs text-slate-500 block">Data</label>
+                  <input type="date" :value="l.data || ''" :disabled="linhaFixa(l)" @change="atribuirLinha(l, 'data', $event.target.value)"
+                         class="w-full border rounded px-1.5 py-1.5 bg-white" :class="l.data ? '' : 'border-red-400'">
+                </div>
+                <div class="col-span-1 md:col-span-3">
+                  <label class="md:hidden text-xs text-slate-500 block">Destino</label>
+                  <select :disabled="linhaFixa(l)" @change="atribuirLinha(l, 'destino', $event.target.value)" class="w-full border rounded px-1.5 py-1.5 bg-white">
+                    <option value="gasoleo" :selected="l.destino === 'gasoleo'">Gasóleo / AdBlue</option>
+                    <option value="oficina" :selected="l.destino === 'oficina'">Oficina</option>
+                    <option value="outros_gastos" :selected="l.destino === 'outros_gastos'">Outros Gastos</option>
+                  </select>
+                </div>
+                <div class="col-span-1 md:col-span-2" :class="l.destino === 'outros_gastos' ? '' : 'hidden md:block md:invisible'">
+                  <label class="md:hidden text-xs text-slate-500 block">Categoria</label>
+                  <select :disabled="linhaFixa(l) || l.destino !== 'outros_gastos'" @change="atribuirLinha(l, 'categoria', $event.target.value)" class="w-full border rounded px-1.5 py-1.5 bg-white">
+                    <template x-for="c in config.categorias_outros || []" :key="c"><option :value="c" x-text="c" :selected="c === l.categoria"></option></template>
+                  </select>
+                </div>
+                <div class="col-span-1 md:col-span-3">
+                  <label class="md:hidden text-xs text-slate-500 block">Matrícula</label>
+                  <select :disabled="linhaFixa(l)" @change="atribuirLinha(l, 'matricula', $event.target.value)" class="w-full border rounded px-1.5 py-1.5 bg-white"
+                          :class="(l.precisa_viatura || l.estado === 'pendente_matricula' || l.estado === 'matricula_desconhecida') ? 'border-amber-500 bg-amber-50' : ''">
+                    <option value="" :selected="!matriculaLinha(l)" x-text="l.destino === 'outros_gastos' ? 'GERAL (por omissão)' : '⚠ Escolher viatura'"></option>
+                    <option value="GERAL" :selected="matriculaLinha(l) === 'GERAL'" :disabled="l.destino !== 'outros_gastos'">GERAL — Escritório / Empresa</option>
+                    <template x-if="l.estado === 'matricula_desconhecida' && matriculaLinha(l)">
+                      <option :value="matriculaLinha(l)" selected x-text="matriculaLinha(l) + ' (desconhecida)'"></option>
+                    </template>
+                    <template x-for="m in extrato.analise.matriculas || []" :key="m"><option :value="m" x-text="m" :selected="m === matriculaLinha(l)"></option></template>
+                  </select>
+                </div>
+                <div class="col-span-2 md:col-span-5">
+                  <label class="md:hidden text-xs text-slate-500 block">Fornecedor / Descrição</label>
+                  <input type="text" :value="l.fornecedor || ''" :disabled="linhaFixa(l)" @change="atribuirLinha(l, 'fornecedor', $event.target.value)"
+                         class="w-full border rounded px-1.5 py-1.5 bg-white" :title="l.descricao || ''">
+                </div>
+                <div class="col-span-2 md:col-span-3">
+                  <label class="md:hidden text-xs text-slate-500 block">Nº documento</label>
+                  <input type="text" :value="l.referencia || ''" :disabled="linhaFixa(l)" @change="atribuirLinha(l, 'documento', $event.target.value)"
+                         class="w-full border rounded px-1.5 py-1.5 bg-white">
+                </div>
+                <div class="col-span-1 md:col-span-2">
+                  <label class="md:hidden text-xs text-slate-500 block">Valor S/IVA</label>
+                  <input type="text" inputmode="decimal" :value="l.valor_sem_iva != null ? l.valor_sem_iva : ''" :disabled="linhaFixa(l)"
+                         @change="atribuirLinha(l, 'valor_sem_iva', $event.target.value)" class="w-full border rounded px-1.5 py-1.5 bg-white text-right num">
+                </div>
+                <div class="col-span-1 md:col-span-2">
+                  <label class="md:hidden text-xs text-slate-500 block" x-text="'IVA' + (l.taxa_iva != null ? ' (' + num(l.taxa_iva) + ' %)' : '')"></label>
+                  <input type="text" inputmode="decimal" :value="l.valor_iva != null ? l.valor_iva : ''" :disabled="linhaFixa(l)"
+                         @change="atribuirLinha(l, 'valor_iva', $event.target.value)" class="w-full border rounded px-1.5 py-1.5 bg-white text-right num"
+                         :title="l.taxa_iva != null ? 'Taxa ' + num(l.taxa_iva) + ' %' : ''">
+                </div>
+                <div x-show="l.mensagem && l.estado !== 'novo'" class="col-span-2 md:col-span-12 text-xs"
+                     :class="['erro'].includes(l.estado) ? 'text-red-700' : 'text-amber-800'" x-text="l.mensagem"></div>
+              </div>
+            </template>
+          </div>
+          <div x-show="linhasFiltradas().length > extrato.limite" class="mt-1 text-sm">
+            <button @click="extrato.limite += 200" class="underline text-blue-900"
+                    x-text="'Mostrar mais (' + extrato.limite + ' de ' + linhasFiltradas().length + ' linhas mostradas)'"></button>
+          </div>
+          <div x-show="!linhasFiltradas().length" class="text-sm text-slate-500 mt-1">Nenhuma linha nesta vista.</div>
           <div x-show="extrato.analise.total_linhas > extrato.analise.previsao.length" class="text-xs text-slate-500 mt-1"
-               x-text="'Mostradas as primeiras ' + extrato.analise.previsao.length + ' de ' + extrato.analise.total_linhas + ' linhas.'"></div>
+               x-text="'Pré-visualização limitada às primeiras ' + extrato.analise.previsao.length + ' de ' + extrato.analise.total_linhas + ' linhas.'"></div>
           <div class="flex gap-2 mt-3">
             <button @click="confirmarExtrato()" :disabled="extrato.aGravar || extrato.analise.em_falta.length || !extrato.analise.importados"
                     class="bg-orange-500 disabled:opacity-50 text-white font-bold rounded px-4 py-2"

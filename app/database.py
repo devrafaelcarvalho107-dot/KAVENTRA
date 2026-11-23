@@ -34,6 +34,9 @@ CATEGORIAS_OUTROS = (
     "Seguro",
     "IUC / Inspeção",
     "Lavagem / Consumíveis",
+    "Escritório",       # v6.7: papelaria, software, eletricidade, contabilidade (importação de extratos)
+    "Comunicações",     # v6.7: telecomunicações (MEO, NOS, Vodafone)
+    "Impostos / Taxas",  # v6.7
     "Outros",
     *CATEGORIAS_FIXOS,  # os custos fixos mensais são lançados em Outros Gastos
 )
@@ -109,7 +112,9 @@ COLUNAS_V6 = {
 }
 # v6.3: vigência dos custos fixos (data_fim vazia = contínuo)
 COLUNAS_V63 = {"custos_fixos": {"data_inicio": "TEXT", "data_fim": "TEXT"}}
-for _d in (COLUNAS_V4, COLUNAS_V5, COLUNAS_V6, COLUNAS_V63):
+# v6.7: o posto/emitente do extrato de combustível deixa de se perder na importação
+COLUNAS_V67 = {"gasoleo": {"fornecedor": "TEXT"}}
+for _d in (COLUNAS_V4, COLUNAS_V5, COLUNAS_V6, COLUNAS_V63, COLUNAS_V67):
     for _t, _cols in _d.items():
         COLUNAS_NOVAS.setdefault(_t, {}).update(_cols)
 

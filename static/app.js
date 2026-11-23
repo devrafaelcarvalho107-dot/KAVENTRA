@@ -242,7 +242,8 @@ async function refocar() {
 
 function novoExtrato() {
   return { tipo: "via_verde", destino: "outros_gastos", categoria: "Outros", ficheiro: null, analise: null,
-    mapa: {}, atrib: {}, aAnalisar: false, aGravar: false, resultado: null };
+    mapa: {}, atrib: {}, aAnalisar: false, aGravar: false, resultado: null,
+    filtro: "todas", limite: 100, lote: { matricula: "", destino: "", categoria: "" } };
 }
 
 function hojeISO() {
@@ -1966,6 +1967,7 @@ window.kaventra = function () {
       this.extrato.atrib = {};
       if (this.extrato.tipo === "cartao_frota") this.extrato.destino = "gasoleo";
       if (this.extrato.tipo === "via_verde") this.extrato.destino = "outros_gastos";
+      if (this.extrato.tipo === "personalizado") this.extrato.destino = "auto";
       if (this.extrato.ficheiro) this.analisarExtrato(false);
     },
 
@@ -1981,17 +1983,61 @@ window.kaventra = function () {
         for (const [campo, col] of Object.entries(e.mapa)) if (col !== "" && col !== null) mapa[campo] = Number(col);
         corpo.append("mapeamento", JSON.stringify(mapa));
       }
-      if (e.tipo === "efatura" && Object.keys(e.atrib).length) corpo.append("atribuicoes", JSON.stringify(e.atrib));
+      if (Object.keys(e.atrib).length) corpo.append("atribuicoes", JSON.stringify(e.atrib));
       return corpo;
     },
 
-    // e-Fatura: escolhas por linha na pré-visualização (matrícula, destino, incluir/excluir)
-    atribuirLinha(l, campo, valor) {
-      this.extrato.atrib = { ...this.extrato.atrib, [l.linha]: { ...(this.extrato.atrib[l.linha] || {}), [campo]: valor } };
-      this.analisarExtrato(true);
+    // Correções por linha na pré-visualização (qualquer tipo): data, destino, categoria, matrícula,
+    // fornecedor, nº documento, valores e incluir/excluir. `mudancas` = {nº da linha: {campo: valor}}.
+    _aplicarMudancas(mudancas) {
+      const atrib = { ...this.extrato.atrib };
+      for (const [n, campos] of Object.entries(mudancas)) atrib[n] = { ...(atrib[n] || {}), ...campos };
+      this.extrato.atrib = atrib;
+      return this.analisarExtrato(true);
     },
+    _mudancaLinha(l, campo, valor) {
+      const m = { [campo]: valor };
+      const mat = (this.extrato.atrib[l.linha] || {}).matricula ?? l.matricula ?? "";
+      if (campo === "destino" && valor === "outros_gastos" && !mat) m.matricula = "GERAL";
+      if (campo === "destino" && valor !== "outros_gastos" && mat === "GERAL") m.matricula = "";
+      if (campo === "valor_sem_iva") m.valor_iva = "";  // o IVA recalcula-se pela taxa da linha
+      return m;
+    },
+    atribuirLinha(l, campo, valor) { return this._aplicarMudancas({ [l.linha]: this._mudancaLinha(l, campo, valor) }); },
     linhaIncluida(l) { return !["ignorado", "sobreposto", "duplicado"].includes(l.estado); },
     linhaFixa(l) { return l.estado === "duplicado" || (l.mensagem || "").startsWith("Nota de crédito"); },
+    linhaAtencao(l) { return ["pendente_matricula", "matricula_desconhecida", "erro"].includes(l.estado); },
+    linhasFiltradas() {
+      const p = (this.extrato.analise && this.extrato.analise.previsao) || [];
+      return this.extrato.filtro === "atencao" ? p.filter((l) => this.linhaAtencao(l)) : p;
+    },
+    linhasVisiveis() { return this.linhasFiltradas().slice(0, this.extrato.limite); },
+    matriculaLinha(l) { return ((this.extrato.atrib[l.linha] || {}).matricula ?? l.matricula) || ""; },
+
+    // Aplicar a todas as linhas filtradas (matrícula, destino e/ou categoria numa só ação)
+    aplicarLote() {
+      const e = this.extrato;
+      const { matricula, destino, categoria } = e.lote;
+      if (!matricula && !destino && !categoria) { this.avisar("Escolha uma matrícula, um destino ou uma categoria."); return; }
+      const mudancas = {};
+      let saltadas = 0;
+      for (const l of this.linhasFiltradas()) {
+        if (this.linhaFixa(l)) continue;
+        const dest = destino || l.destino;
+        const m = {};
+        if (destino) Object.assign(m, this._mudancaLinha(l, "destino", destino));
+        if (matricula) {
+          if (matricula === "GERAL" && dest !== "outros_gastos") saltadas++;
+          else m.matricula = matricula;
+        }
+        if (categoria && dest === "outros_gastos") m.categoria = categoria;
+        if (Object.keys(m).length) mudancas[l.linha] = m;
+      }
+      this._aplicarMudancas(mudancas).then(() => {
+        if (saltadas) this.avisar(`${saltadas} linha(s) de Gasóleo/Oficina ficaram sem alteração: não aceitam GERAL.`);
+      });
+      e.lote = { matricula: "", destino: "", categoria: "" };
+    },
 
     async analisarExtrato(comMapa) {
       const e = this.extrato;
@@ -2009,8 +2055,11 @@ window.kaventra = function () {
     async confirmarExtrato() {
       const e = this.extrato;
       if (!e.analise || e.analise.em_falta.length) return;
-      const alvo = e.analise.destino === "efatura" ? "Gasóleo e Outros Gastos" : TABELAS[e.analise.destino].nome;
-      if (!confirm(`Importar ${e.analise.importados} registo(s) para ${alvo}?`)) return;
+      const a = e.analise;
+      const partes = [[a.importados_gasoleo, "Gasóleo/AdBlue"], [a.importados_oficina, "Oficina"], [a.importados_outros, "Outros Gastos"]]
+        .filter(([n]) => n).map(([n, nome]) => `${n} em ${nome}`);
+      const aviso = a.pendentes ? `\n${a.pendentes} linha(s) a aguardar viatura NÃO serão importadas.` : "";
+      if (!confirm(`Importar ${a.importados} registo(s) (${partes.join(", ")})?${aviso}`)) return;
       e.aGravar = true;
       try {
         const r = await api("/api/importar/extrato/confirmar", { method: "POST", body: this._corpoExtrato(true) });

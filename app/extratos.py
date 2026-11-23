@@ -1,18 +1,24 @@
-"""Importador de extratos (Via Verde / portagens, cartão de frota, CSV personalizado).
+"""Importador de extratos (Via Verde / portagens, cartão de frota, e-Fatura, CSV/XLSX personalizado).
 
 Fluxo em dois passos sem estado no servidor:
-1. analisar: lê o ficheiro (.csv com ';' ou ',', UTF-8 ou Latin-1, ou .xlsx), sugere o
+1. analisar: lê o ficheiro (.csv com ';', ',' ou tabulação, UTF-8 / Windows-1252 / Latin-1, ou .xlsx), sugere o
    mapeamento das colunas e devolve uma pré-visualização com o estado de cada linha;
-2. confirmar: o mesmo ficheiro + o mapeamento confirmado pelo utilizador -> grava.
+2. confirmar: o mesmo ficheiro + o mapeamento confirmado pelo utilizador + as correções linha a linha
+   (`atribuicoes`) -> grava.
 
-Extração seletiva: só se localizam as colunas necessárias, pelo nome ou sinónimo do cabeçalho
-(ver CAMPOS); todas as outras colunas (cartão, classe, horas, códigos internos...) são ignoradas
-em silêncio e a ordem das colunas é irrelevante.
+Extração seletiva: só se localizam as colunas necessárias, pelo nome ou sinónimo do cabeçalho (sem acentos nem
+maiúsculas; ver CAMPOS); todas as outras colunas são ignoradas em silêncio e a ordem das colunas é irrelevante.
 
-Cada linha importada guarda import_hash = tipo + matrícula normalizada + data + valor final
-(2 casas) + referência da linha. Um índice UNIQUE garante que reimportar o mesmo extrato
-não duplica nada. Linhas iguais dentro do mesmo ficheiro (ex.: duas passagens na mesma
-portagem sem referência) recebem um sufixo de ocorrência e são ambas importadas.
+Cada linha tem o seu próprio destino (Gasóleo / AdBlue, Oficina ou Outros Gastos), categoria (Outros Gastos),
+matrícula e valores. O destino sugere-se pelo tipo de extrato ou, no modo «auto» e no e-Fatura, pelo nome do
+fornecedor (ver `detetar`); o utilizador corrige tudo na pré-visualização. Nenhum campo útil fica vazio: os valores
+em falta deduzem-se (S/IVA, IVA, taxa e total) e o fornecedor/descrição nunca ficam em branco.
+
+Cada linha importada guarda import_hash = tipo + matrícula normalizada + data + valor final (2 casas) + referência
+da linha, calculado com os valores ORIGINAIS do ficheiro (por isso corrigir uma linha na pré-visualização não
+cria duplicados ao reimportar). Um índice UNIQUE garante que reimportar o mesmo extrato não duplica nada. Linhas
+iguais dentro do mesmo ficheiro (ex.: duas passagens na mesma portagem sem referência) recebem um sufixo de
+ocorrência e são ambas importadas.
 """
 from __future__ import annotations
 
@@ -35,42 +41,108 @@ TIPOS = {
     "efatura": {"nome": "e-Fatura (Portal das Finanças)", "destino": "efatura", "taxa": 23.0},
     "personalizado": {"nome": "CSV Personalizado", "destino": None, "taxa": 23.0},
 }
-DESTINOS = {"gasoleo": "Gasóleo / AdBlue", "oficina": "Oficina", "outros_gastos": "Outros Gastos",
-            "efatura": "e-Fatura (gasóleo ou outros gastos)"}
+DESTINOS = {"auto": "Automático (por linha)", "gasoleo": "Gasóleo / AdBlue", "oficina": "Oficina",
+            "outros_gastos": "Outros Gastos", "efatura": "e-Fatura (gasóleo, oficina ou outros gastos)"}
+DESTINOS_LINHA = ("gasoleo", "oficina", "outros_gastos")  # destinos válidos numa linha
+ORIGEM_PADRAO = {"via_verde": "Extrato Via Verde", "cartao_frota": "Extrato cartão de frota",
+                 "efatura": "Fatura e-Fatura", "personalizado": "Importação"}
 
-# campo -> (nome visível, destinos onde existe, sinónimos normalizados do cabeçalho)
+# campo -> (nome visível, destinos onde existe (None = todos), sinónimos normalizados do cabeçalho)
 CAMPOS = {
     "matricula": ("Matrícula", None, ("matricula", "matriculas", "licenseplate", "viatura", "veiculo", "placa",
-                                      "matric")),
+                                      "camiao", "matric")),
     "data": ("Data", None, ("data", "datahora", "datatransacao", "datadetransacao", "dataoperacao",
                             "datapassagem", "datasaida", "datamovimento", "datadocumento", "dataemissao",
-                            "transacaofirme", "exitdate", "entrydate", "date", "dia")),
+                            "datafatura", "datavalor", "datadevalor", "transacaofirme", "exitdate", "entrydate",
+                            "date", "dia")),
     "hora": ("Hora", None, ("hora", "horasaida", "horapassagem", "horatransacao", "time")),
     "valor_final": ("Valor c/ IVA", None, ("valorfinal", "liquidvalue", "total", "valortotal", "totalcomiva",
-                                           "valorcomiva", "valor", "value", "montante", "importancia",
+                                           "valorcomiva", "totalfatura", "valorapagar", "montantetotal",
+                                           "precototal", "valor", "value", "montante", "importancia",
                                            "valoreur", "valoreuros", "amount", "totaleur")),
-    "valor_sem_iva": ("Valor S/IVA", None, ("valorsiva", "valorsemiva", "basetributavel", "base",
+    "valor_sem_iva": ("Valor S/IVA", None, ("valorsiva", "valorsemiva", "semiva", "basetributavel", "base",
                                             "baseincidencia", "valorliquido", "subtotal", "totalsemiva",
-                                            "valorbase")),
-    "iva": ("IVA (taxa ou montante)", None, ("iva", "taxaiva", "valoriva", "ivaperc", "tiva")),
+                                            "valorbase", "valorantesiva")),
+    "iva": ("IVA (taxa ou montante)", None, ("iva", "taxaiva", "valoriva", "montanteiva", "ivaperc", "tiva",
+                                             "ivaeur")),
     "referencia": ("Referência / Nº documento", None,
                    ("nofaturaatcud", "nfaturaatcud", "referencia", "ref", "idtransacao", "transacao", "numtransacao",
-                    "ntransacao", "numdocumento", "ndocumento", "nodocumento", "nofatura", "documento", "invoice", "nfatura", "numfatura",
-                    "fatura", "talao", "recibo", "nsequencia", "id")),
-    "descricao": ("Descrição / Local", ("oficina", "outros_gastos"),
-                  ("descricao", "local", "posto", "estacao", "percurso", "portico", "exitpoint", "saida",
-                   "descritivo", "estabelecimento", "observacoes", "concessao", "lanco", "entradasaida")),
-    "produto": ("Produto", ("gasoleo",), ("produto", "combustivel", "artigo", "tipocombustivel")),
-    "km": ("Km", ("gasoleo", "oficina"), ("km", "kms", "quilometros", "contakm", "odometro",
-                                          "quilometragem", "kilometros")),
-    "quantidade": ("Quantidade (L)", ("gasoleo",), ("quantidade", "litros", "qtd", "volume", "lts", "qt")),
+                    "ntransacao", "numdocumento", "numerodocumento", "ndocumento", "nodocumento", "nrdocumento",
+                    "numdoc", "nrdoc", "ndoc", "nodoc", "nofatura", "documento", "invoice", "nfatura", "numfatura",
+                    "nrfatura", "fatura", "talao", "recibo", "nsequencia", "id")),
+    "produto": ("Produto", None, ("produto", "combustivel", "artigo", "tipocombustivel")),
+    "descricao": ("Descrição / Local", None,
+                  ("descricao", "designacao", "detalhe", "movimento", "pontosaida", "local", "posto", "estacao",
+                   "percurso", "portico", "exitpoint", "saida", "descritivo", "estabelecimento", "observacoes",
+                   "concessao", "lanco", "entradasaida")),
+    "km": ("Km", None, ("km", "kms", "quilometros", "contakm", "contaquilometros", "odometro",
+                        "quilometragem", "kilometros")),
+    "quantidade": ("Quantidade (L)", None, ("quantidade", "litros", "litro", "quantidadelitros", "qtd", "volume",
+                                            "lts", "qt")),
     "preco_base": ("Pr. Base", ("gasoleo",), ("prbase", "precobase")),
     "preco_acordado": ("Pr. Acordado", ("gasoleo",), ("pracordado", "precoacordado")),
-    "fornecedor": ("Fornecedor / Emitente", ("oficina", "efatura"),
-                   ("emitente", "fornecedor", "nomeemitente", "nomefornecedor", "entidade", "oficina")),
+    "fornecedor": ("Fornecedor / Emitente", None,
+                   ("emitente", "fornecedor", "nomeemitente", "nomefornecedor", "entidade", "comerciante",
+                    "merchant", "beneficiario", "oficina", "nome")),
     "tipo_doc": ("Tipo de documento", ("efatura",), ("tipo", "tipodocumento", "tipodoc")),
 }
-MAX_PREVISAO = 25
+MAX_PREVISAO = 2000
+
+# ---------------------------------------------------------------- deteção automática do destino
+MARCAS_COMBUSTIVEL = ("hiq", "galp", "repsol", "bp", "prio", "cepsa", "moeve", "alves bandeira", "oz energia",
+                      "q8", "esso", "intermarche", "auchan")
+PALAVRAS_COMBUSTIVEL = ("combustiv", "gasoleo", "adblue", "posto", "abastecimento", "petroleos")
+_RE_PORTAGENS = re.compile(r"\b(brisa|brisal|aedl|auto[ -]*estradas|via verde|ascendi|lusoponte|scutvias|"
+                           r"norscut|autoestradas|portagens?)\b")
+_RE_SEGUROS = re.compile(r"\b(fidelidade|caravela|tranquilidade|ageas|seguros?|allianz|zurich)\b")
+_RE_OFICINA = re.compile(r"\b(oficinas?|pneus?|pneumaticos?|mecanica|pecas?|auto ?pecas|norauto|feu vert|midas|"
+                         r"bosch|iveco|scania|volvo|mercedes|man|daf|renault trucks|reparacao|revisao)\b")
+_RE_COMUNICACOES = re.compile(r"\b(meo|nos|vodafone|altice|telecomunicacoes|telemovel|internet)\b")
+_RE_ESCRITORIO = re.compile(r"\b(escritorio|papelaria|staples|edp|endesa|software|contabilidade|contabilista|"
+                            r"eletricidade|microsoft|office)\b")
+_RE_IMPOSTOS = re.compile(r"\b(impostos?|iuc|taxas?|imposto de selo|financas|autoridade tributaria|coimas?)\b")
+
+
+def _sem_acentos(txt) -> str:
+    n = unicodedata.normalize("NFKD", str(txt or ""))
+    return "".join(c for c in n if not unicodedata.combining(c)).lower()
+
+
+def eh_combustivel(emitente: str) -> bool:
+    """Posto/marca de combustível pelo nome do emitente (marcas e palavras-chave; sem acentos nem maiúsculas)."""
+    t = _sem_acentos(emitente)
+    return any(re.search(rf"\b{re.escape(m)}\b", t) for m in MARCAS_COMBUSTIVEL) or any(
+        p in t for p in PALAVRAS_COMBUSTIVEL)
+
+
+def detetar(texto: str) -> tuple[str | None, str | None]:
+    """(destino, categoria) pelo nome do fornecedor / descrição, ou (None, None) se nada for reconhecido.
+    Combustível -> Gasóleo / AdBlue; oficina e peças -> Oficina; portagens, seguros, comunicações, escritório e
+    impostos -> Outros Gastos com a categoria respetiva."""
+    t = _sem_acentos(texto)
+    if not t.strip():
+        return None, None
+    if _RE_PORTAGENS.search(t):
+        return "outros_gastos", db.CATEGORIA_PORTAGENS
+    if eh_combustivel(t):
+        return "gasoleo", None
+    if _RE_OFICINA.search(t):
+        return "oficina", None
+    if _RE_SEGUROS.search(t):
+        return "outros_gastos", "Seguro"
+    if _RE_COMUNICACOES.search(t):
+        return "outros_gastos", "Comunicações"
+    if _RE_ESCRITORIO.search(t):
+        return "outros_gastos", "Escritório"
+    if _RE_IMPOSTOS.search(t):
+        return "outros_gastos", "Impostos / Taxas"
+    return None, None
+
+
+def _separar_emitente(txt) -> tuple[str | None, str]:
+    """'510285406 - Greatest Distance, Lda' -> ('510285406', 'Greatest Distance, Lda')."""
+    m = re.match(r"^\s*(\d{9})\s*[-–]\s*(.+)$", str(txt or ""))
+    return (m.group(1), m.group(2).strip()) if m else (None, str(txt or "").strip())
 
 
 def _destino(tipo: str, destino: str | None) -> str:
@@ -82,13 +154,18 @@ def _destino(tipo: str, destino: str | None) -> str:
     return d
 
 
-def campos_para(destino: str) -> list[dict]:
-    # o e-Fatura não traz matrícula: atribui-se na pré-visualização (por isso só a data é obrigatória)
-    obrigatorios = ("data",) if destino == "efatura" else ("matricula", "data")
+def campos_para(destino: str, tipo: str | None = None) -> list[dict]:
+    """Campos mapeáveis. Como cada linha pode ter o seu destino, todas as colunas úteis são válidas em qualquer
+    destino (só o preço do gasóleo e o tipo de documento do e-Fatura são específicos). Obrigatórios: a data e, nos
+    extratos que identificam a viatura (Via Verde, cartão) ou com destino fixo Gasóleo/Oficina, a matrícula; no
+    e-Fatura, no modo auto e em Outros Gastos a matrícula é atribuída na pré-visualização (GERAL por omissão)."""
+    obrigatorios = {"data"}
+    if tipo in ("via_verde", "cartao_frota") or (tipo in (None, "personalizado") and destino in ("gasoleo", "oficina")):
+        obrigatorios.add("matricula")
     return [
         {"campo": c, "nome": nome, "obrigatorio": c in obrigatorios}
         for c, (nome, destinos, _) in CAMPOS.items()
-        if destinos is None or destino in destinos
+        if destinos is None or destino in destinos or (destino == "auto" and "gasoleo" in destinos)
     ]
 
 
@@ -133,8 +210,9 @@ def ler_tabela(conteudo: bytes, nome_ficheiro: str = "") -> list[list[str]]:
 
 
 def _sugerir(cabecalho: list[str], destino: str) -> dict[str, int]:
-    """Campo -> coluna pelo cabeçalho. Os sinónimos têm prioridade pela ordem em CAMPOS (ex.: «Valor Final» ou
-    «Liquid Value» ganham a «Valor»/«Value»); primeiro por igualdade, depois por prefixo."""
+    """Campo -> coluna pelo cabeçalho (sem acentos nem maiúsculas). Os sinónimos têm prioridade pela ordem em
+    CAMPOS (ex.: «Valor Final» ou «Liquid Value» ganham a «Valor»/«Value»); primeiro por igualdade, depois por
+    prefixo."""
     validos = {c["campo"] for c in campos_para(destino)}
     chaves = [_chave(c) for c in cabecalho]
     mapa: dict[str, int] = {}
@@ -194,183 +272,123 @@ def _consumir(existentes: Counter, matricula: str, data: str, valor_final: float
     return False
 
 
-# ---------------------------------------------------------------- e-Fatura (Portal das Finanças)
-MARCAS_COMBUSTIVEL = ("hiq", "galp", "repsol", "bp", "prio", "cepsa", "moeve", "alves bandeira", "oz energia",
-                      "q8", "esso", "intermarche", "auchan")
-PALAVRAS_COMBUSTIVEL = ("combustiv", "gasoleo", "posto", "abastecimento", "petroleos")
-_RE_PORTAGENS = re.compile(r"\b(brisa|brisal|aedl|auto[ -]*estradas|via verde|ascendi|lusoponte|scutvias|"
-                           r"norscut|autoestradas)\b")
-_RE_SEGUROS = re.compile(r"\b(fidelidade|caravela|tranquilidade|ageas|seguros?|allianz|zurich)\b")
-
-
-def _sem_acentos(txt) -> str:
-    n = unicodedata.normalize("NFKD", str(txt or ""))
-    return "".join(c for c in n if not unicodedata.combining(c)).lower()
-
-
-def eh_combustivel(emitente: str) -> bool:
-    """Posto/marca de combustível pelo nome do emitente (marcas e palavras-chave; sem acentos nem maiúsculas)."""
-    t = _sem_acentos(emitente)
-    return any(re.search(rf"\b{re.escape(m)}\b", t) for m in MARCAS_COMBUSTIVEL) or any(
-        p in t for p in PALAVRAS_COMBUSTIVEL)
-
-
-def _separar_emitente(txt) -> tuple[str | None, str]:
-    """'510285406 - Greatest Distance, Lda' -> ('510285406', 'Greatest Distance, Lda')."""
-    m = re.match(r"^\s*(\d{9})\s*[-–]\s*(.+)$", str(txt or ""))
-    return (m.group(1), m.group(2).strip()) if m else (None, str(txt or "").strip())
-
-
-def _processar_efatura(con: sqlite3.Connection, conteudo: bytes, nome_ficheiro: str, mapeamento: dict | None,
-                       atribuicoes: dict | None, gravar: bool) -> dict:
-    """Lista de faturas de compras do e-Fatura. Só se leem Data, Emitente, Nº documento, Base tributável, IVA e
-    Total. O e-Fatura não traz matrícula nem litros: o gasóleo fica «pendente_matricula» até se atribuir uma
-    viatura da frota (nunca GERAL) e grava-se com litros = 0; as restantes despesas vão para Outros Gastos
-    (GERAL por omissão). As portagens (Brisa, Via Verde...) já vêm do extrato Via Verde: ficam «sobreposto»
-    (não se importam) salvo indicação em contrário, para não contar a mesma despesa duas vezes.
-    `atribuicoes` = {nº da linha: {matricula, destino, incluir}} escolhido na pré-visualização."""
-    atrib = {str(k): v for k, v in (atribuicoes or {}).items() if isinstance(v, dict)}
-    linhas = ler_tabela(conteudo, nome_ficheiro)
-    i_cab = _linha_cabecalho(linhas, "efatura")
-    cabecalho = linhas[i_cab]
-    validos = {c["campo"] for c in campos_para("efatura")}
-    if mapeamento:
-        mapa = {}
-        for campo, col in mapeamento.items():
-            if campo in validos and col not in (None, "", -1):
-                col = int(col)
-                if not 0 <= col < len(cabecalho):
-                    raise ValueError(f"Coluna inválida para {campo}")
-                mapa[campo] = col
+# ---------------------------------------------------------------- valores, destino, matrícula
+def calcular_valores(bruto: dict, tem_iva_col: bool, taxa_padrao: float, ov: dict | None = None) -> dict:
+    """Deduz os valores em falta. Entradas: S/IVA, total e coluna IVA (taxa ou montante), conforme existam.
+    - S/IVA + total -> IVA = total - S/IVA e taxa inferida (23/13/6/0);
+    - total + taxa (ou montante de IVA) -> S/IVA e IVA; S/IVA + taxa (ou montante) -> IVA e total;
+    - sem taxa nenhuma assume-se a padrão (23 %).
+    `ov` = correções do utilizador (valor_sem_iva, valor_iva): o IVA em falta recalcula-se pela taxa da linha."""
+    sem = _valor(bruto.get("valor_sem_iva"))
+    fin = _valor(bruto.get("valor_final"))
+    if sem is None and fin is None:
+        raise ValueError("Valor em falta")
+    iva_col = parse_numero(bruto.get("iva")) if tem_iva_col else None
+    if sem and fin:  # o total e o S/IVA do ficheiro são os que valem
+        taxa = _taxa(None, sem, fin)
+        iva, final = arred(max(fin - sem, 0.0), 2), arred(fin, 2)
     else:
-        mapa = _sugerir(cabecalho, "efatura")
-    em_falta = [CAMPOS[c][0] for c in ("data", "fornecedor") if c not in mapa]
-    if not ({"valor_final", "valor_sem_iva"} & set(mapa)):
-        em_falta.append("Total ou Base tributável")
+        if not sem:
+            sem = None
+        taxa = _taxa(iva_col, sem, fin) if (iva_col is not None or (sem and fin)) else taxa_padrao
+        montante = iva_col is not None and abs(iva_col - taxa) > 0.5  # a coluna IVA traz o montante
+        if sem is None and fin is not None and montante:
+            sem = arred(fin - abs(iva_col), 2)
+        if sem is not None and fin is None and montante:
+            v = completar_valores({"valor_sem_iva": sem, "taxa_iva": taxa})
+            v["valor_iva"] = arred(abs(iva_col), 2)
+            v["valor_final"] = arred(sem + abs(iva_col), 2)
+        else:
+            v = completar_valores({"valor_sem_iva": sem, "valor_final": fin if sem is None else None,
+                                   "taxa_iva": taxa})
+        sem, iva, final = v["valor_sem_iva"], v["valor_iva"], v["valor_final"]
+    out = {"valor_sem_iva": arred(sem, 2), "taxa_iva": taxa, "valor_iva": iva, "valor_final": final}
+    ov = ov or {}
+    if ov.get("valor_sem_iva") not in (None, "") or ov.get("valor_iva") not in (None, ""):
+        novo_sem = _valor(ov.get("valor_sem_iva")) if ov.get("valor_sem_iva") not in (None, "") else out["valor_sem_iva"]
+        if ov.get("valor_iva") not in (None, ""):
+            novo_iva = _valor(ov.get("valor_iva"))
+        else:
+            novo_iva = arred(novo_sem * taxa / 100, 2)
+        out.update(valor_sem_iva=arred(novo_sem, 2), valor_iva=arred(novo_iva, 2),
+                   valor_final=arred(novo_sem + novo_iva, 2))
+        out["taxa_iva"] = _taxa(None, out["valor_sem_iva"], out["valor_final"]) if out["valor_sem_iva"] else taxa
+    return out
 
-    viaturas = {_mat_chave(r["matricula"]): r["matricula"] for r in con.execute(
-        "SELECT matricula FROM viaturas WHERE matricula != ?", (db.MATRICULA_GERAL,))}
-    res = {"importados": 0, "importados_gasoleo": 0, "importados_outros": 0, "duplicados": 0, "pendentes": 0,
-           "sobrepostos": 0, "ignorados": 0, "desconhecidas": [], "linhas_desconhecidas": 0, "erros": []}
-    previsao = []
-    agora = datetime.now().isoformat(timespec="seconds")
 
-    for n, linha in enumerate(linhas[i_cab + 1:], start=i_cab + 2):
-        if em_falta:
-            break
-        bruto = {c: (linha[i] if i < len(linha) else "") for c, i in mapa.items()}
-        nif, nome = _separar_emitente(bruto.get("fornecedor"))
-        ov = atrib.get(str(n), {})
-        item = {"linha": n, "emitente": nome, "nif": nif, "estado": "novo", "mensagem": None,
-                "destino": None, "matricula": None, "categoria": None}
-        try:
-            data = parse_data(bruto.get("data"))
-            sem = _valor(bruto.get("valor_sem_iva"))
-            fin = _valor(bruto.get("valor_final"))
-            if sem is None and fin is None:
-                raise ValueError("Valor em falta")
-            iva_col = parse_numero(bruto.get("iva")) if "iva" in mapa else None
-            if sem is None and fin is not None and iva_col is not None:
-                sem = arred(fin - abs(iva_col), 2)
-            taxa = _taxa(None, sem, fin) if (sem and fin) else 23.0
-            valores = completar_valores({"valor_sem_iva": sem, "valor_final": fin if sem is None else None,
-                                         "taxa_iva": taxa})
-            if sem is not None and fin is not None:  # o total e o S/IVA do e-Fatura são os que valem
-                valores["valor_final"] = arred(fin, 2)
-                valores["valor_iva"] = arred(fin - sem, 2)
-            doc = str(bruto.get("referencia") or "").split(" / ")[0].strip()
-            h = gerar_hash("efatura", "", data, valores["valor_final"], doc)
-            item.update(data=data, valor_sem_iva=valores["valor_sem_iva"], taxa_iva=valores["taxa_iva"],
-                        valor_final=valores["valor_final"], referencia=doc or None)
+def _resolver_matricula(texto: str, destino: str, viaturas: dict) -> tuple[str | None, str]:
+    """-> (matrícula, estado) com estado ok | desconhecida | pendente. GERAL só existe em Outros Gastos
+    (por omissão quando não há matrícula); Gasóleo e Oficina exigem uma viatura da frota."""
+    t = (texto or "").strip()
+    if not t or t.upper() == db.MATRICULA_GERAL:
+        return (db.MATRICULA_GERAL, "ok") if destino == "outros_gastos" else (None, "pendente")
+    m = viaturas.get(_mat_chave(t))
+    return (m, "ok") if m else (None, "desconhecida")
 
-            dest = ov.get("destino") if ov.get("destino") in ("gasoleo", "outros_gastos") else (
-                "gasoleo" if eh_combustivel(nome) else "outros_gastos")
-            tipo_doc = _sem_acentos(bruto.get("tipo_doc"))
-            categoria = db.CATEGORIA_PORTAGENS if _RE_PORTAGENS.search(_sem_acentos(nome)) else (
-                "Seguro" if _RE_SEGUROS.search(_sem_acentos(nome)) else "Outros")
-            item.update(destino=dest, categoria=categoria if dest == "outros_gastos" else None)
-            mat_txt = str(ov.get("matricula") or "").strip()
-            mat = viaturas.get(_mat_chave(mat_txt)) if mat_txt else None
 
-            if "credito" in tipo_doc:
-                item.update(estado="ignorado", mensagem="Nota de crédito (não importada)")
-                res["ignorados"] += 1
-            elif ov.get("incluir") is False:
-                item.update(estado="ignorado", mensagem="Excluída na pré-visualização")
-                res["ignorados"] += 1
-            elif any(con.execute(f"SELECT 1 FROM {t} WHERE import_hash = ?", (h,)).fetchone()
-                     for t in ("gasoleo", "outros_gastos")):
-                item["estado"] = "duplicado"
-                res["duplicados"] += 1
-            elif dest == "outros_gastos" and categoria == db.CATEGORIA_PORTAGENS and not ov.get("incluir"):
-                item.update(estado="sobreposto",
-                            mensagem="Portagens: já vêm do extrato Via Verde (marque «Incluir» para importar)")
-                res["sobrepostos"] += 1
-            elif mat_txt and not mat and not (dest == "outros_gastos" and mat_txt.upper() == db.MATRICULA_GERAL):
-                item.update(estado="matricula_desconhecida",
-                            mensagem=f"A matrícula {mat_txt.upper()} não existe na frota")
-                res["linhas_desconhecidas"] += 1
-                if mat_txt.upper() not in res["desconhecidas"]:
-                    res["desconhecidas"].append(mat_txt.upper())
-            elif dest == "gasoleo" and not mat:
-                item.update(estado="pendente_matricula", mensagem="Falta atribuir a matrícula (gasóleo)")
-                res["pendentes"] += 1
-            else:
-                mat = mat or db.MATRICULA_GERAL
-                item["matricula"] = mat
-                reg = {"matricula": mat, "data": data, **{k: valores[k] for k in
-                       ("valor_sem_iva", "taxa_iva", "valor_iva", "valor_final")},
-                       "import_hash": h, "nif_emitente": nif, "documento_ref": doc or None,
-                       "criado_por": "admin", "criado_em": agora}
-                if dest == "gasoleo":
-                    reg.update(produto="Gasóleo", quantidade=0.0)
-                else:
-                    reg.update(categoria=categoria,
-                               descricao=" · ".join(p for p in (nome, f"Doc. {doc}" if doc else "") if p),
-                               estado_efatura="Isento IVA" if not valores["taxa_iva"] else "Confirmada e-Fatura")
-                if gravar:
-                    cur = con.execute(
-                        f"INSERT OR IGNORE INTO {dest} ({', '.join(reg)}) VALUES ({', '.join('?' for _ in reg)})",
-                        list(reg.values()))
-                    if not cur.rowcount:
-                        item["estado"] = "duplicado"
-                        res["duplicados"] += 1
-                        previsao.append(item)
-                        continue
-                res["importados"] += 1
-                res["importados_gasoleo" if dest == "gasoleo" else "importados_outros"] += 1
-        except ValueError as exc:
-            item.update(estado="erro", mensagem=str(exc))
-            res["erros"].append({"linha": n, "erro": str(exc)})
-        previsao.append(item)
+def _estado_efatura(destino: str, tipo: str, taxa: float, doc: str | None, categoria: str | None) -> str | None:
+    """A BD só admite Confirmada e-Fatura | Pedir 2ª Via (oficina) e + Isento IVA (outros). Linhas do e-Fatura, do
+    Via Verde e do cartão, ou com nº de documento, ficam confirmadas; sem fatura associada ficam «Pedir 2ª Via»
+    (o IVA só é dedutível depois de confirmado no e-Fatura)."""
+    if destino == "gasoleo":
+        return None
+    if destino == "outros_gastos" and not taxa:
+        return "Isento IVA"
+    if tipo in ("efatura", "via_verde", "cartao_frota") or doc or categoria == db.CATEGORIA_PORTAGENS:
+        return "Confirmada e-Fatura"
+    return "Pedir 2ª Via"
 
-    verbo = "importados com sucesso" if gravar else "prontos a importar"
-    return {
-        **res, "tipo": "efatura", "destino": "efatura", "categoria": None, "colunas": cabecalho,
-        "linha_cabecalho": i_cab + 1, "mapeamento": mapa, "campos": campos_para("efatura"), "em_falta": em_falta,
-        "previsao": previsao, "total_linhas": len(linhas) - i_cab - 1, "gravado": gravar,
-        "matriculas": sorted(viaturas.values()),
-        "mensagem": (f"{res['importados']} registos {verbo} ({res['importados_gasoleo']} gasóleo, "
-                     f"{res['importados_outros']} outros gastos), {res['pendentes']} pendentes de matrícula, "
-                     f"{res['sobrepostos']} portagens sobrepostas ao Via Verde, {res['duplicados']} duplicados"
-                     + (f", {len(res['erros'])} linhas com erro" if res["erros"] else "")),
-    }
+
+def _validar_atribuicoes(atribuicoes: dict | None) -> dict[str, dict]:
+    atrib = {str(k): v for k, v in (atribuicoes or {}).items() if isinstance(v, dict)}
+    for n, ov in atrib.items():
+        if ov.get("destino") not in (None, "") and ov["destino"] not in DESTINOS_LINHA:
+            raise ValueError(f"Destino inválido na linha {n}")
+        if ov.get("categoria") not in (None, "") and ov["categoria"] not in db.CATEGORIAS_OUTROS:
+            raise ValueError(f"Categoria inválida na linha {n}")
+    return atrib
+
+
+def _texto_ov(ov: dict, chave: str) -> str | None:
+    v = ov.get(chave)
+    return None if v is None else str(v).strip()
+
+
+def _marcar_desconhecida(item: dict, res: dict, mat_txt: str) -> None:
+    item.update(estado="matricula_desconhecida", mensagem=f"A matrícula {mat_txt.upper()} não existe na frota")
+    res["linhas_desconhecidas"] += 1
+    if mat_txt.upper() not in res["desconhecidas"]:
+        res["desconhecidas"].append(mat_txt.upper())
+
+
+def _partes_unicas(*partes) -> list[str]:
+    vistas, out = set(), []
+    for p in partes:
+        p = (p or "").strip()
+        if p and p.casefold() not in vistas:
+            vistas.add(p.casefold())
+            out.append(p)
+    return out
 
 
 def processar(con: sqlite3.Connection, conteudo: bytes, nome_ficheiro: str, tipo: str,
               mapeamento: dict | None = None, destino: str | None = None, categoria: str | None = None,
               gravar: bool = False, atribuicoes: dict | None = None) -> dict:
+    """Analisa (gravar=False) ou importa (gravar=True) um extrato. `atribuicoes` = {nº da linha: correções}
+    escolhidas na pré-visualização: destino, categoria, matricula, data, fornecedor, documento, valor_sem_iva,
+    valor_iva e incluir (False exclui a linha). Valida o destino (gasoleo | oficina | outros_gastos) e a categoria
+    de cada correção antes de gravar seja o que for."""
     destino = _destino(tipo, destino)
-    if destino == "efatura":
-        return _processar_efatura(con, conteudo, nome_ficheiro, mapeamento, atribuicoes, gravar)
-    categoria = db.CATEGORIA_PORTAGENS if tipo == "via_verde" else (categoria or "Outros")
-    if destino == "outros_gastos" and categoria not in db.CATEGORIAS_OUTROS:
+    efatura = tipo == "efatura"
+    atrib = _validar_atribuicoes(atribuicoes)
+    categoria = categoria or "Outros"
+    if categoria not in db.CATEGORIAS_OUTROS:
         raise ValueError("Categoria inválida")
 
     linhas = ler_tabela(conteudo, nome_ficheiro)
     i_cab = _linha_cabecalho(linhas, destino)
     cabecalho = linhas[i_cab]
-    validos = {c["campo"] for c in campos_para(destino)}
+    validos = {c["campo"] for c in campos_para(destino, tipo)}
     if mapeamento:
         mapa = {}
         for campo, col in mapeamento.items():
@@ -381,106 +399,175 @@ def processar(con: sqlite3.Connection, conteudo: bytes, nome_ficheiro: str, tipo
                 mapa[campo] = col
     else:
         mapa = _sugerir(cabecalho, destino)
-    em_falta = [CAMPOS[c][0] for c in ("matricula", "data") if c not in mapa]
+    obrigatorios = [c["campo"] for c in campos_para(destino, tipo) if c["obrigatorio"]]
+    em_falta = [CAMPOS[c][0] for c in obrigatorios if c not in mapa]
+    if efatura and "fornecedor" not in mapa:
+        em_falta.append(CAMPOS["fornecedor"][0])
     if not ({"valor_final", "valor_sem_iva"} & set(mapa)):
-        em_falta.append("Valor c/ IVA ou Valor S/IVA")
+        em_falta.append("Total ou Base tributável" if efatura else "Valor c/ IVA ou Valor S/IVA")
 
     viaturas = {_mat_chave(r["matricula"]): r["matricula"] for r in con.execute(
         "SELECT matricula FROM viaturas WHERE matricula != ?", (db.MATRICULA_GERAL,))}
-    resultado = {"importados": 0, "duplicados": 0, "desconhecidas": [], "linhas_desconhecidas": 0, "erros": []}
-    previsao, vistos = [], {}
+    res = {"importados": 0, "importados_gasoleo": 0, "importados_oficina": 0, "importados_outros": 0,
+           "duplicados": 0, "pendentes": 0, "sobrepostos": 0, "ignorados": 0, "desconhecidas": [],
+           "linhas_desconhecidas": 0, "erros": []}
+    previsao, vistos, existentes = [], {}, {}
     agora = datetime.now().isoformat(timespec="seconds")
     taxa_padrao = TIPOS[tipo]["taxa"]
-    # Registos já importados antes (mesmo conteúdo, mas sem o mesmo nº de fatura/referência no hash): cada
-    # linha igual do ficheiro "consome" um destes, para um extrato novo que se sobrepõe a um antigo não duplicar.
-    existentes = _conteudo_importado(con, destino, categoria if destino == "outros_gastos" else None)
+    origem = ORIGEM_PADRAO[tipo] + (f": {nome_ficheiro}" if tipo == "personalizado" and nome_ficheiro else "")
 
     for n, linha in enumerate(linhas[i_cab + 1:], start=i_cab + 2):
         if em_falta:
             break
         bruto = {c: (linha[i] if i < len(linha) else "") for c, i in mapa.items()}
-        item = {"linha": n, "matricula": bruto.get("matricula", ""), "estado": "novo", "mensagem": None}
+        ov = atrib.get(str(n), {})
+        nif, nome_col = _separar_emitente(bruto.get("fornecedor"))
+        nome = _texto_ov(ov, "fornecedor")
+        nome = nome_col if nome is None else nome
+        desc_col = str(bruto.get("descricao") or "").strip()
+        prod_col = str(bruto.get("produto") or "").strip()
+        item = {"linha": n, "estado": "novo", "mensagem": None, "destino": None, "categoria": None,
+                "matricula": "", "emitente": nome, "nif": nif, "fornecedor": "", "descricao": "", "data": None,
+                "valor_sem_iva": None, "taxa_iva": None, "valor_iva": None, "valor_final": None,
+                "referencia": None, "precisa_viatura": False}
         try:
-            mat_txt = str(bruto.get("matricula") or "").strip()
-            if not mat_txt:
-                raise ValueError("Matrícula em falta")
-            data = parse_data(bruto.get("data"))
-            sem = _valor(bruto.get("valor_sem_iva"))
-            fin = _valor(bruto.get("valor_final"))
-            if sem is None and fin is None:
-                raise ValueError("Valor em falta")
-            iva_col = parse_numero(bruto.get("iva")) if "iva" in mapa else None
-            taxa = _taxa(iva_col, sem, fin) if (iva_col is not None or (sem and fin)) else taxa_padrao
-            if sem is None and fin is not None and iva_col is not None and abs(iva_col - taxa) > 0.5:
-                sem = arred(fin - abs(iva_col), 2)  # a coluna IVA traz o montante: usa-se o S/IVA real
-            valores = completar_valores({"valor_sem_iva": sem, "valor_final": fin if sem is None else None,
-                                         "taxa_iva": taxa})
-            referencia = str(bruto.get("referencia") or bruto.get("hora") or "").strip()
-            chave = (tipo, _mat_chave(mat_txt), data, f"{valores['valor_final']:.2f}", referencia)
+            data0 = parse_data(bruto.get("data"))
+            val0 = calcular_valores(bruto, "iva" in mapa, taxa_padrao)
+            data = parse_data(ov["data"]) if ov.get("data") not in (None, "") else data0
+            val = calcular_valores(bruto, "iva" in mapa, taxa_padrao, ov)
+            ref_col = str(bruto.get("referencia") or "").strip()
+            if efatura:
+                ref_col = ref_col.split(" / ")[0].strip()
+            referencia = ref_col or str(bruto.get("hora") or "").strip()
+            doc = _texto_ov(ov, "documento")
+            doc = ref_col if doc is None else doc
+
+            # --- destino e categoria (correção do utilizador > tipo de extrato > deteção pelo texto)
+            det_dest, det_cat = detetar(" ".join((nome, desc_col, prod_col)))
+            if ov.get("destino"):
+                dest = ov["destino"]
+            elif tipo in ("via_verde", "cartao_frota"):
+                dest = TIPOS[tipo]["destino"]
+            elif efatura or destino == "auto":
+                dest = det_dest or "outros_gastos"
+            else:
+                dest = destino
+            if ov.get("categoria"):
+                cat = ov["categoria"]
+            elif tipo == "via_verde":
+                cat = db.CATEGORIA_PORTAGENS
+            elif efatura or destino == "auto":
+                cat = det_cat if (dest == det_dest and det_cat) else categoria
+            else:
+                cat = categoria
+            cat = cat if dest == "outros_gastos" else None
+
+            # --- matrícula (GERAL só em Outros Gastos) e textos que nunca ficam vazios
+            mat_txt = _texto_ov(ov, "matricula")
+            mat_txt = str(bruto.get("matricula") or "").strip() if mat_txt is None else mat_txt
+            mat, est_mat = _resolver_matricula(mat_txt, dest, viaturas)
+            forn_final = (nome or desc_col or prod_col or origem)
+            partes = _partes_unicas(nome, desc_col) if dest == "outros_gastos" else _partes_unicas(desc_col)
+            if not partes:
+                partes = [prod_col or nome or origem]
+            if doc:
+                partes.append(f"{'Doc.' if efatura else 'Ref.'} {doc}")
+            descricao = " · ".join(partes)
+            produto = "AdBlue" if re.search(r"adblue|ad blue", _sem_acentos(f"{prod_col} {nome} {desc_col}")) \
+                else _produto(prod_col)
+
+            chave = (tipo, _mat_chave(bruto.get("matricula")), data0, f"{val0['valor_final']:.2f}", referencia)
             vistos[chave] = vistos.get(chave, 0) + 1
             ref_hash = referencia + (f"#{vistos[chave]}" if vistos[chave] > 1 else "")
-            h = gerar_hash(tipo, mat_txt, data, valores["valor_final"], ref_hash)
-            item.update(data=data, valor_sem_iva=valores["valor_sem_iva"], taxa_iva=valores["taxa_iva"],
-                        valor_final=valores["valor_final"], referencia=referencia or None)
+            h = gerar_hash(tipo, "" if efatura else str(bruto.get("matricula") or ""), data0,
+                           val0["valor_final"], ref_hash)
+            item.update(data=data, destino=dest, categoria=cat, matricula=mat or (mat_txt if est_mat == "desconhecida" else ""),
+                        fornecedor=forn_final, descricao=descricao, referencia=doc or None,
+                        precisa_viatura=est_mat == "pendente", **val)
 
-            m = viaturas.get(_mat_chave(mat_txt))
-            if not m:
-                item["estado"] = "matricula_desconhecida"
-                resultado["linhas_desconhecidas"] += 1
-                if mat_txt.upper() not in resultado["desconhecidas"]:
-                    resultado["desconhecidas"].append(mat_txt.upper())
-            elif (con.execute(f"SELECT 1 FROM {destino} WHERE import_hash = ?", (h,)).fetchone()
-                  or _consumir(existentes, m, data, valores["valor_final"])):
+            ja_existe = any(con.execute(f"SELECT 1 FROM {t} WHERE import_hash = ?", (h,)).fetchone()
+                            for t in DESTINOS_LINHA)
+            if not ja_existe and not efatura and mat:
+                ex = existentes.setdefault((dest, cat), _conteudo_importado(con, dest, cat))
+                ja_existe = _consumir(ex, mat, data0, val0["valor_final"])
+
+            if efatura and "credito" in _sem_acentos(bruto.get("tipo_doc")):
+                item.update(estado="ignorado", mensagem="Nota de crédito (não importada)")
+                res["ignorados"] += 1
+            elif ov.get("incluir") is False:
+                item.update(estado="ignorado", mensagem="Excluída na pré-visualização")
+                res["ignorados"] += 1
+            elif est_mat == "desconhecida" and not efatura:
+                _marcar_desconhecida(item, res, mat_txt)
+            elif ja_existe:
                 item["estado"] = "duplicado"
-                resultado["duplicados"] += 1
+                res["duplicados"] += 1
+            elif efatura and dest == "outros_gastos" and cat == db.CATEGORIA_PORTAGENS and not ov.get("incluir") \
+                    and _RE_PORTAGENS.search(_sem_acentos(nome)):
+                item.update(estado="sobreposto",
+                            mensagem="Portagens: já vêm do extrato Via Verde (marque «Incluir» para importar)")
+                res["sobrepostos"] += 1
+            elif est_mat == "desconhecida":
+                _marcar_desconhecida(item, res, mat_txt)
+            elif est_mat == "pendente":
+                item.update(estado="pendente_matricula",
+                            mensagem="Escolher viatura (Gasóleo e Oficina não aceitam GERAL)")
+                res["pendentes"] += 1
             else:
-                item["matricula"] = m
-                reg = {"matricula": m, "data": data, **{k: valores[k] for k in
+                reg = {"matricula": mat, "data": data, **{k: val[k] for k in
                        ("valor_sem_iva", "taxa_iva", "valor_iva", "valor_final")},
-                       "import_hash": h, "criado_por": "admin", "criado_em": agora}
-                texto = str(bruto.get("descricao") or "").strip() or None
-                if referencia and destino != "gasoleo":
-                    texto = " · ".join(p for p in (texto, f"Ref. {referencia}") if p)
-                if destino == "gasoleo":
+                       "import_hash": h, "nif_emitente": nif, "documento_ref": doc or None,
+                       "criado_por": "admin", "criado_em": agora}
+                if dest == "gasoleo":
                     km = parse_numero(bruto.get("km"))
-                    reg.update(produto=_produto(bruto.get("produto")),
-                               km=int(round(km)) if km is not None else None,
-                               quantidade=_valor(bruto.get("quantidade")),
+                    qtd = _valor(bruto.get("quantidade"))
+                    reg.update(produto=produto, km=int(round(km)) if km is not None else None,
+                               quantidade=0.0 if (qtd is None and efatura) else qtd,
                                preco_base=parse_numero(bruto.get("preco_base")),
                                preco_acordado=parse_numero(bruto.get("preco_acordado")),
-                               documento_ref=referencia or None)
-                elif destino == "oficina":
+                               fornecedor=forn_final)
+                elif dest == "oficina":
                     km = parse_numero(bruto.get("km"))
-                    reg.update(fornecedor=str(bruto.get("fornecedor") or "").strip() or None, descricao=texto,
+                    reg.update(fornecedor=forn_final, descricao=descricao,
                                km=int(round(km)) if km is not None else None,
-                               estado_efatura="Confirmada e-Fatura", documento_ref=referencia or None)
+                               estado_efatura=_estado_efatura(dest, tipo, val["taxa_iva"], doc, cat))
                 else:
-                    reg.update(categoria=categoria, descricao=texto, documento_ref=referencia or None,
-                               estado_efatura="Isento IVA" if not valores["taxa_iva"] else "Confirmada e-Fatura")
+                    reg.update(categoria=cat, descricao=descricao,
+                               estado_efatura=_estado_efatura(dest, tipo, val["taxa_iva"], doc, cat))
                 if gravar:
                     cur = con.execute(
-                        f"INSERT OR IGNORE INTO {destino} ({', '.join(reg)}) VALUES ({', '.join('?' for _ in reg)})",
-                        list(reg.values()),
-                    )
+                        f"INSERT OR IGNORE INTO {dest} ({', '.join(reg)}) VALUES ({', '.join('?' for _ in reg)})",
+                        list(reg.values()))
                     if not cur.rowcount:
                         item["estado"] = "duplicado"
-                        resultado["duplicados"] += 1
+                        res["duplicados"] += 1
+                        previsao.append(item)
                         continue
-                resultado["importados"] += 1
+                res["importados"] += 1
+                res["importados_" + {"gasoleo": "gasoleo", "oficina": "oficina", "outros_gastos": "outros"}[dest]] += 1
         except ValueError as exc:
             item.update(estado="erro", mensagem=str(exc))
-            resultado["erros"].append({"linha": n, "erro": str(exc)})
+            res["erros"].append({"linha": n, "erro": str(exc)})
         if len(previsao) < MAX_PREVISAO:
             previsao.append(item)
 
-    z = len(resultado["desconhecidas"])
     verbo = "importados com sucesso" if gravar else "prontos a importar"
+    if efatura:
+        partes_dest = f"{res['importados_gasoleo']} gasóleo, " + (
+            f"{res['importados_oficina']} oficina, " if res["importados_oficina"] else "") + \
+            f"{res['importados_outros']} outros gastos"
+        mensagem = (f"{res['importados']} registos {verbo} ({partes_dest}), {res['pendentes']} pendentes de matrícula, "
+                    f"{res['sobrepostos']} portagens sobrepostas ao Via Verde, {res['duplicados']} duplicados")
+    else:
+        mensagem = (f"{res['importados']} registos {verbo}, {res['duplicados']} duplicados ignorados, "
+                    f"{len(res['desconhecidas'])} matrículas desconhecidas"
+                    + (f", {res['pendentes']} a aguardar viatura" if res["pendentes"] else ""))
+    if res["erros"]:
+        mensagem += f", {len(res['erros'])} linhas com erro"
     return {
-        **resultado,
-        "tipo": tipo, "destino": destino, "categoria": categoria if destino == "outros_gastos" else None,
-        "colunas": cabecalho, "linha_cabecalho": i_cab + 1, "mapeamento": mapa, "campos": campos_para(destino),
-        "em_falta": em_falta, "previsao": previsao, "total_linhas": len(linhas) - i_cab - 1, "gravado": gravar,
-        "mensagem": (f"{resultado['importados']} registos {verbo}, {resultado['duplicados']} duplicados "
-                     f"ignorados, {z} matrículas desconhecidas"
-                     + (f", {len(resultado['erros'])} linhas com erro" if resultado["erros"] else "")),
+        **res, "tipo": tipo, "destino": destino, "categoria": categoria if destino == "outros_gastos" else None,
+        "colunas": cabecalho, "linha_cabecalho": i_cab + 1, "mapeamento": mapa,
+        "campos": campos_para(destino, tipo), "em_falta": em_falta, "previsao": previsao,
+        "total_linhas": len(linhas) - i_cab - 1, "gravado": gravar, "matriculas": sorted(viaturas.values()),
+        "mensagem": mensagem,
     }

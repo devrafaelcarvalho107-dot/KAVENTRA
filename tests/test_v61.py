@@ -82,12 +82,13 @@ def test_cartao_prio_extrai_so_o_necessario(cliente):
     prev = analisar(cliente, "cartao_frota", CARTAO)
     u = usadas(prev)
     assert u["matricula"] == "Matrícula" and u["data"] == "Transação Firme" and u["valor_final"] == "Valor Final"
-    assert "Posto" not in u.values() and "Condutor" not in u.values() and "Cliente" not in u.values()
+    assert "Condutor" not in u.values() and "Cliente" not in u.values()
+    assert u["descricao"] == "Posto"  # v6.7: o posto já não se perde
     r = confirmar(cliente, "cartao_frota", CARTAO, prev)
     assert r["importados"] == 2
     itens = {i["matricula"]: i for i in cliente.get("/api/registos/gasoleo").json()["itens"]}
     assert itens[M1]["valor_final"] == 246.0 and itens[M1]["valor_sem_iva"] == 200.0  # IVA vem como valor em euros
-    assert itens[M1]["quantidade"] == 100 and itens[M1]["km"] == 150000
+    assert itens[M1]["quantidade"] == 100 and itens[M1]["km"] == 150000 and itens[M1]["fornecedor"] == "PRIO X"
 
 
 # ---------------------------------------------------------------- e-Fatura
