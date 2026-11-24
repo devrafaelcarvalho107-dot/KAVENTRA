@@ -219,6 +219,9 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
   - **Importações (`extratos.py`, `importacao.py`, `FiltroImportacao`):** km > 3.500.000 ou salto > `SALTO_MAXIMO_IMPORTACAO`
     25.000 face à maior leitura válida até à data da linha (incluindo linhas já aceites do ficheiro) → km fica vazio, a linha
     importa-se na mesma com `aviso_km`; o extrato devolve `km_ignorados` e o CSV de gasóleo `avisos_km`.
+  - **Km percorridos e L/100 km (Resultados, `calculos.sequencia_km`):** em vez de maior − menor leitura, usam a maior
+    cadeia cronológica de leituras que nunca recua nem salta mais de `SALTO_MAXIMO_LEITURAS` 25.000 km entre leituras
+    seguidas; zeros a mais, km de outro camião e recuos ficam de fora (o €/km também).
   - **Interface:** no modal Gasóleo/Oficina «Último registo conhecido: X km», diferença em direto, alerta vermelho e caixa
     «Confirmar mesmo esta quilometragem» (sem ela não grava); km formatados com pontos (`kmPontos`).
 - **Zerar sistema (`zerar.py`):** `POST /api/sistema/zerar` exige perfil admin, `KAVENTRA_RESET_PASSWORD` configurada

@@ -74,22 +74,52 @@ def margem(faturacao: float, resultado: float) -> float | None:
     return arred(resultado / faturacao * 100, 1)
 
 
+# Entre duas leituras seguidas do conta-quilómetros, um camião não faz mais do que isto
+# (igual ao filtro das importações, odometro.SALTO_MAXIMO_IMPORTACAO).
+SALTO_MAXIMO_LEITURAS = 25_000
+
+
+def sequencia_km(abastecimentos: Iterable[Mapping], so_gasoleo: bool = False) -> list[tuple]:
+    """Sequência coerente de leituras do conta-quilómetros: [(km, litros, data, id), ...].
+
+    Por ordem cronológica, escolhe a maior cadeia de leituras que nunca anda para trás nem salta mais de
+    SALTO_MAXIMO_LEITURAS km de uma para a seguinte. Assim um zero a mais (7.014.061), um km de outro camião
+    (matrícula trocada) ou uma leitura que recua não estragam os km percorridos nem o L/100 km.
+    """
+    pontos = sorted(
+        ((int(a["km"]), float(a.get("quantidade") or 0), str(a.get("data") or "")[:10], a.get("id") or 0)
+         for a in abastecimentos
+         if a.get("km") not in (None, "") and int(a["km"]) > 0
+         and (not so_gasoleo or (a.get("produto") or "Gasóleo") == "Gasóleo")),
+        key=lambda p: (p[2], p[0], p[3]),
+    )
+    if not pontos:
+        return []
+    # programação dinâmica: maior cadeia válida que termina em cada leitura (n pequeno: abastecimentos do período)
+    comp = [1] * len(pontos)
+    ant = [-1] * len(pontos)
+    for i, (km_i, *_r) in enumerate(pontos):
+        for j in range(i):
+            if 0 <= km_i - pontos[j][0] <= SALTO_MAXIMO_LEITURAS and comp[j] + 1 >= comp[i]:
+                comp[i], ant[i] = comp[j] + 1, j
+    i = max(range(len(pontos)), key=lambda k: (comp[k], k))
+    cadeia = []
+    while i >= 0:
+        cadeia.append(pontos[i])
+        i = ant[i]
+    return cadeia[::-1]
+
+
 def consumo_medio(abastecimentos: Iterable[Mapping]) -> float | None:
     """L/100km de gasóleo de uma viatura.
 
-    Usa apenas abastecimentos de Gasóleo com km registado. Precisa de pelo menos 2.
-    Método "atesto a atesto": litros de todos os abastecimentos depois do primeiro
-    a dividir pelos km percorridos entre o primeiro e o último.
+    Usa apenas abastecimentos de Gasóleo com km registado e na sequência coerente (sequencia_km).
+    Precisa de pelo menos 2. Método "atesto a atesto": litros de todos os abastecimentos depois do
+    primeiro a dividir pelos km percorridos entre o primeiro e o último.
     """
-    pontos = [
-        (int(a["km"]), float(a.get("quantidade") or 0), str(a.get("data") or ""), a.get("id") or 0)
-        for a in abastecimentos
-        if a.get("km") not in (None, "")
-        and (a.get("produto") or "Gasóleo") == "Gasóleo"
-    ]
+    pontos = sequencia_km(abastecimentos, so_gasoleo=True)
     if len(pontos) < 2:
         return None
-    pontos.sort(key=lambda p: (p[0], p[2], p[3]))
     km_total = pontos[-1][0] - pontos[0][0]
     if km_total <= 0:
         return None
@@ -100,11 +130,11 @@ def consumo_medio(abastecimentos: Iterable[Mapping]) -> float | None:
 
 
 def km_percorridos(abastecimentos: Iterable[Mapping]) -> int | None:
-    """Km feitos no período: maior leitura do conta-quilómetros menos a menor."""
-    leituras = [int(a["km"]) for a in abastecimentos if a.get("km") not in (None, "")]
+    """Km feitos no período: última menos primeira leitura da sequência coerente (sequencia_km)."""
+    leituras = sequencia_km(abastecimentos)
     if len(leituras) < 2:
         return None
-    km = max(leituras) - min(leituras)
+    km = leituras[-1][0] - leituras[0][0]
     return km if km > 0 else None
 
 

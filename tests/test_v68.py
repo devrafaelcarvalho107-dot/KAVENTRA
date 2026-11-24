@@ -241,3 +241,35 @@ def test_constantes_do_conta_quilometros():
     assert odometro.KM_MAXIMO == 3_500_000 and odometro.SALTO_MAXIMO == 15_000
     assert odometro.SALTO_MAXIMO_IMPORTACAO == 25_000
     assert odometro.formatar(1_701_000) == "1.701.000"
+
+
+# ------------------------------------------- km percorridos e L/100 km com leituras erradas (v6.8)
+def test_km_percorridos_ignora_zero_a_mais_matricula_trocada_e_recuos():
+    from app import calculos
+    abast = [
+        {"id": 1, "data": "2026-09-01", "km": 1_696_599, "quantidade": 600},
+        {"id": 2, "data": "2026-09-12", "km": 1_701_406, "quantidade": 340},
+        {"id": 3, "data": "2026-09-12", "km": 7_014_061, "quantidade": 260},  # zero a mais
+        {"id": 4, "data": "2026-10-15", "km": 1_280_955, "quantidade": 150},  # km de outro camião
+        {"id": 5, "data": "2026-11-05", "km": 1_682_278, "quantidade": 150},  # recua
+        {"id": 6, "data": "2026-11-23", "km": 1_720_000, "quantidade": 200},
+        {"id": 7, "data": "2026-11-24", "km": None, "quantidade": 50},
+    ]
+    assert calculos.km_percorridos(abast) == 1_720_000 - 1_696_599
+    assert calculos.consumo_medio(abast) == round((340 + 200) / 23_401 * 100, 2)
+    # a primeira leitura também pode ser a errada
+    abast2 = [{"data": "2026-09-01", "km": 1_710_600}] + [
+        {"data": f"2026-09-{d:02d}", "km": 1_285_000 + d * 500, "quantidade": 100} for d in range(2, 8)]
+    assert calculos.km_percorridos(abast2) == 2_500
+    assert calculos.km_percorridos([{"km": 7_014_061}, {"km": 1_280_955}]) is None
+
+
+def test_resultados_nao_mostram_milhoes_de_km(cliente):
+    viatura(cliente, M1)
+    for data, km, forcar in (("2026-09-01", 1_696_599, False), ("2026-09-12", 1_701_406, False),
+                             ("2026-09-13", 7_014_061, True), ("2026-10-15", 1_280_955, True),
+                             ("2026-11-23", 1_714_000, True)):
+        assert gasoleo(cliente, km, data, forcar_km=forcar).status_code == 201
+    dash = cliente.get("/api/dashboard", params={"ano": 2026}).json()
+    linha = next(ln for ln in dash["linhas"] if ln["matricula"] == M1)
+    assert linha["km_percorridos"] == 1_714_000 - 1_696_599
