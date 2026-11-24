@@ -848,7 +848,7 @@
                          @change="atribuirLinha(l, 'valor_iva', $event.target.value)" class="w-full border rounded px-1.5 py-1.5 bg-white text-right num"
                          :title="l.taxa_iva != null ? 'Taxa ' + num(l.taxa_iva) + ' %' : ''">
                 </div>
-                <div x-show="l.mensagem && l.estado !== 'novo'" class="col-span-2 md:col-span-12 text-xs"
+                <div x-show="l.mensagem && (l.estado !== 'novo' || l.aviso_km)" class="col-span-2 md:col-span-12 text-xs"
                      :class="['erro'].includes(l.estado) ? 'text-red-700' : 'text-amber-800'" x-text="l.mensagem"></div>
               </div>
             </template>
@@ -1172,8 +1172,30 @@
             <div class="ml-auto text-right">
               <div class="text-[11px] text-slate-500">Km atual</div>
               <div class="font-bold num" x-text="v.km_atual != null ? kmFmt(v.km_atual) : '—'"></div>
+              <div class="text-[11px] text-slate-500" x-show="v.km_origem" x-text="origemKm(v)"></div>
+              <button x-show="ehAdmin() && kmEdit.matricula !== v.matricula" @click="abrirKmEdit(v)"
+                      class="mt-1 text-xs px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 min-h-[36px]">Atualizar Km</button>
             </div>
           </div>
+
+          <!-- v6.8: leitura manual do conta-quilómetros (mesma validação anti-erro dos registos) -->
+          <form x-show="kmEdit.matricula === v.matricula" @submit.prevent="guardarKmEdit()"
+                class="mt-2 bg-slate-50 border rounded-lg p-2 grid gap-2 text-sm">
+            <div class="flex flex-wrap items-end gap-2">
+              <label class="grow min-w-[10rem]"><span class="text-xs text-slate-500 block">Km do conta-quilómetros</span>
+                <input x-model="kmEdit.km" inputmode="numeric" class="w-full border rounded px-2 py-2 num min-h-[44px]"
+                       :class="kmEditAviso()?.suspeito ? 'border-red-500 ring-1 ring-red-400' : ''" placeholder="ex.: 1702300"></label>
+              <span class="num text-xs font-semibold pb-3" x-show="kmEditAviso()?.deltaTexto"
+                    :class="kmEditAviso()?.suspeito ? 'text-red-700' : 'text-green-700'" x-text="kmEditAviso()?.deltaTexto"></span>
+              <button class="bg-blue-700 text-white px-3 py-2 rounded min-h-[44px]" :disabled="kmEdit.aGuardar">Gravar km</button>
+              <button type="button" @click="fecharKmEdit()" class="px-3 py-2 rounded bg-slate-200 min-h-[44px]">Cancelar</button>
+            </div>
+            <div x-show="kmEditAviso()?.suspeito" class="bg-red-50 border border-red-300 text-red-800 rounded-lg p-2 text-xs grid gap-1">
+              <div class="font-semibold" x-text="'⚠ ' + (kmEditAviso()?.msg || '')"></div>
+              <label class="flex items-center gap-2"><input type="checkbox" x-model="kmEdit.forcar" class="w-5 h-5">
+                <span>Confirmar mesmo esta quilometragem</span></label>
+            </div>
+          </form>
 
           <div class="grid grid-cols-2 sm:grid-cols-4 gap-1 mt-2 text-xs">
             <template x-for="p in prazosViatura(v)" :key="p.campo">
@@ -1244,7 +1266,8 @@
     <div x-show="!frotaViaturas().length" class="bg-white rounded-xl shadow p-6 text-center text-slate-500">Ainda não há viaturas.<span x-show="ehAdmin()"> Use <b>+ Nova Viatura</b>.</span></div>
     <p class="text-xs text-slate-500 mt-3">Quando um IUC é marcado como <b>Pago</b> é lançado automaticamente em Despesas
       (categoria "IUC / Inspeção", isento de IVA). Se voltar a Agendado ou for apagado, esse lançamento é removido.
-      Os km atuais vêm do registo mais recente (gasóleo ou oficina) da viatura.</p>
+      Os km atuais são a maior leitura válida do conta-quilómetros (gasóleo, oficina ou «Atualizar Km»); leituras
+      inferiores à anterior, saltos de mais de 15 000 km ou acima de 3 500 000 km só se gravam confirmadas.</p>
   </section>
 
   <!-- ===================== IMPOSTOS ===================== -->
@@ -1731,7 +1754,27 @@
           </template>
           <template x-if="!c.opcoes">
             <input :type="c.tipo === 'date' ? 'date' : 'text'" :inputmode="c.tipo && c.tipo !== 'date' ? 'decimal' : 'text'" x-model="form.f[c.campo]"
+                   :class="c.campo === 'km' && kmAviso()?.suspeito ? 'border-red-500 ring-1 ring-red-400' : ''"
                    class="w-full border rounded px-2 py-2">
+          </template>
+          <!-- v6.8: conta-quilómetros — última leitura conhecida, diferença em direto e alerta anti-erro -->
+          <template x-if="c.campo === 'km'">
+            <div x-effect="carregarKmRef(form.tabela, form.f.matricula, form.f.data, form.id)" class="mt-1 text-xs grid gap-1">
+              <div class="flex flex-wrap items-center gap-x-2 text-slate-600">
+                <span x-show="form.kmRef">Último registo conhecido: <b class="num" x-text="kmFmt(form.kmRef?.km)"></b>
+                  <span class="text-slate-400" x-text="form.kmRef ? '(' + form.kmRef.origem + ' · ' + dataPT(form.kmRef.data) + ')' : ''"></span></span>
+                <span x-show="!form.kmRef && form.kmRefCarregado" class="text-slate-400">Sem leituras anteriores desta viatura.</span>
+                <span x-show="kmAviso() && kmAviso().delta !== null" class="num font-semibold"
+                      :class="kmAviso()?.suspeito ? 'text-red-700' : 'text-green-700'" x-text="kmAviso()?.deltaTexto"></span>
+              </div>
+              <div x-show="kmAviso()?.suspeito" class="bg-red-50 border border-red-300 text-red-800 rounded-lg p-2 grid gap-1.5">
+                <div class="font-semibold" x-text="'⚠ ' + (kmAviso()?.msg || '')"></div>
+                <label class="flex items-center gap-2 min-h-[44px] sm:min-h-0">
+                  <input type="checkbox" x-model="form.forcarKm" class="w-5 h-5">
+                  <span>Confirmar mesmo esta quilometragem</span>
+                </label>
+              </div>
+            </div>
           </template>
         </div>
       </template>

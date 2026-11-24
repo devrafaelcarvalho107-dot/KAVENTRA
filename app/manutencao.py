@@ -1,6 +1,6 @@
 """Manutenção preventiva por quilometragem (óleo, filtros, pneus, travões...).
 
-km atual da viatura = maior leitura conhecida (abastecimentos, oficina ou última revisão do plano).
+km atual da viatura = viaturas.km_atual (maior leitura válida, ver odometro.py) ou a última revisão do plano.
 km próxima = km da última revisão + intervalo; km restantes = km próxima - km atual.
 Alerta amarelo a 2500 km ou menos, vermelho quando chega a 0 (revisão em atraso).
 """
@@ -18,14 +18,13 @@ SERVICOS_SUGERIDOS = ("Mudança de óleo e filtros", "Filtro de ar", "Filtro de 
 
 
 def km_atual(con: sqlite3.Connection, matricula: str) -> int | None:
-    row = con.execute(
-        "SELECT MAX(km) FROM ("
-        " SELECT MAX(km) AS km FROM gasoleo WHERE matricula = :m"
-        " UNION ALL SELECT MAX(km) FROM oficina WHERE matricula = :m"
-        " UNION ALL SELECT MAX(km_ultima_revisao) FROM manutencao_planos WHERE matricula = :m)",
-        {"m": matricula},
-    ).fetchone()
-    return int(row[0]) if row and row[0] is not None else None
+    # v6.8: só leituras válidas do conta-quilómetros (um zero a mais já não estraga os planos)
+    from . import odometro
+    top = odometro.anterior(con, matricula)
+    row = con.execute("SELECT MAX(km_ultima_revisao) FROM manutencao_planos WHERE matricula = ?",
+                      (matricula,)).fetchone()
+    valores = [v for v in (top["km"] if top else None, row[0] if row else None) if v is not None]
+    return int(max(valores)) if valores else None
 
 
 def estado(km_restantes: int | None) -> str:

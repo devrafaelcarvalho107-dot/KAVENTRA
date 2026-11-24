@@ -36,3 +36,6 @@ Desktop.ini
 .DS_Store
 .vscode/
 .idea/
+
+# Cópias de segurança locais (contêm a base de dados e o segredo.key)
+/Admin/

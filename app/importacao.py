@@ -11,6 +11,7 @@ import sqlite3
 import unicodedata
 
 from . import database as db
+from . import odometro
 from .calculos import arred, completar_valores, parse_data, parse_numero
 
 TAXAS_CONHECIDAS = (0.0, 6.0, 13.0, 23.0)
@@ -97,7 +98,8 @@ def _taxa(iva: float | None, sem_iva: float | None, final: float | None) -> floa
 def importar_gasoleo_csv(con: sqlite3.Connection, conteudo: bytes) -> dict:
     texto = _descodificar(conteudo)
     linhas = _ler_linhas(texto)
-    resultado = {"importados": 0, "duplicados": 0, "viaturas_criadas": [], "erros": []}
+    resultado = {"importados": 0, "duplicados": 0, "viaturas_criadas": [], "erros": [], "avisos_km": []}
+    filtro_km = odometro.FiltroImportacao(con)
     if not linhas:
         raise ValueError("O ficheiro está vazio")
 
@@ -128,6 +130,9 @@ def importar_gasoleo_csv(con: sqlite3.Connection, conteudo: bytes) -> dict:
             km = int(round(km)) if km is not None else None
             if km is not None and km < 0:
                 raise ValueError("Km negativos")
+            km, aviso_km = filtro_km.limpar(m, km, data)  # v6.8: zero a mais / salto irrealista -> km vazio
+            if aviso_km:
+                resultado["avisos_km"].append({"linha": n, "aviso": aviso_km})
             qtd = parse_numero(bruto.get("quantidade"))
             if qtd is not None and qtd < 0:
                 raise ValueError("Quantidade negativa")

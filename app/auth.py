@@ -425,6 +425,9 @@ def motorista_pode(metodo: str, caminho: str) -> bool:
     if metodo == "GET" and caminho in GET_MOTORISTA:
         return True
     partes = caminho.strip("/").split("/")
+    # v6.8: conta-quilómetros das viaturas permitidas (ler a última leitura e «Atualizar Km»; o endpoint confirma a matrícula)
+    if partes[:2] == ["api", "viaturas"] and len(partes) == 4 and partes[3] == "km" and metodo in ("GET", "PATCH"):
+        return True
     if partes[:2] == ["api", "registos"] and len(partes) >= 3 and partes[2] in TABELAS_MOTORISTA:
         if metodo == "POST":
             if len(partes) == 3:

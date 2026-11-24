@@ -32,6 +32,7 @@ from collections import Counter
 from datetime import date, datetime, time
 
 from . import database as db
+from . import odometro
 from .calculos import arred, completar_valores, parse_data, parse_numero
 from .importacao import _chave, _descodificar, _produto, _taxa
 
@@ -429,8 +430,9 @@ def processar(con: sqlite3.Connection, conteudo: bytes, nome_ficheiro: str, tipo
         "SELECT matricula FROM viaturas WHERE matricula != ?", (db.MATRICULA_GERAL,))}
     res = {"importados": 0, "importados_gasoleo": 0, "importados_oficina": 0, "importados_outros": 0,
            "duplicados": 0, "pendentes": 0, "sobrepostos": 0, "ignorados": 0, "desconhecidas": [],
-           "linhas_desconhecidas": 0, "erros": []}
+           "linhas_desconhecidas": 0, "km_ignorados": 0, "erros": []}
     previsao, vistos, existentes = [], {}, {}
+    filtro_km = odometro.FiltroImportacao(con)  # v6.8: km que não podem ser do conta-quilómetros ficam vazios
     agora = datetime.now().isoformat(timespec="seconds")
     taxa_padrao = TIPOS[tipo]["taxa"]
     origem = ORIGEM_PADRAO[tipo] + (f": {nome_ficheiro}" if tipo == "personalizado" and nome_ficheiro else "")
@@ -544,18 +546,21 @@ def processar(con: sqlite3.Connection, conteudo: bytes, nome_ficheiro: str, tipo
                        ("valor_sem_iva", "taxa_iva", "valor_iva", "valor_final")},
                        "import_hash": h, "nif_emitente": nif, "documento_ref": doc or None,
                        "criado_por": "admin", "criado_em": agora}
+                km, aviso_km = (filtro_km.limpar(mat, parse_numero(bruto.get("km")), data)
+                                if dest in odometro.TABELAS_KM else (None, None))
+                item["km"] = km
+                if aviso_km:
+                    item.update(aviso_km=aviso_km, mensagem=aviso_km)
+                    res["km_ignorados"] += 1
                 if dest == "gasoleo":
-                    km = parse_numero(bruto.get("km"))
                     qtd = _valor(bruto.get("quantidade"))
-                    reg.update(produto=produto, km=int(round(km)) if km is not None else None,
+                    reg.update(produto=produto, km=km,
                                quantidade=0.0 if (qtd is None and efatura) else qtd,
                                preco_base=parse_numero(bruto.get("preco_base")),
                                preco_acordado=parse_numero(bruto.get("preco_acordado")),
                                fornecedor=forn_final)
                 elif dest == "oficina":
-                    km = parse_numero(bruto.get("km"))
-                    reg.update(fornecedor=forn_final, descricao=descricao,
-                               km=int(round(km)) if km is not None else None,
+                    reg.update(fornecedor=forn_final, descricao=descricao, km=km,
                                estado_efatura=_estado_efatura(dest, tipo, val["taxa_iva"], doc, cat))
                 else:
                     reg.update(categoria=cat, descricao=descricao,
@@ -590,6 +595,8 @@ def processar(con: sqlite3.Connection, conteudo: bytes, nome_ficheiro: str, tipo
                     + (f", {res['pendentes']} a aguardar viatura" if res["pendentes"] else ""))
     if res["erros"]:
         mensagem += f", {len(res['erros'])} linhas com erro"
+    if res["km_ignorados"]:
+        mensagem += f", {res['km_ignorados']} leituras de km ignoradas (não parecem do conta-quilómetros)"
     return {
         **res, "tipo": tipo, "destino": destino, "categoria": categoria if destino == "outros_gastos" else None,
         "colunas": cabecalho, "linha_cabecalho": i_cab + 1, "mapeamento": mapa,

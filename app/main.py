@@ -28,6 +28,7 @@ from . import extratos
 from . import fiscal
 from . import importacao
 from . import manutencao
+from . import odometro
 from . import qr_at
 from . import relatorios as rel
 from . import saft
@@ -160,6 +161,13 @@ def conexao():
 @app.exception_handler(ValueError)
 async def _erro_valor(_request: Request, exc: ValueError):
     return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@app.exception_handler(odometro.KmSuspeito)
+async def _erro_km(_request: Request, exc: odometro.KmSuspeito):
+    """Quilometragem suspeita: 400 com a leitura anterior, para o formulário pedir confirmação (forcar_km)."""
+    return JSONResponse(status_code=400, content={"detail": str(exc), "km_suspeito": True, "km": exc.km,
+                                                  "anterior": exc.anterior})
 
 
 @app.exception_handler(RequestValidationError)
@@ -332,6 +340,7 @@ def listar_viaturas(request: Request):
         rows = con.execute(
             f"SELECT v.matricula, v.descricao, v.ativa, v.demo, {', '.join('v.' + c for c in db.PRAZOS_VIATURA)}, "
             f"{', '.join('v.' + c for c in CAMPOS_FISCAIS_VIATURA)}, "
+            "v.km_atual, v.km_atualizado_em, v.km_origem, "
             f"{contagens} AS n_registos "
             "FROM viaturas v ORDER BY v.matricula = ?, v.ativa DESC, v.matricula",
             (db.MATRICULA_GERAL,),
@@ -342,13 +351,18 @@ def listar_viaturas(request: Request):
             # o motorista só vê as suas matrículas ('*' = todas as ativas, sem GERAL)
             rows = [r for r in rows if r["ativa"] and r["matricula"] != db.MATRICULA_GERAL
                     and (permitidas is None or r["matricula"] in permitidas)]
-        kms = {r["matricula"]: manutencao.km_atual(con, r["matricula"]) for r in rows
-               if admin and r["matricula"] != db.MATRICULA_GERAL}
     out = []
     for r in rows:
         d = {**dict(r), "ativa": bool(r["ativa"]), "demo": bool(r["demo"]), "geral": r["matricula"] == db.MATRICULA_GERAL}
-        if admin:
-            d["km_atual"] = kms.get(r["matricula"])
+        # v6.8: km guardado na viatura (maior leitura válida). O motorista não o recebe na lista: o formulário
+        # pede só a leitura anterior da viatura escolhida (GET /api/viaturas/{matricula}/km)
+        if not admin:
+            for c in ("km_atual", "km_atualizado_em", "km_origem"):
+                d.pop(c, None)
+        elif d["geral"]:
+            d.update(km_atual=None, km_atualizado_em=None, km_origem=None)
+        else:
+            d["km_atual"] = d["km_atual"] or None
         d["tipo_viatura"] = d["tipo_viatura"] or db.TIPO_VIATURA_PADRAO
         if not admin:  # o motorista não precisa de valores de impostos
             d.pop("valor_iuc_anual", None)
@@ -460,6 +474,45 @@ def apagar_viatura(matricula: str):
             )
         con.execute("DELETE FROM viaturas WHERE matricula = ?", (m,))
     return {"ok": True}
+
+
+def _viatura_km(request: Request, con: sqlite3.Connection, matricula: str) -> str:
+    """Matrícula de uma viatura com conta-quilómetros (não GERAL) a que o utilizador tem acesso."""
+    m = db.normalizar_matricula(matricula)
+    if not con.execute("SELECT 1 FROM viaturas WHERE matricula = ?", (m,)).fetchone():
+        raise HTTPException(404, "Viatura não encontrada")
+    if m == db.MATRICULA_GERAL:
+        raise ValueError("A matrícula GERAL não tem quilometragem")
+    if _perfil(request) == "motorista":
+        _confirmar_matricula_motorista(m, _viaturas_do_pedido(request))
+    return m
+
+
+@app.get("/api/viaturas/{matricula}/km")
+def km_da_viatura(matricula: str, request: Request, data: str | None = None, tabela: str | None = None,
+                  id: int | None = None):
+    """km atual e a leitura anterior a `data` (o registo em edição, `tabela`+`id`, não conta)."""
+    excluir = (tabela, id) if tabela in odometro.TABELAS_KM and id else None
+    with conexao() as con:
+        m = _viatura_km(request, con, matricula)
+        return odometro.resumo(con, m, parse_data(data) if data else None, excluir)
+
+
+@app.patch("/api/viaturas/{matricula}/km")
+def atualizar_km(matricula: str, request: Request, dados: dict = Body(...)):
+    """Botão «Atualizar Km» da Frota: leitura manual do conta-quilómetros (mesma validação anti-erro)."""
+    km = parse_numero(dados.get("km"))
+    if km is None or km <= 0 or km != int(km):
+        raise ValueError("Indique os km do conta-quilómetros (número inteiro positivo)")
+    forcar = _forcar_km(dados)
+    with conexao() as con:
+        m = _viatura_km(request, con, matricula)
+        antes = dict(con.execute("SELECT km_atual, km_manual FROM viaturas WHERE matricula = ?", (m,)).fetchone())
+        novo = odometro.atualizar_manual(con, m, int(km), forcar)
+        _anotar(request, acao="EDITAR", tabela="viaturas", registo_id=m,
+                detalhes={"km_manual": {"antes": antes["km_manual"], "depois": int(km)},
+                          "km_atual": {"antes": antes["km_atual"], "depois": novo["km_atual"]}, "forcar_km": forcar})
+        return {"matricula": m, **novo}
 
 
 # ---------------------------------------------------------------- registos
@@ -640,6 +693,30 @@ def _confirmar_matricula_motorista(matricula, permitidas: set[str] | None) -> No
         raise HTTPException(403, "Não tem permissão para lançar nesta matrícula")
 
 
+def _forcar_km(dados: dict) -> bool:
+    return str(dados.get("forcar_km")).strip().lower() in ("true", "1", "sim", "on")
+
+
+def _validar_km(con: sqlite3.Connection, tabela: str, reg: dict, dados: dict, atual: dict | None = None,
+                id_: int | None = None) -> None:
+    """Gasóleo/Oficina: leitura nova (ou alterada) comparada com a anterior; marca `km_confirmado` se forçada."""
+    if tabela not in odometro.TABELAS_KM:
+        return
+    mudou = atual is None or any(reg.get(c) != atual.get(c) for c in ("km", "data", "matricula"))
+    if not mudou:
+        return
+    forcar = _forcar_km(dados)
+    odometro.validar(con, reg["matricula"], reg.get("km"), reg["data"],
+                     (tabela, id_) if id_ is not None else None, forcar)
+    reg["km_confirmado"] = 1 if forcar and reg.get("km") else 0
+
+
+def _recalcular_km(con: sqlite3.Connection, tabela: str, *matriculas) -> None:
+    if tabela in odometro.TABELAS_KM:
+        for m in {x for x in matriculas if x}:
+            odometro.recalcular(con, m)
+
+
 def _alteracoes(antes: dict, depois: dict) -> dict:
     """Só os campos que mudaram, com o valor antigo e o novo (para a auditoria)."""
     campos = [c for c in depois if c in antes and antes[c] != depois[c]]
@@ -683,6 +760,7 @@ def criar_registo(tabela: str, request: Request, dados: dict = Body(...)):
         reg = preparar_registo(con, tabela, dados)
         if perfil == "motorista":
             _confirmar_matricula_motorista(reg["matricula"], _viaturas_do_pedido(request))
+        _validar_km(con, tabela, reg, dados)
         reg.update(client_uuid=uid, criado_por=perfil, criado_em=datetime.now().isoformat(timespec="seconds"),
                    registado_por=_utilizador(request))  # quem fez o lançamento (também na sincronização offline)
         cols = list(reg)
@@ -697,6 +775,7 @@ def criar_registo(tabela: str, request: Request, dados: dict = Body(...)):
                 return _ja_existe(existente, perfil)
             raise
         planos = _atualizar_planos(con, tabela, dados, reg, perfil)
+        _recalcular_km(con, tabela, reg["matricula"])
         _anotar(request, tabela=tabela, registo_id=cur.lastrowid,
                 detalhes={"criado": {k: v for k, v in reg.items() if v not in (None, "") and k != "client_uuid"}})
         return {**_obter(con, tabela, cur.lastrowid), "duplicado": False, "planos_atualizados": planos}
@@ -728,12 +807,14 @@ def editar_registo(tabela: str, id_: int, request: Request, dados: dict = Body(.
         reg = preparar_registo(con, tabela, dados, atual)
         if perfil == "motorista":
             _confirmar_matricula_motorista(reg["matricula"], _viaturas_do_pedido(request))
+        _validar_km(con, tabela, reg, dados, atual, id_)
         con.execute(
             f"UPDATE {tabela} SET {', '.join(f'{c} = ?' for c in reg)}, demo = 0 WHERE id = ?",
             [*reg.values(), id_],
         )
         _marcar_confirmacao(con, tabela, id_, atual, reg.get("estado_efatura"), quem)
         planos = _atualizar_planos(con, tabela, dados, reg, perfil)
+        _recalcular_km(con, tabela, reg["matricula"], atual.get("matricula"))
         _anotar(request, detalhes=_alteracoes(atual, reg))
         return {**_obter(con, tabela, id_), "planos_atualizados": planos}
 
@@ -848,6 +929,7 @@ def apagar_registo(tabela: str, id_: int, request: Request):
             if motivo:
                 raise HTTPException(403, motivo)
         con.execute(f"DELETE FROM {tabela} WHERE id = ?", (id_,))
+        _recalcular_km(con, tabela, atual.get("matricula"))
         _anotar(request, detalhes={"apagado": {k: v for k, v in atual.items() if v not in (None, "")}})
     if cfg["comprovativo"]:
         _apagar_ficheiro(atual.get("comprovativo_path"))
@@ -1144,6 +1226,7 @@ async def confirmar_extrato(ficheiro: UploadFile = File(...), tipo: str = Form(.
                                destino, categoria, gravar=True, atribuicoes=_mapa_json(atribuicoes))
         if r["em_falta"]:
             raise ValueError("Faltam colunas obrigatórias: " + ", ".join(r["em_falta"]))
+        odometro.recalcular_todas(con)
         return r
 
 
@@ -1221,7 +1304,9 @@ async def importar_gasoleo(ficheiro: UploadFile = File(...)):
     if len(conteudo) > MAX_UPLOAD:
         raise HTTPException(413, "O ficheiro excede 20 MB")
     with conexao() as con:
-        return importacao.importar_gasoleo_csv(con, conteudo)
+        r = importacao.importar_gasoleo_csv(con, conteudo)
+        odometro.recalcular_todas(con)
+        return r
 
 
 # ---------------------------------------------------------------- utilizadores e auditoria (só administrador)
@@ -1416,13 +1501,17 @@ def estado_demo():
 @app.post("/api/demo")
 def carregar_demo():
     with conexao() as con:
-        return demo.carregar(con)
+        r = demo.carregar(con)
+        odometro.recalcular_todas(con)
+        return r
 
 
 @app.delete("/api/demo")
 def limpar_demo():
     with conexao() as con:
-        return demo.limpar(con)
+        r = demo.limpar(con)
+        odometro.recalcular_todas(con)
+        return r
 
 
 @app.post("/api/backup")

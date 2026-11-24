@@ -114,7 +114,14 @@ COLUNAS_V6 = {
 COLUNAS_V63 = {"custos_fixos": {"data_inicio": "TEXT", "data_fim": "TEXT"}}
 # v6.7: o posto/emitente do extrato de combustível deixa de se perder na importação
 COLUNAS_V67 = {"gasoleo": {"fornecedor": "TEXT"}}
-for _d in (COLUNAS_V4, COLUNAS_V5, COLUNAS_V6, COLUNAS_V63, COLUNAS_V67):
+# v6.8: conta-quilómetros guardado na viatura (maior leitura válida) e leituras confirmadas à força (forcar_km)
+COLUNAS_V68 = {
+    "viaturas": {"km_atual": "INTEGER DEFAULT 0", "km_atualizado_em": "TEXT", "km_origem": "TEXT",
+                 "km_manual": "INTEGER", "km_manual_em": "TEXT", "km_manual_confirmado": "INTEGER DEFAULT 0"},
+    "gasoleo": {"km_confirmado": "INTEGER DEFAULT 0"},
+    "oficina": {"km_confirmado": "INTEGER DEFAULT 0"},
+}
+for _d in (COLUNAS_V4, COLUNAS_V5, COLUNAS_V6, COLUNAS_V63, COLUNAS_V67, COLUNAS_V68):
     for _t, _cols in _d.items():
         COLUNAS_NOVAS.setdefault(_t, {}).update(_cols)
 
@@ -414,6 +421,9 @@ def migrar(con: sqlite3.Connection) -> None:
         "data_vencimento = date(data, '+' || COALESCE(prazo_dias, ?) || ' days') WHERE data_vencimento IS NULL",
         (PRAZO_PAGAMENTO_PADRAO, PRAZO_PAGAMENTO_PADRAO),
     )
+    # v6.8: km atual de cada viatura = maior leitura válida (gasóleo, oficina, leitura manual)
+    from . import odometro
+    odometro.recalcular_todas(con)
 
 
 def normalizar_matricula(valor: str | None) -> str:

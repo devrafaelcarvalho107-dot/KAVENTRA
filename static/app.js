@@ -381,11 +381,39 @@ function gravarLocal(chave, valor) {
 }
 
 function formVazio(tabela = "gasoleo") {
+  chaveKmRef = ""; // formulário novo: volta a pedir a leitura de referência ao PC
   return {
     aberto: false, tabela, id: null, f: {}, modo: "sem_iva", valor: "", taxaModo: "23", taxaManual: "",
     ficheiro: null, preview: null, comprovativoAtual: null, aGuardar: false,
     qr: null, qrInfo: null, planosSel: [],
+    kmRef: null, kmRefCarregado: false, forcarKm: false,
   };
+}
+
+// v6.8: limites do conta-quilómetros (iguais aos de app/odometro.py)
+const KM_MAXIMO = 3500000;
+const KM_SALTO_MAXIMO = 15000;
+let chaveKmRef = ""; // última leitura de referência pedida ao servidor (fora do estado reativo)
+/** 1701000 → "1.701.000" (como nas mensagens do servidor) */
+const kmPontos = (n) => String(Math.round(Number(n))).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+
+/** Diferença face à leitura anterior e motivo de suspeita (mesmas regras de app/odometro.py). */
+function avisoKm(valor, ref) {
+  const km = lerNumero(valor);
+  if (km === null || Number.isNaN(km) || km <= 0) return null;
+  const delta = ref ? Math.round(km - ref.km) : null;
+  let msg = "";
+  if (ref && km < ref.km) {
+    msg = `Quilometragem (${kmPontos(km)} km) inferior ao último registo válido (${kmPontos(ref.km)} km).`;
+  } else if (ref && delta > KM_SALTO_MAXIMO) {
+    msg = `Salto suspeito de quilometragem: de ${kmPontos(ref.km)} km para ${kmPontos(km)} km `
+      + `(+${kmPontos(delta)} km). Confirma se digitaste um zero a mais.`;
+  } else if (km > KM_MAXIMO) {
+    msg = `Quilometragem irrealista: ${kmPontos(km)} km ultrapassa o limite de ${kmPontos(KM_MAXIMO)} km. `
+      + "Confirma se digitaste um zero a mais.";
+  }
+  const deltaTexto = delta === null ? "" : (delta >= 0 ? "+" : "−") + kmPontos(Math.abs(delta)) + " km";
+  return { km, delta, deltaTexto, msg, suspeito: !!msg };
 }
 
 window.kaventra = function () {
@@ -404,6 +432,7 @@ window.kaventra = function () {
     meus: [],
     acesso: null,
     viaturaForm: null,
+    kmEdit: { matricula: null, km: "", forcar: false, ref: null, aGuardar: false },
     ano: hoje.getFullYear(),
     mes: String(hoje.getMonth() + 1),
     anos: [hoje.getFullYear()],
@@ -614,6 +643,7 @@ window.kaventra = function () {
       if (grafico) { try { grafico.destroy(); } catch (_) { /* */ } grafico = null; }
       if (graficoEvolucao) { try { graficoEvolucao.destroy(); } catch (_) { /* */ } graficoEvolucao = null; }
       this.dash = { kpis: {}, linhas: [], alertas: [], tesouraria: null, alertas_manutencao: [], alertas_contratos: [], evolucao: null };
+      this.kmEdit = { matricula: null, km: "", forcar: false, ref: null, aGuardar: false };
       this.lista = { itens: [], total: 0, soma_sem_iva: 0, soma_final: 0 };
       this.pendentes = { itens: [], total: 0, valor_sem_iva: 0 };
       this.desp = { tipo: "todas", itens: [], soma_sem_iva: 0, soma_iva: 0, soma_final: 0, importar: false };
@@ -900,6 +930,64 @@ window.kaventra = function () {
       return this.manut.itens.filter((p) => p.matricula === this.form.f.matricula);
     },
 
+    // ------------------------------------------------ conta-quilómetros (v6.8)
+    /** Vai buscar ao PC a leitura anterior (maior km válido até à data); o registo em edição não conta. */
+    async carregarKmRef(tabela, matricula, data, id) {
+      const chave = [tabela, matricula, data, id].join("|");
+      if (chave === chaveKmRef) return;
+      chaveKmRef = chave;
+      this.form.kmRef = null;
+      this.form.kmRefCarregado = false;
+      this.form.forcarKm = false;
+      if (!["gasoleo", "oficina"].includes(tabela) || !matricula || matricula === "GERAL") return;
+      const p = new URLSearchParams({ tabela });
+      if (data) p.set("data", data);
+      if (id) p.set("id", id);
+      try {
+        const r = await api(`/api/viaturas/${encodeURIComponent(matricula)}/km?${p}`);
+        if (chaveKmRef !== chave) return; // entretanto mudou a matrícula ou a data
+        this.form.kmRef = r.anterior;
+        this.form.kmRefCarregado = true;
+      } catch (_) { /* sem ligação: o PC valida ao sincronizar */ }
+    },
+
+    /** Diferença em direto face à leitura anterior e motivo de suspeita (mesmas regras do servidor). */
+    kmAviso() {
+      const fm = this.form;
+      if (!["gasoleo", "oficina"].includes(fm.tabela)) return null;
+      return avisoKm(fm.f.km, fm.kmRef);
+    },
+
+    // Frota: «Atualizar Km» (leitura manual do conta-quilómetros)
+    origemKm(v) {
+      return "via " + v.km_origem + (v.km_atualizado_em ? " em " + this.dataPT(v.km_atualizado_em) : "");
+    },
+    abrirKmEdit(v) {
+      this.kmEdit = { matricula: v.matricula, km: "", forcar: false,
+                      ref: v.km_atual ? { km: v.km_atual } : null, aGuardar: false };
+    },
+    fecharKmEdit() { this.kmEdit = { matricula: null, km: "", forcar: false, ref: null, aGuardar: false }; },
+    kmEditAviso() { return this.kmEdit.matricula ? avisoKm(this.kmEdit.km, this.kmEdit.ref) : null; },
+    async guardarKmEdit() {
+      const k = this.kmEdit;
+      const aviso = this.kmEditAviso();
+      if (!aviso || aviso.km !== Math.round(aviso.km)) return this.avisar("Indique os km do conta-quilómetros (número inteiro)", true);
+      if (aviso.suspeito && !k.forcar) return this.avisar(aviso.msg + " Corrija ou marque «Confirmar mesmo esta quilometragem».", true);
+      k.aGuardar = true;
+      try {
+        const r = await api(`/api/viaturas/${encodeURIComponent(k.matricula)}/km`,
+          json("PATCH", { km: aviso.km, forcar_km: !!k.forcar }));
+        this.avisar(`Km atualizados: ${k.matricula} · ${this.kmFmt(r.km_atual)}`);
+        this.fecharKmEdit();
+        await this.carregarViaturas();
+      } catch (e) {
+        if (e.corpo && e.corpo.km_suspeito) k.ref = e.corpo.anterior;
+        this.erro(e);
+      } finally {
+        k.aGuardar = false;
+      }
+    },
+
     // ------------------------------------------------ QR Code da fatura (AT)
     async abrirQR(deviceId) {
       this.qr = { aberto: true, estado: "A abrir a câmara…", erro: "", camara: false, varias: false };
@@ -1117,6 +1205,11 @@ window.kaventra = function () {
         if (lerNumero(fm.f.km) === null) return this.avisar("Indique os km para atualizar o plano de manutenção", true);
         dados.atualizar_planos = [...fm.planosSel];
       }
+      const aviso = this.kmAviso();
+      if (aviso && aviso.suspeito && !fm.forcarKm) {
+        return this.avisar(aviso.msg + " Corrija os km ou marque «Confirmar mesmo esta quilometragem».", true);
+      }
+      if (fm.forcarKm && aviso) dados.forcar_km = true;
 
       fm.aGuardar = true;
       try {
@@ -1149,6 +1242,8 @@ window.kaventra = function () {
         else if (r.erro) this.avisar("Não foi possível guardar: " + r.erro, true);
         else this.avisar("Sem ligação: registo guardado no telemóvel. Pendente de sincronização com o PC.", true);
       } catch (e) {
+        // km suspeito recusado pelo PC: mostra a leitura anterior e a caixa de confirmação no formulário
+        if (e.corpo && e.corpo.km_suspeito && fm.aberto) { fm.kmRef = e.corpo.anterior; fm.kmRefCarregado = true; }
         this.erro(e);
       } finally {
         fm.aGuardar = false;
@@ -1380,7 +1475,7 @@ window.kaventra = function () {
       if (a.dias === 0) return "expira hoje";
       return `expira em ${a.dias} dia(s)`;
     },
-    kmFmt(v) { return v === null || v === undefined ? "—" : fmtInt.format(v) + " km"; },
+    kmFmt(v) { return v === null || v === undefined ? "—" : kmPontos(v) + " km"; },
     eurKm(v) { return v === null || v === undefined ? "—" : fmt4.format(v) + " €/km"; },
 
     async removerComprovativo() {

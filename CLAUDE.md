@@ -18,10 +18,11 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
   - `backup_zip.py` (backup/restauro seguro) · `saft.py` (importação SAF-T PT) · `contabilidade.py` (ZIP do contabilista)
   - `excel.py` · `demo.py` · `importacao.py` · `config.py` · `arranque.py` (autostart)
   - `zerar.py` (v6.1: limpeza total dos dados operacionais, com cópia automática prévia)
+  - `odometro.py` (v6.8: conta-quilómetros — km atual por viatura, validação anti-erro e filtro das importações)
 - **Frontend:** `static/` PWA mobile-first sem build (Alpine.js 3, Tailwind, Chart.js, jsQR). `index.html`,
   `app.js`, `sw.js`. **Bibliotecas locais em `static/vendor/`** (`alpine.min.js`, `tailwindcss.js`,
   `chart.umd.min.js`, `jsQR.js`): a app não faz nenhum pedido externo e funciona offline. Ao mudar ficheiros
-  estáticos subir a versão da cache em `sw.js` (`kaventra-vX-Y`, atual `kaventra-v6-7`); o `sw.js` guarda também `vendor/` e serve `index.html`/`app.js`/navegações em
+  estáticos subir a versão da cache em `sw.js` (`kaventra-vX-Y`, atual `kaventra-v6-8`); o `sw.js` guarda também `vendor/` e serve `index.html`/`app.js`/navegações em
   **network-first** (`no-store`) com cache só como recurso offline.
 - **Separadores (administrador), exatamente 5** (barra superior no PC, barra inferior no telemóvel):
   1. **Resultados** (`dashboard`): alertas unificados recolhíveis (prazos legais, manutenção por km, faturas
@@ -35,7 +36,8 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
      botão **✔ Confirmar Todos os Pagamentos** (marca como Paga todas as Pendentes/Vencidas do período, com
      confirmação e auditoria), botão **Importar SAF-T (XML)** com pré-visualização (matrícula detetada e editável por
      fatura; sem matrícula = GERAL) e opção «Marcar todas as faturas importadas como Pagas».
-  4. **Frota** (`frota`): cartão por matrícula com dados, km atual, prazos (Seguro/IPO/IUC/Tacógrafo), IUC do
+  4. **Frota** (`frota`): cartão por matrícula com dados, km atual com origem («1.701.000 km · via Gasóleo em
+     20/11/2026») e botão **Atualizar Km** (admin), prazos (Seguro/IPO/IUC/Tacógrafo), IUC do
      ano (Marcar IUC Pago + comprovativo) e barras de progresso dos planos de manutenção.
   5. **Impostos** (`impostos`, v6.5): barra de **parâmetros fiscais** (regime de IVA Mensal|Trimestral, Derrama %, Tributação
      Autónoma Ligeiros %, IRC PME/normal em «avançado»; só admin grava). O período do IVA **acompanha o seletor Ano/Mês do
@@ -198,6 +200,27 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
     cartão ou com nº de documento → `Confirmada e-Fatura`; taxa 0 em Outros Gastos → `Isento IVA`; resto → `Pedir 2ª Via`, IVA retido).
     Separadores `;` `,` tab e codificações utf-8-sig/utf-8/cp1252/latin-1/utf-16 (BOM); cabeçalhos sem acentos e sem distinção de maiúsculas.
 - **Deduplicação da e-Fatura (v6.8, `extratos._conteudo_global`):** a e-Fatura não traz matrícula, por isso o `import_hash` e a comparação por conteúdo (matrícula+data+total) nunca apanhavam faturas já lançadas pelo extrato do cartão, Via Verde ou à mão. Agora cada linha e-Fatura (exceto notas de crédito e linhas desmarcadas) é comparada por **data + total** com todos os registos de `gasoleo`, `oficina` e `outros_gastos`, seja qual for a matrícula/categoria, e fica `duplicado`. Contagem consumível: se o ficheiro tem 3 faturas iguais e só 1 existe, só 1 é duplicada (também quando o hash já bateu, para o saldo não falhar). Sem alterações à BD.
+- **Conta-quilómetros (v6.8, `odometro.py`):**
+  - **Base de dados (aditivo, `COLUNAS_V68`):** `viaturas` ganha `km_atual` (INTEGER, 0), `km_atualizado_em` (data da leitura),
+    `km_origem` (Gasóleo|Oficina|Manual), `km_manual`, `km_manual_em`, `km_manual_confirmado`; `gasoleo` e `oficina` ganham
+    `km_confirmado` (leitura gravada à força). O `migrar()` recalcula todas as viaturas no fim (arranque e restauro).
+  - **Leitura válida:** km > 0 e (km ≤ `KM_MAXIMO` 3.500.000 ou `km_confirmado`). `km_atual` = maior leitura válida entre gasóleo,
+    oficina e a leitura manual; recalculado depois de criar/editar/apagar gasóleo ou oficina, importações e exemplo.
+    `manutencao.km_atual` usa o mesmo cálculo em direto (mais o maior `km_ultima_revisao` dos planos).
+  - **Validação anti-erro (registo e edição):** compara com a maior leitura válida com data ≤ à do registo (o próprio registo
+    em edição não conta; editar sem mudar km/data/matrícula não valida). Inferior → 400 «Quilometragem (X km) inferior ao último
+    registo válido (Y km).»; salto > `SALTO_MAXIMO` 15.000 → 400 «Salto suspeito de quilometragem: de Y km para X km (+D km).
+    Confirma se digitaste um zero a mais.»; > 3.500.000 → 400 «Quilometragem irrealista…». A resposta traz `km_suspeito: true`,
+    `km` e `anterior`. `forcar_km=true` grava na mesma (`km_confirmado = 1`).
+  - **Rotas:** `GET /api/viaturas/{matricula}/km?data=&tabela=&id=` (km atual + leitura `anterior`) e `PATCH /api/viaturas/{matricula}/km`
+    `{km, forcar_km}` (leitura manual com a data de hoje, mesma validação, auditoria `EDITAR` em `viaturas` com antes/depois).
+    Admin e motorista (só `viaturas_permitidas`); contabilidade não; GERAL dá 400. `GET /api/viaturas` só devolve
+    `km_atual/km_atualizado_em/km_origem` ao admin (o motorista usa o GET `/km`).
+  - **Importações (`extratos.py`, `importacao.py`, `FiltroImportacao`):** km > 3.500.000 ou salto > `SALTO_MAXIMO_IMPORTACAO`
+    25.000 face à maior leitura válida até à data da linha (incluindo linhas já aceites do ficheiro) → km fica vazio, a linha
+    importa-se na mesma com `aviso_km`; o extrato devolve `km_ignorados` e o CSV de gasóleo `avisos_km`.
+  - **Interface:** no modal Gasóleo/Oficina «Último registo conhecido: X km», diferença em direto, alerta vermelho e caixa
+    «Confirmar mesmo esta quilometragem» (sem ela não grava); km formatados com pontos (`kmPontos`).
 - **Zerar sistema (`zerar.py`):** `POST /api/sistema/zerar` exige perfil admin, `KAVENTRA_RESET_PASSWORD` configurada
   no `.env` (vazia = função desativada → 403; comparação `hmac.compare_digest`) e confirmação `ZERAR`. Antes cria
   `dados/backups/pre_zerar_AAAA-MM-DD_HHMMSS.db` (`Connection.backup()`). Apaga `gasoleo, oficina, outros_gastos,
@@ -245,7 +268,7 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
 
 Instalação inicial: `INSTALAR.bat`. Configuração local: `.env` (modelo em `.env.example`).
 Testes em `tests/` (`test_api`, `test_base_dados`, `test_calculos`, `test_fiscal`, `test_v2`, `test_v4`, `test_v42`,
-`test_v5`, `test_v6`, `test_v61`, `test_v62`, `test_v63`, `test_v64`, `test_v65`, `test_v67`, `test_v68`). Antes de commits que mexam em `static/app.js`: `node --check static/app.js` (nunca escrever `\n` dentro
+`test_v5`, `test_v6`, `test_v61`, `test_v62`, `test_v63`, `test_v64`, `test_v65`, `test_v67`, `test_v68` — e-Fatura e conta-quilómetros). Antes de commits que mexam em `static/app.js`: `node --check static/app.js` (nunca escrever `\n` dentro
 de heredocs do shell; usar o editor de ficheiros).
 
 ## Convenções
