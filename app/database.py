@@ -379,6 +379,18 @@ def _alargar_categorias(con: sqlite3.Connection, tabela: str, categorias: tuple[
         con.execute("PRAGMA foreign_keys = ON")
 
 
+# v6.10: índices das consultas frequentes (filtros por período, estado, autor). Só acelera; não muda dados.
+# Os períodos filtram com substr(data, 1, 10) (datas com hora): o índice de expressão serve essas consultas.
+INDICES_CONSULTA = tuple(
+    [f"CREATE INDEX IF NOT EXISTS ix_{t}_data ON {t}(data)" for t in TABELAS_REGISTOS]
+    + [f"CREATE INDEX IF NOT EXISTS ix_{t}_dia ON {t}(substr(data, 1, 10))" for t in TABELAS_REGISTOS]
+    + [f"CREATE INDEX IF NOT EXISTS ix_{t}_registado_por ON {t}(registado_por)" for t in TABELAS_REGISTOS]
+    + [f"CREATE INDEX IF NOT EXISTS ix_{t}_estado_efatura ON {t}(estado_efatura)" for t in ("oficina", "outros_gastos")]
+    + ["CREATE INDEX IF NOT EXISTS ix_faturacao_estado_pagamento ON faturacao(estado_pagamento)",
+       "CREATE INDEX IF NOT EXISTS ix_outros_periodo_ref ON outros_gastos(periodo_ref)"]
+)
+
+
 def migrar(con: sqlite3.Connection) -> None:
     """Acrescenta as colunas novas e os índices de idempotência (client_uuid, custos fixos, importações)."""
     for tabela, colunas in COLUNAS_NOVAS.items():
@@ -402,6 +414,8 @@ def migrar(con: sqlite3.Connection) -> None:
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_outros_custo_fixo_periodo "
         "ON outros_gastos(custo_fixo_id, periodo_ref) WHERE custo_fixo_id IS NOT NULL"
     )
+    for sql in INDICES_CONSULTA:
+        con.execute(sql)
     # v6.3: custos fixos antigos sem data de início: `inicio` (AAAA-MM, por omissão o mês de criação) -> dia 1
     con.execute(
         "UPDATE custos_fixos SET data_inicio = COALESCE(NULLIF(substr(inicio, 1, 7), '') || '-01', "
@@ -431,6 +445,11 @@ def normalizar_matricula(valor: str | None) -> str:
     if valor is None:
         return ""
     return re.sub(r"\s+", " ", str(valor)).strip().upper()
+
+
+def chave_matricula(valor: str | None) -> str:
+    """Chave de comparação de matrículas: só letras e algarismos, em maiúsculas ('12-ab-34' -> '12AB34')."""
+    return re.sub(r"[^A-Z0-9]", "", str(valor or "").upper())
 
 
 # ---------------------------------------------------------------- backups

@@ -2,7 +2,6 @@
 from datetime import date
 from pathlib import Path
 
-import pytest
 
 from app import custos_fixos
 from app import database as db

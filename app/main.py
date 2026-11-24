@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import mimetypes
 import re
 import sqlite3
@@ -37,8 +38,6 @@ from . import zerar
 from .calculos import (
     TAXA_IVA_PADRAO,
     completar_valores,
-    iva_a_partir_final,
-    iva_a_partir_sem_iva,
     parse_data,
     parse_numero,
 )
@@ -78,7 +77,7 @@ async def lifespan(_app: FastAPI):
         tarefa.cancel()
 
 
-app = FastAPI(title="KAVENTRA", version="6.9.0", lifespan=lifespan)
+app = FastAPI(title="KAVENTRA", version="6.10.0", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -184,10 +183,9 @@ async def _erro_validacao(_request: Request, exc: RequestValidationError):
 @app.exception_handler(Exception)
 async def _erro_inesperado(request: Request, exc: Exception):
     """Nunca devolver um traceback: regista no log do servidor e responde com uma mensagem clara."""
-    try:
-        print(f"[KAVENTRA] Erro não tratado em {request.method} {request.url.path}: {exc!r}")
-    except Exception:  # noqa: BLE001 - sem consola (pythonw) o print pode falhar
-        pass
+    # o logger "kaventra" escreve em dados/servidor.log (vigilante); logging nunca lança, mesmo sem consola (pythonw)
+    logging.getLogger("kaventra").error("Erro não tratado em %s %s: %r", request.method, request.url.path, exc,
+                                        exc_info=exc)
     return JSONResponse(status_code=500, content={"detail": "Erro interno do servidor. Tente de novo; se persistir, contacte o administrador."})
 
 
@@ -1165,20 +1163,6 @@ def efatura_pendentes(matricula: str | None = None):
         return rel.faturas_pendentes(con, matricula)
 
 
-@app.get("/api/calcular-iva")
-def calcular_iva(valor: str, taxa: str | None = None, modo: str = "sem_iva"):
-    v = parse_numero(valor)
-    if v is None:
-        raise ValueError("Indique o valor")
-    t = parse_numero(taxa)
-    t = TAXA_IVA_PADRAO if t is None else t
-    if modo == "final":
-        return iva_a_partir_final(v, t)
-    if modo == "sem_iva":
-        return iva_a_partir_sem_iva(v, t)
-    raise ValueError("Modo inválido (sem_iva ou final)")
-
-
 @app.get("/api/exportar/excel")
 def exportar_excel(ano: int = Query(...), mes: int | None = None):
     mes = mes or None
@@ -1326,7 +1310,7 @@ async def importar_gasoleo(ficheiro: UploadFile = File(...)):
     if len(conteudo) > MAX_UPLOAD:
         raise HTTPException(413, "O ficheiro excede 20 MB")
     with conexao() as con:
-        r = importacao.importar_gasoleo_csv(con, conteudo)
+        r = importacao.importar_gasoleo_csv(con, conteudo, ficheiro.filename or "")
         return _com_odometros(con, r)
 
 

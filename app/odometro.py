@@ -79,6 +79,16 @@ def _maior(leituras: list[dict]) -> dict | None:
     return max(leituras, key=lambda x: (x["km"], x["data"] or ""))
 
 
+def maior_por_viatura(con: sqlite3.Connection) -> dict[str, int]:
+    """Maior leitura válida de cada viatura (gasóleo, oficina e leitura manual) numa só consulta.
+    Mesmo valor que `_maior(_leituras(con, m))["km"]`, sem uma consulta por viatura."""
+    partes = [f"SELECT matricula, km FROM {t} WHERE {VALIDA}" for t in TABELAS_KM]
+    partes.append(f"SELECT matricula, km_manual AS km FROM viaturas WHERE km_manual > 0 "
+                  f"AND (km_manual <= {KM_MAXIMO} OR COALESCE(km_manual_confirmado, 0) = 1)")
+    sql = f"SELECT matricula, MAX(km) AS km FROM ({' UNION ALL '.join(partes)}) GROUP BY matricula"
+    return {r["matricula"]: int(r["km"]) for r in con.execute(sql)}
+
+
 def anterior(con: sqlite3.Connection, matricula: str, data: str | None = None,
              excluir: tuple[str, int] | None = None) -> dict | None:
     """Leitura de referência para uma leitura nova: a maior leitura válida com data <= `data` (sem data: todas)."""

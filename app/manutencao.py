@@ -46,19 +46,22 @@ def _calcular(plano: dict, km: int | None) -> dict:
 
 
 def listar(con: sqlite3.Connection, matricula: str | None = None) -> list[dict]:
-    sql = ("SELECT p.*, v.descricao AS viatura, v.ativa FROM manutencao_planos p "
-           "JOIN viaturas v ON v.matricula = p.matricula")
+    from . import odometro
+    # sem uma consulta por viatura: maior leitura válida de todas as viaturas de uma vez e, na mesma consulta dos
+    # planos, a maior revisão registada da viatura (o mesmo que km_atual() calcula viatura a viatura)
+    sql = ("SELECT p.*, v.descricao AS viatura, v.ativa, "
+           "MAX(p.km_ultima_revisao) OVER (PARTITION BY p.matricula) AS _km_revisao "
+           "FROM manutencao_planos p JOIN viaturas v ON v.matricula = p.matricula")
     args: list = []
     if matricula:
         sql += " WHERE p.matricula = ?"
         args.append(db.normalizar_matricula(matricula))
-    cache: dict[str, int | None] = {}
+    leituras = odometro.maior_por_viatura(con)
     itens = []
     for r in con.execute(sql, args).fetchall():
-        m = r["matricula"]
-        if m not in cache:
-            cache[m] = km_atual(con, m)
-        itens.append(_calcular(dict(r), cache[m]))
+        plano = dict(r)
+        valores = [v for v in (leituras.get(plano["matricula"]), plano.pop("_km_revisao")) if v is not None]
+        itens.append(_calcular(plano, int(max(valores)) if valores else None))
     itens.sort(key=lambda p: (p["km_restantes"], p["matricula"], p["tipo_servico"]))
     return itens
 

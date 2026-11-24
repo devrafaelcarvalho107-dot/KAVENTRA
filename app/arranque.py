@@ -76,7 +76,7 @@ def tarefa_existe() -> bool:
         r = subprocess.run(["schtasks", "/query", "/tn", NOME_TAREFA], capture_output=True, timeout=30,
                            creationflags=SEM_JANELA)
         return r.returncode == 0
-    except Exception:
+    except (OSError, subprocess.SubprocessError):  # schtasks indisponível ou sem resposta
         return False
 
 

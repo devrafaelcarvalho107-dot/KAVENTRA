@@ -1,7 +1,6 @@
 """Testes da v6.4: backups automáticos diários com rotação, evolução mensal, alertas de fim de contrato,
 vigilante, compressão de fotos e botão Duplicar (verificações estáticas do frontend)."""
 import logging
-import os
 import zipfile
 from datetime import date, timedelta
 from pathlib import Path
@@ -259,4 +258,4 @@ def test_duplicar_nao_copia_documento_nem_comprovativo():
 
 
 def test_cache_do_service_worker_v6_5():
-    assert 'CACHE = "kaventra-v6-9"' in (RAIZ / "static" / "sw.js").read_text(encoding="utf-8")
+    assert 'CACHE = "kaventra-v6-10"' in (RAIZ / "static" / "sw.js").read_text(encoding="utf-8")

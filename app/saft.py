@@ -55,10 +55,6 @@ def _filhos(el: ET.Element | None, nome: str) -> list[ET.Element]:
     return [f for f in (el if el is not None else []) if _sem_ns(f.tag) == nome]
 
 
-def _chave(m: str) -> str:
-    return re.sub(r"[^A-Z0-9]", "", str(m or "").upper())
-
-
 def gerar_hash(invoice_no: str, data: str, valor_final: float) -> str:
     base = f"saft|{(invoice_no or '').strip()}|{data}|{arred(valor_final, 2):.2f}"
     return hashlib.sha256(base.encode("utf-8")).hexdigest()[:40]
@@ -67,7 +63,7 @@ def gerar_hash(invoice_no: str, data: str, valor_final: float) -> str:
 def detetar_matricula(texto: str, conhecidas: dict[str, str]) -> str | None:
     """Procura uma matrícula no texto. Dá prioridade às matrículas da frota; senão, ao padrão genérico."""
     maiusc = (texto or "").upper()
-    compacto = _chave(maiusc)
+    compacto = db.chave_matricula(maiusc)
     for chave, mat in conhecidas.items():
         if chave and chave in compacto:
             return mat
@@ -113,7 +109,7 @@ def analisar(con: sqlite3.Connection, conteudo: bytes) -> dict:
         clientes[_texto(c, "CustomerID")] = (_texto(c, "CompanyName"), _texto(c, "CustomerTaxID"))
 
     faturas_xml = _filhos(_filho(_filho(raiz, "SourceDocuments"), "SalesInvoices"), "Invoice")
-    conhecidas = {_chave(r["matricula"]): r["matricula"] for r in con.execute(
+    conhecidas = {db.chave_matricula(r["matricula"]): r["matricula"] for r in con.execute(
         "SELECT matricula FROM viaturas WHERE matricula != ?", (db.MATRICULA_GERAL,))}
 
     resumo = {"total_xml": len(faturas_xml), "anuladas": 0, "notas_credito": 0,

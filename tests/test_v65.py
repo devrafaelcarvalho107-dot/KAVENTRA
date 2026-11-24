@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 
 from app import auth, fiscal
-from app import database as db
 
 RAIZ = Path(__file__).resolve().parent.parent
 ANO = 2026
@@ -243,4 +242,4 @@ def test_frontend_impostos_sincronizado_e_sem_restos():
     for resto in ("mudarModoImpostos", "periodosImpostos", "impostos.periodo"):
         assert resto not in html and resto not in js, resto
     assert "this.impostos.trimestre = null" in js          # o cabeçalho volta a mandar no trimestre
-    assert 'CACHE = "kaventra-v6-9"' in (RAIZ / "static" / "sw.js").read_text(encoding="utf-8")
+    assert 'CACHE = "kaventra-v6-10"' in (RAIZ / "static" / "sw.js").read_text(encoding="utf-8")

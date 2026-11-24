@@ -86,11 +86,6 @@ const TABS = [
   { id: "frota", nome: "Frota", icone: "🚛" },
   { id: "impostos", nome: "Impostos", icone: "🏛" },
 ];
-// Ids de separadores antigos (guardados no browser) → separador atual
-const TAB_LEGADO = {
-  gasoleo: "despesas", oficina: "despesas", outros_gastos: "despesas", custos_fixos: "despesas", efatura: "despesas",
-  importar: "despesas", manutencao: "frota", iuc: "frota",
-};
 const PILLS_DESPESAS = [
   { v: "todas", n: "Todas" }, { v: "gasoleo", n: "Gasóleo / AdBlue" }, { v: "oficina", n: "Oficina" },
   { v: "outros", n: "Portagens & Outros" }, { v: "fixos", n: "Custos Fixos Mensais" },
@@ -289,9 +284,24 @@ async function api(url, opcoes = {}) {
     e.corpo = corpo;
     throw e;
   }
+  if ((opcoes.method || "GET").toUpperCase() !== "GET") versaoDados++; // uma gravação torna os dados em memória antigos
   const tipo = r.headers.get("content-type") || "";
   return tipo.includes("json") ? r.json() : r.text();
 }
+
+// Dados já lidos não se pedem de novo ao trocar de separador se têm menos de FRESCO_MS e nenhuma gravação
+// (POST/PUT/PATCH/DELETE bem-sucedido) aconteceu entretanto. recarregarTudo, o período e o logout limpam tudo.
+const FRESCO_MS = 30000;
+let versaoDados = 0;
+let lidoEm = {};
+async function seDesatualizado(chave, carregar) {
+  const c = lidoEm[chave];
+  if (c && c.versao === versaoDados && Date.now() - c.t < FRESCO_MS) return;
+  const versao = versaoDados;
+  await carregar();
+  lidoEm[chave] = { t: Date.now(), versao };
+}
+function invalidarDados() { lidoEm = {}; }
 
 const json = (metodo, dados) => ({ method: metodo, headers: { "Content-Type": "application/json" }, body: JSON.stringify(dados) });
 
@@ -494,8 +504,12 @@ window.kaventra = function () {
     // pagas; não cria nem apaga registos) e motorista (só lançamento rápido e os seus registos).
     ehAdmin() { return this.sessao.perfil === "admin"; },
     ehContab() { return this.sessao.perfil === "contabilidade"; },
-    ehMotorista() { return this.sessao.perfil === "motorista"; },
     ehGestao() { return this.ehAdmin() || this.ehContab(); },
+    // Estado e-Fatura e confirmação da contabilidade (linhas e cartões de Despesas)
+    classeEfatura(r) { return ["Pedir 2ª Via", "Sem Fatura"].includes(r.estado_efatura) ? "bg-red-100 text-red-700" : "bg-green-100 text-green-800"; },
+    podeConfirmar(r) { return this.ehGestao() && (!r.confirmado_por || this.ehAdmin()); },
+    classeConfirmado(r) { return r.confirmado_por ? "bg-green-100 text-green-800" : "bg-emerald-600 text-white"; },
+    textoConfirmado(r) { return r.confirmado_por ? "✔ Confirmado" : "Confirmar"; },
     perfilTexto() {
       const nome = this.sessao.nome ? " · " + this.sessao.nome : "";
       return ({ admin: "Administrador", contabilidade: "Contabilidade", motorista: "Motorista" }[this.sessao.perfil] || "") + nome;
@@ -508,7 +522,6 @@ window.kaventra = function () {
 
     async entrarNaApp() {
       try { this.tab = localStorage.getItem("kaventra.tab") || "dashboard"; } catch (_) { /* */ }
-      this.tab = TAB_LEGADO[this.tab] || this.tab;
       if (!this.abas().some((t) => t.id === this.tab) && !(this.ehAdmin() && this.tab === "definicoes")) this.tab = this.abas()[0].id;
       try {
         this.config = await api("/api/config");
@@ -641,6 +654,7 @@ window.kaventra = function () {
 
     // Limpa tudo o que o utilizador anterior viu (evita mostrar dados dele ao próximo a entrar). A fila offline fica.
     limparEstado() {
+      invalidarDados();
       if (grafico) { try { grafico.destroy(); } catch (_) { /* */ } grafico = null; }
       if (graficoEvolucao) { try { graficoEvolucao.destroy(); } catch (_) { /* */ } graficoEvolucao = null; }
       this.dash = { kpis: {}, linhas: [], alertas: [], tesouraria: null, alertas_manutencao: [], alertas_contratos: [], evolucao: null };
@@ -732,25 +746,32 @@ window.kaventra = function () {
 
     // ------------------------------------------------ navegação e carregamentos
     async abrirTab(id) {
-      id = TAB_LEGADO[id] || id;
       if (!this.abas().some((t) => t.id === id) && !(this.ehAdmin() && id === "definicoes")) id = this.abas()[0].id;
       if (id !== this.tab) this.filtros = { matricula: "", q: "", estado: "" };
       this.tab = id;
       try { localStorage.setItem("kaventra.tab", id); } catch (_) { /* */ }
       try {
-        if (id === "dashboard") await this.carregarDashboard();
-        else if (id === "despesas") await this.carregarDespesas();
+        if (id === "dashboard") {
+          await seDesatualizado("dashboard:" + this.paramsPeriodo(), () => this.carregarDashboard());
+          this.$nextTick(() => { if (grafico) grafico.resize(); if (graficoEvolucao) graficoEvolucao.resize(); });
+        } else if (id === "despesas") await this.carregarDespesas();
         else if (id === "faturacao") await this.carregarLista();
-        else if (id === "frota") await Promise.all([this.carregarViaturas(), this.carregarIuc(), this.carregarManutencao()]);
-        else if (id === "definicoes") await Promise.all([this.carregarViaturas(), this.carregarDemoEstado()]);
-        else if (id === "meus") await this.carregarMeus();
-        else if (id === "impostos") await this.carregarImpostos();
+        else if (id === "frota") {
+          await Promise.all([seDesatualizado("viaturas", () => this.carregarViaturas()),
+            seDesatualizado("iuc:" + this.iucAno, () => this.carregarIuc()),
+            seDesatualizado("manutencao", () => this.carregarManutencao())]);
+        } else if (id === "definicoes") {
+          await Promise.all([seDesatualizado("viaturas", () => this.carregarViaturas()),
+            seDesatualizado("demo", () => this.carregarDemoEstado())]);
+        } else if (id === "meus") await this.carregarMeus();
+        else if (id === "impostos") await seDesatualizado("impostos:" + this.paramsPeriodo(), () => this.carregarImpostos());
       } catch (e) { this.erro(e); }
     },
 
-    async periodoMudou() { this.impostos.trimestre = null; await this.abrirTab(this.tab); },
+    async periodoMudou() { this.impostos.trimestre = null; invalidarDados(); await this.abrirTab(this.tab); },
 
     async recarregarTudo() {
+      invalidarDados();
       if (!this.ehGestao()) {
         await Promise.all([this.carregarViaturas(), this.carregarMeus()]);
         return;
@@ -1398,11 +1419,6 @@ window.kaventra = function () {
       if (this.categoriaFixa(r.categoria)) return { nome: "Custo fixo", classe: "bg-purple-100 text-purple-800" };
       return { nome: "Outros", classe: "bg-slate-200 text-slate-700" };
     },
-    descDespesa(r) {
-      if (r._tabela === "gasoleo") return [r.produto, r.fornecedor, r.quantidade ? r.quantidade + " L" : "", r.km ? kmPontos(r.km) + " km" : ""].filter(Boolean).join(" · ") || "Gasóleo";
-      if (r._tabela === "oficina") return [r.fornecedor, r.descricao].filter(Boolean).join(" · ");
-      return [r.categoria, r.descricao].filter(Boolean).join(" · ");
-    },
 
     // Tabelas de duas linhas (v6.3): linha principal, sublinha técnica e totais das linhas visíveis
     principalDespesa(r) {
@@ -1596,13 +1612,6 @@ window.kaventra = function () {
         this.avisar("Viatura atualizada");
         await this.recarregarTudo();
       } catch (e) { this.erro(e); }
-    },
-
-    proximoPrazo(v) {
-      const datas = this.PRAZOS.filter((p) => v[p.campo]).map((p) => ({ ...p, data: v[p.campo] }));
-      if (!datas.length) return "";
-      datas.sort((a, b) => a.data.localeCompare(b.data));
-      return `${datas[0].nome}: ${this.dataPT(datas[0].data)}`;
     },
 
     async alternarViatura(v) {
@@ -2007,10 +2016,6 @@ window.kaventra = function () {
     // ------------------------------------------------ manutenção preventiva
     async carregarManutencao() { this.manut = await api("/api/manutencao"); },
 
-    classeManut(p) {
-      return { urgente: "bg-red-100 text-red-800 border-red-500", aviso: "bg-amber-100 text-amber-900 border-amber-400" }[p.alerta]
-        || "bg-green-50 text-green-800 border-green-500";
-    },
     textoManut(p) {
       if (p.km_restantes <= 0) return `Em atraso ${fmtInt.format(-p.km_restantes)} km`;
       return `Faltam ${fmtInt.format(p.km_restantes)} km`;

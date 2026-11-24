@@ -46,10 +46,10 @@ _trinco = threading.Lock()
 
 ROTAS_PUBLICAS = {"/api/health", "/api/login", "/api/logout", "/api/sessao", "/api/auth/perfis"}
 TABELAS_MOTORISTA = {"gasoleo", "oficina", "outros_gastos"}
-GET_MOTORISTA = {"/api/config", "/api/viaturas", "/api/meus-registos", "/api/calcular-iva"}
+GET_MOTORISTA = {"/api/config", "/api/viaturas", "/api/meus-registos"}
 
 # Contabilidade: lê tudo menos estas áreas (administração) e só escreve nestas operações
-GET_BLOQUEADO_CONTABILIDADE = ("/api/utilizadores", "/api/motoristas", "/api/auditoria", "/api/backups",
+GET_BLOQUEADO_CONTABILIDADE = ("/api/utilizadores", "/api/auditoria", "/api/backups",
                                "/api/backup", "/api/demo", "/api/acesso")
 ESCRITA_CONTABILIDADE = (
     ("POST", re.compile(r"^/api/importar/extrato/(analisar|confirmar)$")),

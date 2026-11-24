@@ -3,7 +3,6 @@ import io
 import sqlite3
 from datetime import date
 
-import pytest
 from openpyxl import load_workbook
 
 from app import auth

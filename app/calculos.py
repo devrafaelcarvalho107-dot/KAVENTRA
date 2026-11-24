@@ -67,6 +67,39 @@ def completar_valores(dados: dict) -> dict:
     return out
 
 
+TAXAS_CONHECIDAS = (0.0, 6.0, 13.0, 23.0)
+
+
+def produto_combustivel(valor: str | None) -> str:
+    """'AdBlue', 'Ad Blue 10 L' -> 'AdBlue'; tudo o resto -> 'Gasóleo'."""
+    return "AdBlue" if (valor or "").strip().lower().startswith("ad") else "Gasóleo"
+
+
+def taxa_deduzida(iva: float | None, sem_iva: float | None, final: float | None) -> float:
+    """Taxa de IVA de uma linha importada. A coluna 'Iva' pode trazer a taxa (23) ou o montante (11,50);
+    o mais fiável é a relação entre S/IVA e final. Sem dados suficientes: 23 %."""
+    def ajustar(c: float) -> float | None:
+        for t in TAXAS_CONHECIDAS:
+            if abs(c - t) <= 0.5:
+                return t
+        return arred(c, 2) if 0 <= c <= 100 else None
+
+    if sem_iva and final:
+        t = ajustar((final / sem_iva - 1) * 100)
+        if t is not None:
+            return t
+    if iva is not None:
+        for t in TAXAS_CONHECIDAS:
+            if abs(iva - t) <= 0.5:
+                return t  # a coluna traz a taxa
+        base = sem_iva if sem_iva else (final - iva if final else None)
+        if base:
+            t = ajustar(iva / base * 100)  # a coluna traz o montante
+            if t is not None:
+                return t
+    return TAXA_IVA_PADRAO
+
+
 def margem(faturacao: float, resultado: float) -> float | None:
     """Margem operacional % = resultado / faturação * 100 (None se não há faturação)."""
     if not faturacao:

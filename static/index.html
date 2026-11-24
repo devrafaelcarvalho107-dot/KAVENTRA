@@ -464,7 +464,7 @@
             <template x-for="e in config[TABELAS[tab]?.estados] || []" :key="e"><option :value="e" x-text="e"></option></template>
           </select>
         </template>
-        <input x-model="filtros.q" @input.debounce.400ms="carregarLista()" type="search" placeholder="Pesquisar…"
+        <input x-model="filtros.q" @input.debounce.250ms="carregarLista()" type="search" placeholder="Pesquisar…"
                class="border rounded px-2 py-1.5 text-sm flex-1 min-w-[140px]">
       </div>
       <div x-show="TABELAS[tab]?.cobranca" class="flex flex-nowrap overflow-x-auto gap-1 mb-2 text-sm pb-1">
@@ -660,7 +660,7 @@
         <option value="">Todas as matrículas</option>
         <template x-for="v in viaturasPara('outros_gastos', true)" :key="v.matricula"><option :value="v.matricula" x-text="v.matricula"></option></template>
       </select>
-      <input x-model="filtros.q" @input.debounce.400ms="carregarDespesas()" type="search" placeholder="Pesquisar…"
+      <input x-model="filtros.q" @input.debounce.250ms="carregarDespesas()" type="search" placeholder="Pesquisar…"
              class="border rounded px-2 py-1.5 text-sm flex-1 min-w-[140px]">
     </div>
 
@@ -1047,16 +1047,16 @@
                 <td class="py-3.5 px-4 text-right num tabular-nums text-slate-600 whitespace-nowrap" x-text="eur(r.valor_final)"></td>
                 <td class="py-3.5 px-4 whitespace-nowrap">
                   <span x-show="r.estado_efatura" class="text-xs rounded-full px-2 py-0.5"
-                        :class="['Pedir 2ª Via', 'Sem Fatura'].includes(r.estado_efatura) ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-800'"
+                        :class="classeEfatura(r)"
                         x-text="r.estado_efatura"></span>
                   <span x-show="!r.estado_efatura" class="text-slate-400">—</span>
                 </td>
                 <td class="py-3.5 px-4 whitespace-nowrap text-right">
                   <button x-show="r.comprovativo_path" @click="verComprovativo(r.comprovativo_path)" class="px-2 py-1 rounded bg-blue-50 text-blue-700 text-xs">Ver Comprovativo</button>
-                  <button x-show="ehGestao() && (!r.confirmado_por || ehAdmin())" @click="alternarConfirmacao(r)" :disabled="!!ocupado['conf' + r._tabela + r.id]"
-                          class="px-2 py-1 rounded text-xs disabled:opacity-50" :class="r.confirmado_por ? 'bg-green-100 text-green-800' : 'bg-emerald-600 text-white'"
+                  <button x-show="podeConfirmar(r)" @click="alternarConfirmacao(r)" :disabled="!!ocupado['conf' + r._tabela + r.id]"
+                          class="px-2 py-1 rounded text-xs disabled:opacity-50" :class="classeConfirmado(r)"
                           :title="r.confirmado_por ? 'Retirar confirmação (só administrador)' : 'Confirmar: o motorista deixa de poder alterar'"
-                          x-text="r.confirmado_por ? '✔ Confirmado' : 'Confirmar'"></button>
+                          x-text="textoConfirmado(r)"></button>
                   <button x-show="ehAdmin()" @click="editar(r._tabela, r)" class="px-2 py-1 rounded bg-slate-200 text-xs">Editar</button>
                   <button x-show="ehAdmin()" @click="duplicar(r._tabela, r)" class="px-2 py-1 rounded bg-slate-200 text-xs" title="Novo registo com os mesmos dados e a data de hoje">Duplicar</button>
                   <button x-show="ehAdmin()" @click="apagar(r._tabela, r)" class="px-2 py-1 rounded bg-red-100 text-red-700 text-xs">Apagar</button>
@@ -1087,7 +1087,7 @@
                   <span class="inline-block rounded bg-slate-100 border border-slate-300 px-1.5 py-0.5 text-xs font-mono font-semibold" x-text="r.matricula"></span>
                   <span class="text-xs rounded-full px-2 py-0.5" :class="etiquetaDespesa(r).classe" x-text="etiquetaDespesa(r).nome"></span>
                   <span x-show="r.estado_efatura" class="text-xs rounded-full px-2 py-0.5"
-                        :class="['Pedir 2ª Via', 'Sem Fatura'].includes(r.estado_efatura) ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-800'"
+                        :class="classeEfatura(r)"
                         x-text="r.estado_efatura"></span>
                 </div>
                 <div class="font-medium mt-1.5 break-words" x-text="principalDespesa(r)"></div>
@@ -1106,9 +1106,9 @@
               IVA <span x-text="eur(ivaDespesa(r))"></span> · Total c/IVA <span x-text="eur(r.valor_final)"></span></div>
             <div class="grid grid-cols-2 gap-2 mt-2">
               <button x-show="r.comprovativo_path" @click="verComprovativo(r.comprovativo_path)" class="col-span-2 min-h-[44px] rounded-lg bg-blue-50 text-blue-700 text-sm font-medium">Ver Comprovativo</button>
-              <button x-show="ehGestao() && (!r.confirmado_por || ehAdmin())" @click="alternarConfirmacao(r)" :disabled="!!ocupado['conf' + r._tabela + r.id]"
-                      class="col-span-2 min-h-[44px] rounded-lg text-sm font-medium disabled:opacity-50" :class="r.confirmado_por ? 'bg-green-100 text-green-800' : 'bg-emerald-600 text-white'"
-                      x-text="r.confirmado_por ? '✔ Confirmado' : 'Confirmar'"></button>
+              <button x-show="podeConfirmar(r)" @click="alternarConfirmacao(r)" :disabled="!!ocupado['conf' + r._tabela + r.id]"
+                      class="col-span-2 min-h-[44px] rounded-lg text-sm font-medium disabled:opacity-50" :class="classeConfirmado(r)"
+                      x-text="textoConfirmado(r)"></button>
               <button x-show="ehAdmin()" @click="editar(r._tabela, r)" class="min-h-[44px] rounded-lg bg-slate-200 text-sm">Editar</button>
               <button x-show="ehAdmin()" @click="duplicar(r._tabela, r)" class="min-h-[44px] rounded-lg bg-slate-200 text-sm">Duplicar</button>
               <button x-show="ehAdmin()" @click="apagar(r._tabela, r)" class="min-h-[44px] rounded-lg bg-red-100 text-red-700 text-sm">Apagar</button>

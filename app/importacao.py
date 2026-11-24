@@ -1,20 +1,16 @@
-"""Importação de abastecimentos de gasóleo a partir de CSV (extrato do cartão de frota).
+"""Importação de abastecimentos de gasóleo a partir de CSV/XLSX (extrato do cartão de frota).
 
 Cabeçalho esperado (separador ';'):
 Matrícula;DATA;Produto;Km;Quantidade;Valor S/IVA;Valor Final;Iva;Pr. Base;Pr. Acordado
 """
 from __future__ import annotations
 
-import csv
-import io
 import sqlite3
-import unicodedata
 
 from . import database as db
 from . import odometro
-from .calculos import arred, completar_valores, parse_data, parse_numero
-
-TAXAS_CONHECIDAS = (0.0, 6.0, 13.0, 23.0)
+from .calculos import completar_valores, parse_data, parse_numero, produto_combustivel, taxa_deduzida
+from .leitura import chave, ler_tabela
 
 # chave normalizada do cabeçalho -> campo interno
 MAPA_COLUNAS = {
@@ -38,72 +34,12 @@ MAPA_COLUNAS = {
 }
 
 
-def _chave(texto: str) -> str:
-    s = unicodedata.normalize("NFKD", texto or "")
-    s = "".join(ch for ch in s if not unicodedata.combining(ch)).lower()
-    return "".join(ch for ch in s if ch.isalnum())
-
-
-def _descodificar(conteudo: bytes) -> str:
-    if conteudo[:2] in (b"\xff\xfe", b"\xfe\xff"):  # Excel «Unicode» (UTF-16 com BOM)
-        return conteudo.decode("utf-16")
-    for enc in ("utf-8-sig", "cp1252"):
-        try:
-            return conteudo.decode(enc)
-        except UnicodeDecodeError:
-            continue
-    return conteudo.decode("latin-1")
-
-
-def _ler_linhas(texto: str) -> list[list[str]]:
-    primeira = texto.splitlines()[0] if texto.strip() else ""
-    if ";" in primeira:
-        delim = ";"
-    else:
-        try:
-            delim = csv.Sniffer().sniff(texto[:4096], delimiters=";,\t").delimiter
-        except csv.Error:
-            delim = ";"
-    return list(csv.reader(io.StringIO(texto), delimiter=delim))
-
-
-def _produto(valor: str | None) -> str:
-    return "AdBlue" if (valor or "").strip().lower().startswith("ad") else "Gasóleo"
-
-
-def _taxa(iva: float | None, sem_iva: float | None, final: float | None) -> float:
-    """A coluna 'Iva' pode trazer a taxa (23) ou o montante (11,50)."""
-    def ajustar(c: float) -> float | None:
-        for t in TAXAS_CONHECIDAS:
-            if abs(c - t) <= 0.5:
-                return t
-        return arred(c, 2) if 0 <= c <= 100 else None
-
-    if sem_iva and final:  # o mais fiável: deduzir da relação entre valores
-        t = ajustar((final / sem_iva - 1) * 100)
-        if t is not None:
-            return t
-    if iva is not None:
-        for t in TAXAS_CONHECIDAS:
-            if abs(iva - t) <= 0.5:
-                return t  # a coluna traz a taxa
-        base = sem_iva if sem_iva else (final - iva if final else None)
-        if base:
-            t = ajustar(iva / base * 100)  # a coluna traz o montante
-            if t is not None:
-                return t
-    return 23.0
-
-
-def importar_gasoleo_csv(con: sqlite3.Connection, conteudo: bytes) -> dict:
-    texto = _descodificar(conteudo)
-    linhas = _ler_linhas(texto)
+def importar_gasoleo_csv(con: sqlite3.Connection, conteudo: bytes, nome_ficheiro: str = "") -> dict:
+    linhas = ler_tabela(conteudo, nome_ficheiro)
     resultado = {"importados": 0, "duplicados": 0, "viaturas_criadas": [], "erros": [], "avisos_km": []}
     filtro_km = odometro.FiltroImportacao(con)
-    if not linhas:
-        raise ValueError("O ficheiro está vazio")
 
-    cab = [MAPA_COLUNAS.get(_chave(c)) for c in linhas[0]]
+    cab = [MAPA_COLUNAS.get(chave(c)) for c in linhas[0]]
     obrigatorias = {"matricula", "data"}
     if not obrigatorias.issubset(cab) or not ({"valor_sem_iva", "valor_final"} & set(cab)):
         raise ValueError(
@@ -112,8 +48,6 @@ def importar_gasoleo_csv(con: sqlite3.Connection, conteudo: bytes) -> dict:
         )
 
     for n, linha in enumerate(linhas[1:], start=2):
-        if not any((c or "").strip() for c in linha):
-            continue
         try:
             bruto = {campo: linha[i].strip() for i, campo in enumerate(cab) if campo and i < len(linha)}
             m = db.normalizar_matricula(bruto.get("matricula"))
@@ -139,9 +73,9 @@ def importar_gasoleo_csv(con: sqlite3.Connection, conteudo: bytes) -> dict:
             reg = completar_valores({
                 "valor_sem_iva": sem_iva,
                 "valor_final": final,
-                "taxa_iva": _taxa(parse_numero(bruto.get("iva")), sem_iva, final),
+                "taxa_iva": taxa_deduzida(parse_numero(bruto.get("iva")), sem_iva, final),
             })
-            produto = _produto(bruto.get("produto"))
+            produto = produto_combustivel(bruto.get("produto"))
 
             dup = con.execute(
                 "SELECT 1 FROM gasoleo WHERE matricula = ? AND data = ? AND produto = ? "

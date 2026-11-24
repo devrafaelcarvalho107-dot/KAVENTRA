@@ -93,7 +93,8 @@ Revogação instantânea por `token_version`. Bloqueio após 8 falhas em 15 min.
 | 23/11/2026 | 6.5 | Separador Impostos reformulado (mensal/trimestral, prazos, origens do IVA). |
 | 23/11/2026 | 6.7 | Importação CSV/XLSX completa com destino, categoria e matrícula por linha. |
 | 23–24/11/2026 | 6.8 | e-Fatura sem duplicados, conta-quilómetros blindado, km percorridos e L/100 km por cadeia coerente. |
-| 24/11/2026 | **6.9** | Esta auditoria: km atual automático, km lidos da descrição, resumo da Faturação filtrado e correções de datas. |
+| 24/11/2026 | 6.9 | Auditoria: km atual automático, km lidos da descrição, resumo da Faturação filtrado e correções de datas. |
+| 24/11/2026 | **6.10** | Limpeza técnica sem alterar funcionalidades nem dados: leitura CSV/XLSX unificada (`leitura.py`), índices SQL, consultas N+1 removidas, cache de frescura no frontend (ver secção 6). |
 
 ---
 
@@ -144,3 +145,21 @@ Os dados existentes ficaram intactos. Estas leituras devem ser revistas à mão 
 1. Corrigir os registos indicados em 4.4 (editar no próprio KAVENTRA; a auditoria regista o antes e o depois).
 2. Configurar `KAVENTRA_BACKUP_DIR` numa pasta externa (disco USB ou OneDrive) para haver uma cópia fora do PC servidor.
 3. Antes de cada atualização que mexa na base de dados, manter a prática de copiar `dados/transportes.db` (`pre_vXX_…`).
+
+---
+
+## 6. Limpeza técnica v6.10 (24/11/2026)
+
+Regra: 100 % das funcionalidades e dos dados mantidos. Cópia prévia em `dados/backups/pre_limpeza.db`.
+Equivalência confirmada numa cópia da base real: dashboard (2025/2026, ano e meses 10/11), IVA, IRC, tributação
+autónoma e manutenção devolvem JSON **idêntico** antes e depois.
+
+| Área | Alteração |
+|---|---|
+| Duplicados | `leitura.py` passa a ser a única leitura de CSV/XLSX (antes repetida em `extratos.py` e `importacao.py`). `produto_combustivel` e `taxa_deduzida` vivem em `calculos.py`. `database.chave_matricula` substitui três cópias (`_mat_chave`, `_chave` do SAF-T). O CSV de gasóleo aceita também XLSX. |
+| Código morto | Rota `/api/calcular-iva` sem uso; referência a `/api/motoristas` em `auth.py`; `consumo_viatura`; `TAB_LEGADO` e as funções órfãs `ehMotorista`, `descDespesa`, `proximoPrazo`, `classeManut` no `app.js`; imports sem uso nos testes. A migração `motoristas` → `utilizadores` mantém-se. |
+| Exceções | O erro 500 genérico regista no logger `kaventra` com traceback (em vez de `print` + `except` silencioso); `arranque.tarefa_existe` captura só `OSError`/`SubprocessError`. |
+| Índices SQL | `INDICES_CONSULTA`: `data`, `substr(data,1,10)` e `registado_por` nas 4 tabelas de registos; `estado_efatura` (oficina, outros gastos); `estado_pagamento` (faturação); `periodo_ref` (outros gastos). Confirmado com `EXPLAIN QUERY PLAN`. |
+| N+1 | Dashboard: abastecimentos de todas as viaturas numa consulta. Frota/Manutenção: km de todas as viaturas numa consulta (`odometro.maior_por_viatura`) e janela `MAX() OVER`. Impostos: tributação autónoma numa consulta agregada. |
+| Frontend | Cache de frescura de 30 s por separador, invalidada por qualquer gravação; pesquisa com debounce de 250 ms; expressões repetidas passadas para métodos; cache da PWA `kaventra-v6-10`. |
+

@@ -22,19 +22,17 @@ ocorrência e são ambas importadas.
 """
 from __future__ import annotations
 
-import csv
 import hashlib
-import io
 import re
 import sqlite3
-import unicodedata
 from collections import Counter
-from datetime import date, datetime, time
+from datetime import datetime
 
 from . import database as db
 from . import odometro
 from .calculos import arred, completar_valores, parse_data, parse_numero
-from .importacao import _chave, _descodificar, _produto, _taxa
+from .calculos import produto_combustivel, taxa_deduzida
+from .leitura import chave as _chave, ler_tabela, sem_acentos as _sem_acentos
 
 TIPOS = {
     "via_verde": {"nome": "Via Verde / Portagens", "destino": "outros_gastos", "taxa": 23.0},
@@ -104,11 +102,6 @@ _RE_ESCRITORIO = re.compile(r"\b(escritorio|papelaria|staples|edp|endesa|softwar
 _RE_IMPOSTOS = re.compile(r"\b(impostos?|iuc|taxas?|imposto de selo|financas|autoridade tributaria|coimas?)\b")
 
 
-def _sem_acentos(txt) -> str:
-    n = unicodedata.normalize("NFKD", str(txt or ""))
-    return "".join(c for c in n if not unicodedata.combining(c)).lower()
-
-
 def eh_combustivel(emitente: str) -> bool:
     """Posto/marca de combustível pelo nome do emitente (marcas e palavras-chave; sem acentos nem maiúsculas)."""
     t = _sem_acentos(emitente)
@@ -171,45 +164,6 @@ def campos_para(destino: str, tipo: str | None = None) -> list[dict]:
 
 
 # ---------------------------------------------------------------- leitura do ficheiro
-def _celula(v) -> str:
-    if v is None:
-        return ""
-    if isinstance(v, datetime):
-        return v.strftime("%Y-%m-%d %H:%M:%S") if (v.hour or v.minute or v.second) else v.date().isoformat()
-    if isinstance(v, date):
-        return v.isoformat()
-    if isinstance(v, time):
-        return v.strftime("%H:%M:%S")
-    if isinstance(v, float) and v.is_integer() and abs(v) < 1e15:
-        return str(int(v))
-    return str(v).strip()
-
-
-def ler_tabela(conteudo: bytes, nome_ficheiro: str = "") -> list[list[str]]:
-    if not conteudo:
-        raise ValueError("O ficheiro está vazio")
-    if nome_ficheiro.lower().endswith((".xlsx", ".xlsm")) or conteudo[:2] == b"PK":
-        from openpyxl import load_workbook
-
-        try:
-            wb = load_workbook(io.BytesIO(conteudo), read_only=True, data_only=True)
-        except Exception as exc:  # noqa: BLE001
-            raise ValueError(f"Não foi possível ler o Excel: {exc}") from None
-        ws = wb.active
-        linhas = [[_celula(v) for v in row] for row in ws.iter_rows(values_only=True)]
-        wb.close()
-    else:
-        texto = _descodificar(conteudo)
-        primeiras = [ln for ln in texto.splitlines()[:15] if ln.strip()]
-        contagem = {d: sum(ln.count(d) for ln in primeiras) for d in (";", ",", "\t")}
-        delim = max(contagem, key=contagem.get) if any(contagem.values()) else ";"
-        linhas = [[c.strip() for c in row] for row in csv.reader(io.StringIO(texto), delimiter=delim)]
-    linhas = [ln for ln in linhas if any(c for c in ln)]
-    if not linhas:
-        raise ValueError("O ficheiro não tem linhas")
-    return linhas
-
-
 def _sugerir(cabecalho: list[str], destino: str) -> dict[str, int]:
     """Campo -> coluna pelo cabeçalho (sem acentos nem maiúsculas). Os sinónimos têm prioridade pela ordem em
     CAMPOS (ex.: «Valor Final» ou «Liquid Value» ganham a «Valor»/«Value»); primeiro por igualdade, depois por
@@ -242,12 +196,8 @@ def _linha_cabecalho(linhas: list[list[str]], destino: str) -> int:
 
 
 # ---------------------------------------------------------------- normalização
-def _mat_chave(m: str) -> str:
-    return re.sub(r"[^A-Z0-9]", "", str(m or "").upper())
-
-
 def gerar_hash(tipo: str, matricula: str, data: str, valor_final: float, referencia: str) -> str:
-    base = f"{tipo}|{_mat_chave(matricula)}|{data}|{arred(valor_final, 2):.2f}|{(referencia or '').strip()}"
+    base = f"{tipo}|{db.chave_matricula(matricula)}|{data}|{arred(valor_final, 2):.2f}|{(referencia or '').strip()}"
     return hashlib.sha256(base.encode("utf-8")).hexdigest()[:40]
 
 
@@ -305,12 +255,12 @@ def calcular_valores(bruto: dict, tem_iva_col: bool, taxa_padrao: float, ov: dic
         raise ValueError("Valor em falta")
     iva_col = parse_numero(bruto.get("iva")) if tem_iva_col else None
     if sem and fin:  # o total e o S/IVA do ficheiro são os que valem
-        taxa = _taxa(None, sem, fin)
+        taxa = taxa_deduzida(None, sem, fin)
         iva, final = arred(max(fin - sem, 0.0), 2), arred(fin, 2)
     else:
         if not sem:
             sem = None
-        taxa = _taxa(iva_col, sem, fin) if (iva_col is not None or (sem and fin)) else taxa_padrao
+        taxa = taxa_deduzida(iva_col, sem, fin) if (iva_col is not None or (sem and fin)) else taxa_padrao
         montante = iva_col is not None and abs(iva_col - taxa) > 0.5  # a coluna IVA traz o montante
         if sem is None and fin is not None and montante:
             sem = arred(fin - abs(iva_col), 2)
@@ -332,7 +282,7 @@ def calcular_valores(bruto: dict, tem_iva_col: bool, taxa_padrao: float, ov: dic
             novo_iva = arred(novo_sem * taxa / 100, 2)
         out.update(valor_sem_iva=arred(novo_sem, 2), valor_iva=arred(novo_iva, 2),
                    valor_final=arred(novo_sem + novo_iva, 2))
-        out["taxa_iva"] = _taxa(None, out["valor_sem_iva"], out["valor_final"]) if out["valor_sem_iva"] else taxa
+        out["taxa_iva"] = taxa_deduzida(None, out["valor_sem_iva"], out["valor_final"]) if out["valor_sem_iva"] else taxa
     return out
 
 
@@ -342,7 +292,7 @@ def _resolver_matricula(texto: str, destino: str, viaturas: dict) -> tuple[str |
     t = (texto or "").strip()
     if not t or t.upper() == db.MATRICULA_GERAL:
         return (db.MATRICULA_GERAL, "ok") if destino == "outros_gastos" else (None, "pendente")
-    m = viaturas.get(_mat_chave(t))
+    m = viaturas.get(db.chave_matricula(t))
     return (m, "ok") if m else (None, "desconhecida")
 
 
@@ -426,7 +376,7 @@ def processar(con: sqlite3.Connection, conteudo: bytes, nome_ficheiro: str, tipo
     if not ({"valor_final", "valor_sem_iva"} & set(mapa)):
         em_falta.append("Total ou Base tributável" if efatura else "Valor c/ IVA ou Valor S/IVA")
 
-    viaturas = {_mat_chave(r["matricula"]): r["matricula"] for r in con.execute(
+    viaturas = {db.chave_matricula(r["matricula"]): r["matricula"] for r in con.execute(
         "SELECT matricula FROM viaturas WHERE matricula != ?", (db.MATRICULA_GERAL,))}
     res = {"importados": 0, "importados_gasoleo": 0, "importados_oficina": 0, "importados_outros": 0,
            "duplicados": 0, "pendentes": 0, "sobrepostos": 0, "ignorados": 0, "desconhecidas": [],
@@ -495,9 +445,9 @@ def processar(con: sqlite3.Connection, conteudo: bytes, nome_ficheiro: str, tipo
                 partes.append(f"{'Doc.' if efatura else 'Ref.'} {doc}")
             descricao = " · ".join(partes)
             produto = "AdBlue" if re.search(r"adblue|ad blue", _sem_acentos(f"{prod_col} {nome} {desc_col}")) \
-                else _produto(prod_col)
+                else produto_combustivel(prod_col)
 
-            chave = (tipo, _mat_chave(bruto.get("matricula")), data0, f"{val0['valor_final']:.2f}", referencia)
+            chave = (tipo, db.chave_matricula(bruto.get("matricula")), data0, f"{val0['valor_final']:.2f}", referencia)
             vistos[chave] = vistos.get(chave, 0) + 1
             ref_hash = referencia + (f"#{vistos[chave]}" if vistos[chave] > 1 else "")
             h = gerar_hash(tipo, "" if efatura else str(bruto.get("matricula") or ""), data0,

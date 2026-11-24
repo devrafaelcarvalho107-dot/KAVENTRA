@@ -180,17 +180,16 @@ def _somas(con: sqlite3.Connection, tabela: str, ini: str, fim: str) -> dict[str
     return {r["matricula"]: r["total"] or 0.0 for r in rows}
 
 
-def _abastecimentos(con: sqlite3.Connection, matricula: str, ini: str, fim: str) -> list[dict]:
-    rows = con.execute(
-        "SELECT id, km, quantidade, data, produto FROM gasoleo "
-        "WHERE matricula = ? AND substr(data, 1, 10) BETWEEN ? AND ?",
-        (matricula, ini, fim),
-    )
-    return [dict(r) for r in rows]
-
-
-def consumo_viatura(con: sqlite3.Connection, matricula: str, ini: str, fim: str) -> float | None:
-    return consumo_medio(_abastecimentos(con, matricula, ini, fim))
+def _abastecimentos_por_viatura(con: sqlite3.Connection, ini: str, fim: str) -> dict[str, list[dict]]:
+    """Abastecimentos do período agrupados por matrícula, numa só consulta (sem uma consulta por viatura)."""
+    por_mat: dict[str, list[dict]] = {}
+    for r in con.execute(
+        "SELECT matricula, id, km, quantidade, data, produto FROM gasoleo "
+        "WHERE substr(data, 1, 10) BETWEEN ? AND ?",
+        (ini, fim),
+    ):
+        por_mat.setdefault(r["matricula"], []).append(dict(r))
+    return por_mat
 
 
 def alertas_prazos(con: sqlite3.Connection, hoje: date | None = None, dias: int = 30) -> list[dict]:
@@ -289,6 +288,7 @@ def dashboard(con: sqlite3.Connection, ano: int, mes: int | None) -> dict:
         "ORDER BY matricula = ?, matricula",
         (db.MATRICULA_GERAL,),
     ).fetchall()
+    abastecimentos = _abastecimentos_por_viatura(con, ini, fim)
     linhas = []
     for v in viaturas:
         m = v["matricula"]
@@ -296,7 +296,7 @@ def dashboard(con: sqlite3.Connection, ano: int, mes: int | None) -> dict:
         if not tem_mov and (not v["ativa"] or m == db.MATRICULA_GERAL):
             continue
         linha = resumo_matricula(fat.get(m, 0), gas.get(m, 0), ofi.get(m, 0), out.get(m, 0))
-        abast = [] if m == db.MATRICULA_GERAL else _abastecimentos(con, m, ini, fim)
+        abast = [] if m == db.MATRICULA_GERAL else abastecimentos.get(m, [])
         linha["consumo_medio"] = consumo_medio(abast) if abast else None
         linha["km_percorridos"] = km_percorridos(abast) if abast else None
         linha["custo_km"] = custo_por_km(linha["total_gastos"], linha["km_percorridos"])

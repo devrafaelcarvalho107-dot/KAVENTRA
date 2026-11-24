@@ -349,19 +349,18 @@ def tributacao_autonoma(con: sqlite3.Connection, ini: str, fim: str, taxa: float
 
     Só é aplicável se existir pelo menos uma viatura ativa deste tipo com despesas no período; caso contrário
     devolve `aplicavel: False` e a interface não mostra nada."""
-    por_viatura = []
-    for v in con.execute(
-            "SELECT matricula FROM viaturas WHERE ativa = 1 AND tipo_viatura = ? ORDER BY matricula",
-            (LIGEIRO_PASSAGEIROS,)).fetchall():
-        total = 0.0
-        for t in db.TABELAS_REGISTOS:
-            if t == "faturacao":
-                continue
-            total += con.execute(
-                f"SELECT COALESCE(SUM(valor_sem_iva), 0) FROM {t} WHERE matricula = ? AND substr(data, 1, 10) BETWEEN ? AND ?",
-                (v["matricula"], ini, fim)).fetchone()[0]
-        if total > 0:
-            por_viatura.append({"matricula": v["matricula"], "despesas": arred(total)})
+    # uma só consulta para todas as viaturas (antes: 3 consultas por viatura)
+    despesas = " UNION ALL ".join(
+        f"SELECT matricula, valor_sem_iva FROM {t} WHERE substr(data, 1, 10) BETWEEN :ini AND :fim"
+        for t in db.TABELAS_REGISTOS if t != "faturacao")
+    por_viatura = [
+        {"matricula": r["matricula"], "despesas": arred(r["total"])}
+        for r in con.execute(
+            f"SELECT v.matricula, SUM(COALESCE(d.valor_sem_iva, 0)) AS total FROM viaturas v "
+            f"JOIN ({despesas}) d ON d.matricula = v.matricula "
+            "WHERE v.ativa = 1 AND v.tipo_viatura = :tipo GROUP BY v.matricula HAVING total > 0 ORDER BY v.matricula",
+            {"ini": ini, "fim": fim, "tipo": LIGEIRO_PASSAGEIROS})
+    ]
     base = arred(sum(i["despesas"] for i in por_viatura))
     return {
         "aplicavel": bool(por_viatura),

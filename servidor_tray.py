@@ -154,7 +154,7 @@ def notificar(texto: str) -> None:
         try:
             _icone.notify(texto, "KAVENTRA")
             return
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - notificação do Windows indisponível: fica só no log
             pass
     log(texto)
 
