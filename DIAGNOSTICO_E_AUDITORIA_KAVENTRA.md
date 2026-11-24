@@ -1,0 +1,146 @@
+# Diagnóstico e Auditoria · KAVENTRA (Rafael Transportes)
+
+Data da auditoria: 24/11/2026 · Versão auditada: 6.8 → **6.9** · Regra: nenhum dado existente foi alterado ou apagado.
+
+---
+
+## 1. Estado atual do sistema
+
+| Componente | Estado | Notas |
+|---|---|---|
+| Servidor | FastAPI + uvicorn na porta 8000, lançado por `servidor_tray.py` (ícone junto ao relógio) | Sem janela (`INICIAR_KAVENTRA.vbs` → `pythonw`). Fechar o browser não para o servidor. |
+| Base de dados | SQLite `dados/transportes.db`, `journal_mode = wal` (confirmado) | 4 viaturas, 43 gasóleos, 1 oficina, 344 outros gastos, 5 faturas, 1 custo fixo, 1 plano de manutenção, 2 utilizadores, 535 linhas de auditoria. |
+| PWA offline | `static/sw.js` com cache `kaventra-v6-9`; `index.html`/`app.js` em *network-first* | Bibliotecas locais em `static/vendor/` (sem pedidos externos). Fila offline em IndexedDB com `client_uuid` (sem duplicados). |
+| Acesso externo | `tunel.py`, modo escolhido por `KAVENTRA_TUNEL` no `.env` (definido) | Tailscale Funnel ou Cloudflare Tunnel; o vigilante reinicia o túnel após 2 falhas. |
+| Arranque com o Windows | Tarefa agendada `KAVENTRA_Servidor` no estado **Ready** | Início de sessão, atraso de 10 s, `pythonw.exe` do `venv`. |
+| Backups | Diários automáticos (`auto_AAAA-MM-DD.zip`, retenção de 30 dias) + cópia externa opcional | Backup de hoje presente (`auto_2026-11-24.zip`). Também existe `pre_v68_…db` da última migração. |
+| Testes | 270 testes `pytest` (base temporária, `.env` isolado) | 100 % a passar após a v6.9. `node --check static/app.js` sem erros. |
+
+---
+
+## 2. Inventário funcional
+
+### 2.1 Separadores (administrador)
+
+1. **Resultados**: alertas unificados (prazos legais, manutenção por km, faturas vencidas, contratos a terminar), 4 KPIs S/IVA, tesouraria, tabela por matrícula (km percorridos, L/100 km, €/km), gráfico «Evolução mensal», exportação Excel e Pacote Contabilidade (.zip).
+2. **Despesas**: pills Todas | Gasóleo/AdBlue | Oficina | Portagens & Outros | Custos Fixos Mensais | Faturas em Falta. Tem filtro de matrícula, pesquisa, importação de extratos, etiqueta «⚠ Faltam dados ISP» e botão Duplicar.
+3. **Faturação**: Pendentes/Vencidas/Pagas, «Marcar como Paga», «✔ Confirmar Todos os Pagamentos» e importação SAF-T com pré-visualização. Os cartões «a receber/vencidas/recebido» seguem o filtro de matrícula (v6.9).
+4. **Frota**: cartão por viatura com o km atual e a sua origem, «Atualizar Km», prazos (Seguro/IPO/IUC/Tacógrafo), IUC do ano e planos de manutenção.
+5. **Impostos**: parâmetros fiscais, IVA mensal/trimestral, IRC + Tributação Autónoma (acumulado anual) e IUC.
+
+Definições (⚙): utilizadores e perfis, registo de auditoria, cópias de segurança e Zona de Perigo (Zerar).
+
+### 2.2 Perfis
+
+| Perfil | Pode |
+|---|---|
+| **admin** | Tudo. |
+| **contabilidade** | Consultar os 5 separadores, exportar Excel e ZIP, importar extratos e SAF-T, mudar Estado e-Fatura, marcar Paga e confirmar registos. Sem Definições nem apagar. |
+| **motorista** | Só «Os meus registos» (Gasóleo, Oficina, Outros Gastos) nas viaturas permitidas. Edita durante 24 h se o registo não estiver confirmado. Atualiza o km das suas viaturas. |
+
+Revogação instantânea por `token_version`. Bloqueio após 8 falhas em 15 min. Middleware de auditoria em todas as escritas.
+
+### 2.3 Regras fiscais
+
+- **IVA**:
+  - Liquidado − dedutível confirmado.
+  - Faturas `Pedir 2ª Via`/`Sem Fatura` ficam com o IVA retido.
+  - Gasóleo deduz 100 % (mercadorias) ou 50 % (ligeiros de passageiros).
+  - Regime mensal ou trimestral, com prazo legal no dia 20 do 2.º mês seguinte.
+- **ISP (reembolso do gasóleo profissional)**: auditoria só nos Pesados de Mercadorias. Assinala gasóleo sem km ou sem fatura.
+- **IRC**: estimativa de gestão.
+  - 15 % até 50 000 € (PME), 19 % acima, mais derrama.
+  - Reserva mensal média = reserva ÷ meses decorridos.
+- **Tributação Autónoma**: taxa (10 % por omissão) × despesas S/IVA dos ligeiros de passageiros. É devida mesmo sem lucro.
+- **IUC**: registo anual por viatura. Pago gera uma despesa isenta, que é removida se voltar a Agendado.
+
+### 2.4 Importadores
+
+| Origem | Módulo | Notas |
+|---|---|---|
+| SAF-T PT (XML) | `saft.py` | Lê `SalesInvoices`, ignora anuladas e NC e recusa DOCTYPE/ENTITY. Usa `import_hash`; sem matrícula vai para GERAL. |
+| e-Fatura (CSV/XLSX) | `extratos.py` | Classificação por texto. Deduplicação global por data + total contra tudo o que já existe (v6.8). |
+| Via Verde | `extratos.py` | Colunas por sinónimo, portagens em Outros Gastos. |
+| Cartões de combustível | `extratos.py` | Gasóleo com km. Leituras suspeitas descartadas (`FiltroImportacao`); km lidos da descrição (v6.9). |
+| CSV/XLSX genérico | `extratos.py`, `importacao.py` | Destino, categoria e matrícula por linha, valores derivados e várias codificações. |
+
+### 2.5 Backup e segurança
+
+- Backups com `sqlite3.Connection.backup()`, que é consistente com WAL. O ZIP leva a base, os comprovativos e `segredo.key`.
+- O restauro cria antes `pre_restore_…db` e preserva os utilizadores e a auditoria em uso.
+- Zerar exige a password do `.env` e a palavra `ZERAR`, e cria antes `pre_zerar_…db`.
+- `.gitignore` exclui `dados/`, `.env`, `bin/`, `venv/` e `.venv/`. O repositório GitHub é privado.
+
+---
+
+## 3. Histórico de versões
+
+| Data | Versão | Conteúdo |
+|---|---|---|
+| 20/11/2026 | 1.0 | Gestão financeira e de frota: viaturas, gasóleo, oficina, faturação, outros gastos e dashboard. |
+| 21/11/2026 | 2.0 | Servidor em segundo plano (tray), acesso seguro pela Internet, modo offline (PWA). |
+| 21/11/2026 | 2.1 | Módulo fiscal: IUC, apuramento de IVA, estimativa de IRC. |
+| 21/11/2026 | 4.0 | Custos fixos, cobranças, leitor de QR Code AT, extratos, manutenção por km e vigilante. |
+| 21/11/2026 | 4.1 | Regime de IVA por categoria nos custos fixos. |
+| 21/11/2026 | 4.2 | Os 5 separadores, arranque pelo Agendador de Tarefas e `CLAUDE.md`. |
+| 22/11/2026 | 5.0 | Blindagem técnica, pacote do contabilista, backup/restauro ZIP, SAF-T e tributação autónoma. |
+| 22/11/2026 | 5.1 | Faturas SAF-T sem viatura ficam em GERAL. |
+| 22/11/2026 | 6.0 | Utilizadores na BD, três perfis, revogação de sessões e registo de auditoria. |
+| 22/11/2026 | 6.1 / 6.1.1 | Extração seletiva de colunas, e-Fatura, confirmar todos os pagamentos e zerar o sistema (mantém GERAL). |
+| 22/11/2026 | 6.2 | Novo login, fila offline segura, validações PT e confirmação pela contabilidade. |
+| 23/11/2026 | 6.3 | Vigência dos custos fixos, tabelas redesenhadas, interface móvel e correção da câmara do QR. |
+| 23/11/2026 | 6.4 | Backups automáticos diários, evolução mensal, alertas de contratos, Duplicar e compressão de fotos. |
+| 23/11/2026 | 6.5 | Separador Impostos reformulado (mensal/trimestral, prazos, origens do IVA). |
+| 23/11/2026 | 6.7 | Importação CSV/XLSX completa com destino, categoria e matrícula por linha. |
+| 23–24/11/2026 | 6.8 | e-Fatura sem duplicados, conta-quilómetros blindado, km percorridos e L/100 km por cadeia coerente. |
+| 24/11/2026 | **6.9** | Esta auditoria: km atual automático, km lidos da descrição, resumo da Faturação filtrado e correções de datas. |
+
+---
+
+## 4. Registo da auditoria v6.9
+
+Cada entrada indica a causa, o local e a correção. Todas as correções têm testes em `tests/test_v69.py` ou nos testes atualizados.
+
+### 4.1 Erros corrigidos
+
+| # | Problema | Causa | Local | Correção |
+|---|---|---|---|---|
+| 1 | Faturas com data e hora (`2026-11-30T10:00`) ficavam fora do último dia do período no «Confirmar Todos os Pagamentos». | `data BETWEEN ? AND ?` compara texto: `'2026-11-30T10:00' > '2026-11-30'`. | `main.py` (pagar-todas) | `substr(data, 1, 10) BETWEEN`. |
+| 2 | O mesmo erro de fronteira afetava a tesouraria, as somas do dashboard, os abastecimentos por viatura e a evolução mensal. | Mesma causa. | `relatorios.py`: `tesouraria`, `_somas`, `_abastecimentos`, `evolucao_mensal` | `substr(…, 1, 10)` em todas, como já fazia `fiscal.py`. |
+| 3 | Os cartões «A receber / Vencidas / Recebido» da Faturação ignoravam o filtro de matrícula. | Usavam a tesouraria global do Dashboard. | `index.html`, `app.js` | Nova rota `GET /api/faturacao/resumo?ano=&mes=&matricula=`, carregada em paralelo com a lista (`fatResumo`). |
+| 4 | Abrir a Faturação, marcar Paga ou confirmar todos recarregava também o Dashboard inteiro. | O Dashboard era recarregado sem necessidade. | `app.js` (`abrirTab`, `marcarPaga`, `pagarTodas`) | Só recarrega a lista e o resumo filtrado. |
+| 5 | Depois de importar um extrato, a Frota, a Manutenção e os totais mostravam valores antigos até mudar de separador. | `confirmarExtrato` só recarregava os anos. | `app.js` | Chama `recarregarTudo()`. |
+| 6 | A contagem de «Faturas em Falta» não acompanhava o filtro de matrícula nas outras pills. | Só era recalculada na pill «falta». | `app.js` (`carregarDespesas`) | `carregarPendentes()` em paralelo com as listas. |
+| 7 | Os km apareciam sem separador de milhares na descrição do gasóleo (Despesas). | Concatenação direta. | `app.js` (`descDespesa`) | `kmPontos()`. |
+| 8 | A versão da API dizia 4.0.0. | Nunca foi atualizada. | `main.py` | `6.9.0`. |
+
+### 4.2 Melhorias: km atual automático
+
+| # | Melhoria | Local |
+|---|---|---|
+| 9 | Criar, editar, apagar ou sincronizar (fila offline) gasóleo/oficina recalcula `viaturas.km_atual` **na mesma transação** (`conexao()` faz um só commit). Coberto por testes. | `main.py`, `odometro.recalcular` |
+| 10 | **Km lidos da descrição.** Lê «Km: 1.704.500», «Odómetro 1704500», «1704500 kms», «KM 1 704 500» e «conta-quilómetros=812.300». Ignora distâncias («Portagem 12 km», abaixo de 1.000), valores em euros («1.704,50 km») e valores acima de 3.500.000. Só entra se o km vier vazio, se for maior do que a leitura anterior e se não for suspeito; nunca bloqueia o registo. | `odometro.km_do_texto`, `main._validar_km`, `extratos.processar` (`so_superior=True`) |
+| 11 | **Resumo das importações.** Extratos e CSV de gasóleo devolvem `odometros_atualizados` com mensagens «12-RZ-06: odómetro atualizado automaticamente para 1.704.500 km». A interface mostra-as com 🚛, e a mensagem final acrescenta «N odómetro(s) atualizado(s)». | `odometro.recalcular_todas`, `main._com_odometros`, `index.html` |
+| 12 | **Limite de salto passa de 15.000 para 25.000 km** no registo manual, igual ao das importações. Acima disso, ou acima de 3.500.000 km, pede «Confirmar mesmo esta quilometragem» (`forcar_km`). | `odometro.SALTO_MAXIMO`, `app.js` `KM_SALTO_MAXIMO` |
+| 13 | Cache da PWA `kaventra-v6-8` → `kaventra-v6-9`. | `static/sw.js` |
+
+### 4.3 Verificações sem alterações
+
+- **Totais (`<tfoot>`) e KPIs com filtros**: Despesas e Faturação somam as linhas já filtradas no servidor (período, matrícula, pesquisa, pill). Os totais acompanham sempre o que está visível.
+- **Isolamento dos testes**: o `conftest.py` usa uma base temporária e não lê o `.env` real. O ficheiro `dados/backups/transportes_2026-11-24.db` foi criado às 07:26 pelo servidor real, não pelos testes.
+- **Fiscal**: `fiscal.py` já usava `substr(data,1,10)` e a mesma fonte para os totais e os documentos (v6.5).
+
+### 4.4 Anomalias nos dados reais (só assinaladas, **não alteradas**)
+
+Os dados existentes ficaram intactos. Estas leituras devem ser revistas à mão em Despesas → Gasóleo:
+
+- **12-RZ-06**: os abastecimentos 35, 18, 53, 54 e 46 têm km incoerentes com a sequência da viatura. Os km percorridos e o L/100 km já os ignoram (cadeia coerente da v6.8).
+- **AA-35-PB**: os abastecimentos 17 e 19 parecem ter os km do 12-RZ-06 (matrícula ou km trocados). Por isso o km atual do AA-35-PB aparece como **1.710.600 km**, o que é provavelmente errado. Corrigir a matrícula ou os km desses dois registos repõe o valor certo de imediato (o recálculo é automático).
+
+---
+
+## 5. Recomendações
+
+1. Corrigir os registos indicados em 4.4 (editar no próprio KAVENTRA; a auditoria regista o antes e o depois).
+2. Configurar `KAVENTRA_BACKUP_DIR` numa pasta externa (disco USB ou OneDrive) para haver uma cópia fora do PC servidor.
+3. Antes de cada atualização que mexa na base de dados, manter a prática de copiar `dados/transportes.db` (`pre_vXX_…`).

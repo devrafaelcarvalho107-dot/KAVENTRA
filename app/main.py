@@ -78,7 +78,7 @@ async def lifespan(_app: FastAPI):
         tarefa.cancel()
 
 
-app = FastAPI(title="KAVENTRA", version="4.0.0", lifespan=lifespan)
+app = FastAPI(title="KAVENTRA", version="6.9.0", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -702,12 +702,19 @@ def _validar_km(con: sqlite3.Connection, tabela: str, reg: dict, dados: dict, at
     """Gasóleo/Oficina: leitura nova (ou alterada) comparada com a anterior; marca `km_confirmado` se forçada."""
     if tabela not in odometro.TABELAS_KM:
         return
+    excluir = (tabela, id_) if id_ is not None else None
+    if not reg.get("km") and not (atual or {}).get("km"):
+        # v6.9: sem km no formulário, aproveita uma leitura escrita na descrição («Km: 1.704.500»), só se for
+        # maior do que a anterior e não for suspeita (nunca bloqueia o registo por causa disso)
+        km_txt = odometro.km_do_texto(" ".join(str(reg.get(c) or "") for c in ("descricao", "documento_ref")))
+        ref = odometro.anterior(con, reg["matricula"], reg["data"], excluir) if km_txt else None
+        if km_txt and (ref is None or km_txt > ref["km"]) and not odometro.motivo_suspeito(km_txt, ref):
+            reg["km"] = km_txt
     mudou = atual is None or any(reg.get(c) != atual.get(c) for c in ("km", "data", "matricula"))
     if not mudou:
         return
     forcar = _forcar_km(dados)
-    odometro.validar(con, reg["matricula"], reg.get("km"), reg["data"],
-                     (tabela, id_) if id_ is not None else None, forcar)
+    odometro.validar(con, reg["matricula"], reg.get("km"), reg["data"], excluir, forcar)
     reg["km_confirmado"] = 1 if forcar and reg.get("km") else 0
 
 
@@ -898,7 +905,7 @@ def marcar_todas_pagas(request: Request, dados: dict = Body(...)):
     ini, fim = rel.periodo(ano, mes)
     matricula = db.normalizar_matricula(dados.get("matricula")) if dados.get("matricula") else None
     hoje = date.today().isoformat()
-    sql = "FROM faturacao WHERE estado_pagamento != 'Paga' AND data BETWEEN ? AND ?"
+    sql = "FROM faturacao WHERE estado_pagamento != 'Paga' AND substr(data, 1, 10) BETWEEN ? AND ?"
     args: list = [ini, fim]
     if matricula:
         sql += " AND matricula = ?"
@@ -1115,6 +1122,14 @@ def dashboard(ano: int = Query(...), mes: int | None = None):
         return {**rel.dashboard(con, ano, mes or None), "custos_fixos_gerados": gerados["criados"]}
 
 
+@app.get("/api/faturacao/resumo")
+def resumo_faturacao(ano: int = Query(...), mes: int | None = None, matricula: str | None = None):
+    """v6.9: cartões da Faturação (a receber, vencidas, recebido) com o mesmo filtro de matrícula da lista."""
+    ini, fim = rel.periodo(ano, mes or None)
+    with conexao() as con:
+        return rel.tesouraria(con, ini, fim, matricula=db.normalizar_matricula(matricula) if matricula else None)
+
+
 @app.get("/api/alertas")
 def alertas(dias: int = 30):
     with conexao() as con:
@@ -1226,8 +1241,7 @@ async def confirmar_extrato(ficheiro: UploadFile = File(...), tipo: str = Form(.
                                destino, categoria, gravar=True, atribuicoes=_mapa_json(atribuicoes))
         if r["em_falta"]:
             raise ValueError("Faltam colunas obrigatórias: " + ", ".join(r["em_falta"]))
-        odometro.recalcular_todas(con)
-        return r
+        return _com_odometros(con, r)
 
 
 # ---------------------------------------------------------------- custos fixos (só administrador)
@@ -1298,6 +1312,14 @@ def apagar_manutencao(id_: int):
     return {"ok": True}
 
 
+def _com_odometros(con: sqlite3.Connection, r: dict) -> dict:
+    """v6.9: recalcula o km atual de todas as viaturas e junta ao resumo as que subiram com a importação."""
+    r["odometros_atualizados"] = odometro.recalcular_todas(con)
+    if r["odometros_atualizados"] and r.get("mensagem"):
+        r["mensagem"] += f", {len(r['odometros_atualizados'])} odómetro(s) atualizado(s)"
+    return r
+
+
 @app.post("/api/importar/gasoleo-csv")
 async def importar_gasoleo(ficheiro: UploadFile = File(...)):
     conteudo = await ficheiro.read(MAX_UPLOAD + 1)
@@ -1305,8 +1327,7 @@ async def importar_gasoleo(ficheiro: UploadFile = File(...)):
         raise HTTPException(413, "O ficheiro excede 20 MB")
     with conexao() as con:
         r = importacao.importar_gasoleo_csv(con, conteudo)
-        odometro.recalcular_todas(con)
-        return r
+        return _com_odometros(con, r)
 
 
 # ---------------------------------------------------------------- utilizadores e auditoria (só administrador)

@@ -11,11 +11,12 @@ Nas importações (sem ninguém para confirmar) uma leitura suspeita é descarta
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 from datetime import datetime
 
 KM_MAXIMO = 3_500_000          # nenhum camião chega aqui: é quase sempre um zero a mais
-SALTO_MAXIMO = 15_000          # entre duas leituras consecutivas, no registo manual
+SALTO_MAXIMO = 25_000          # entre duas leituras consecutivas, no registo manual (v6.9: 15.000 -> 25.000)
 SALTO_MAXIMO_IMPORTACAO = 25_000  # face ao km atual, nas importações de extratos
 TABELAS_KM = ("gasoleo", "oficina")
 ORIGENS = {"gasoleo": "Gasóleo", "oficina": "Oficina", "manual": "Manual"}
@@ -33,6 +34,26 @@ class KmSuspeito(ValueError):
 
 def formatar(km) -> str:
     return f"{int(km):,}".replace(",", ".")
+
+
+# v6.9: km escritos na descrição de uma fatura («Km: 1.704.500», «Odómetro 1704500», «1704500 kms»)
+KM_MINIMO_TEXTO = 1_000  # abaixo disto é quase sempre uma distância («portagem 12 km»), não o conta-quilómetros
+_NUM = r"(\d{1,3}(?:[.  ]\d{3})+|\d+)(?![\d,])"
+_RE_KM_ANTES = re.compile(r"(?:\bkms?\b|\bquil[oó]metros\b|\bod[oó]metro\b|\bconta-?quil[oó]metros\b)\s*[:=.]?\s*"
+                          + _NUM, re.IGNORECASE)
+_RE_KM_DEPOIS = re.compile(r"(?<![\d.,])" + _NUM + r"\s*kms?\b", re.IGNORECASE)
+
+
+def km_do_texto(texto) -> int | None:
+    """Leitura do conta-quilómetros escrita num texto livre; None se não houver nenhuma plausível."""
+    if not texto:
+        return None
+    for regex in (_RE_KM_ANTES, _RE_KM_DEPOIS):
+        for m in regex.finditer(str(texto)):
+            km = int(re.sub(r"\D", "", m.group(1)))
+            if KM_MINIMO_TEXTO <= km <= KM_MAXIMO:
+                return km
+    return None
 
 
 def _leituras(con: sqlite3.Connection, matricula: str, excluir: tuple[str, int] | None = None) -> list[dict]:
@@ -101,9 +122,16 @@ def recalcular(con: sqlite3.Connection, matricula: str) -> dict:
     return {"km_atual": km, "km_atualizado_em": data, "km_origem": origem}
 
 
-def recalcular_todas(con: sqlite3.Connection) -> None:
-    for (m,) in con.execute("SELECT matricula FROM viaturas").fetchall():
-        recalcular(con, m)
+def recalcular_todas(con: sqlite3.Connection) -> list[dict]:
+    """Recalcula todas as viaturas; devolve as que subiram de km (para o resumo das importações)."""
+    subidas = []
+    for v in con.execute("SELECT matricula, COALESCE(km_atual, 0) AS km FROM viaturas").fetchall():
+        novo = recalcular(con, v["matricula"])
+        if novo["km_atual"] > v["km"]:
+            subidas.append({"matricula": v["matricula"], "km_anterior": v["km"], "km_atual": novo["km_atual"],
+                            "mensagem": f"{v['matricula']}: odómetro atualizado automaticamente para "
+                                        f"{formatar(novo['km_atual'])} km"})
+    return subidas
 
 
 def resumo(con: sqlite3.Connection, matricula: str, data: str | None = None,
@@ -135,7 +163,9 @@ class FiltroImportacao:
         self.con = con
         self.aceites: dict[str, list[dict]] = {}
 
-    def limpar(self, matricula: str, km, data: str | None) -> tuple[int | None, str | None]:
+    def limpar(self, matricula: str, km, data: str | None,
+               so_superior: bool = False) -> tuple[int | None, str | None]:
+        """`so_superior` (km tirados da descrição): só fica se for maior do que a referência, sem aviso."""
         if km is None:
             return None, None
         km = int(round(km))
@@ -145,6 +175,8 @@ class FiltroImportacao:
         if data:
             lei = [x for x in lei if (x["data"] or "") <= data[:10]]
         ref = _maior(lei)
+        if so_superior and ref and km <= ref["km"]:
+            return None, None
         if km > KM_MAXIMO or (ref and km - ref["km"] > SALTO_MAXIMO_IMPORTACAO):
             de = f" (último válido: {formatar(ref['km'])} km)" if ref else ""
             return None, f"Km ignorados: {formatar(km)} km parece não ser do conta-quilómetros{de}"

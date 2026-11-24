@@ -105,11 +105,11 @@ def test_salto_absurdo_bloqueado_sem_forcar_e_aceite_com_forcar_km(cliente):
     assert km_viatura()["km_atual"] == 7_000_000  # confirmada à força: passa a contar
 
 
-def test_salto_maior_que_15000_e_valor_acima_do_limite(cliente):
+def test_salto_maior_que_25000_e_valor_acima_do_limite(cliente):
     viatura(cliente, M1)
     assert gasoleo(cliente, 100_000, "2026-11-01").status_code == 201
-    assert gasoleo(cliente, 114_000, "2026-11-05").status_code == 201  # +14.000: normal
-    assert gasoleo(cliente, 130_000, "2026-11-06").status_code == 400  # +16.000 num só intervalo
+    assert gasoleo(cliente, 124_000, "2026-11-05").status_code == 201  # +24.000: normal (v6.9: limite 25.000)
+    assert gasoleo(cliente, 150_000, "2026-11-06").status_code == 400  # +26.000 num só intervalo
     viatura(cliente, M2)
     r = gasoleo(cliente, 3_600_000, matricula=M2)  # primeira leitura, mas acima de 3.500.000
     assert r.status_code == 400 and "3.500.000" in r.json()["detail"]
@@ -238,7 +238,7 @@ def test_motorista_atualiza_km_so_nas_viaturas_permitidas(sistema):
 
 
 def test_constantes_do_conta_quilometros():
-    assert odometro.KM_MAXIMO == 3_500_000 and odometro.SALTO_MAXIMO == 15_000
+    assert odometro.KM_MAXIMO == 3_500_000 and odometro.SALTO_MAXIMO == 25_000
     assert odometro.SALTO_MAXIMO_IMPORTACAO == 25_000
     assert odometro.formatar(1_701_000) == "1.701.000"
 

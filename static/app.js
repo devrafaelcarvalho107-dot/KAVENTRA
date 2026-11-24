@@ -392,7 +392,7 @@ function formVazio(tabela = "gasoleo") {
 
 // v6.8: limites do conta-quilómetros (iguais aos de app/odometro.py)
 const KM_MAXIMO = 3500000;
-const KM_SALTO_MAXIMO = 15000;
+const KM_SALTO_MAXIMO = 25000;
 let chaveKmRef = ""; // última leitura de referência pedida ao servidor (fora do estado reativo)
 /** 1701000 → "1.701.000" (como nas mensagens do servidor) */
 const kmPontos = (n) => String(Math.round(Number(n))).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
@@ -440,6 +440,7 @@ window.kaventra = function () {
     viaturas: [],
     dash: { kpis: {}, linhas: [], alertas: [], tesouraria: null, alertas_manutencao: [], alertas_contratos: [], evolucao: null },
     lista: { itens: [], total: 0, soma_sem_iva: 0, soma_final: 0 },
+    fatResumo: {}, // v6.9: cartões da Faturação com o filtro de matrícula da lista
     filtros: { matricula: "", q: "", estado: "" },
     pendentes: { itens: [], total: 0, valor_sem_iva: 0 },
     demo: { carregado: false, registos: 0 },
@@ -739,7 +740,7 @@ window.kaventra = function () {
       try {
         if (id === "dashboard") await this.carregarDashboard();
         else if (id === "despesas") await this.carregarDespesas();
-        else if (id === "faturacao") await Promise.all([this.carregarLista(), this.carregarDashboard()]);
+        else if (id === "faturacao") await this.carregarLista();
         else if (id === "frota") await Promise.all([this.carregarViaturas(), this.carregarIuc(), this.carregarManutencao()]);
         else if (id === "definicoes") await Promise.all([this.carregarViaturas(), this.carregarDemoEstado()]);
         else if (id === "meus") await this.carregarMeus();
@@ -831,11 +832,18 @@ window.kaventra = function () {
     async carregarLista() {
       const p = this.paramsPeriodo();
       for (const k of ["matricula", "q", "estado"]) if (this.filtros[k]) p.set(k, this.filtros[k]);
-      this.lista = await api(`/api/registos/${this.tab}?` + p);
+      const pedidos = [api(`/api/registos/${this.tab}?` + p)];
+      if (this.tab === "faturacao") {
+        const r = this.paramsPeriodo();
+        if (this.filtros.matricula) r.set("matricula", this.filtros.matricula);
+        pedidos.push(api("/api/faturacao/resumo?" + r).then((x) => (this.fatResumo = x)));
+      }
+      [this.lista] = await Promise.all(pedidos);
     },
 
-    tesouraria() {
-      const t = this.dash.tesouraria || {};
+    /** Barra/cartões de tesouraria: do Dashboard (sem argumento) ou do resumo filtrado da Faturação. */
+    tesouraria(fonte) {
+      const t = fonte || this.dash.tesouraria || {};
       const total = (t.recebido || 0) + (t.por_receber || 0) + (t.vencidas || 0);
       const pct = (v) => (total > 0 ? Math.max(0, (v || 0) / total * 100) : 0);
       return { ...t, total, p_recebido: pct(t.recebido), p_por_receber: pct(t.por_receber), p_vencidas: pct(t.vencidas) };
@@ -860,7 +868,7 @@ window.kaventra = function () {
         try {
           await api(`/api/faturacao/${r.id}/pagar`, json("POST", { data_recebimento: hojeISO() }));
           this.avisar(`Fatura ${r.num_fatura || ""} marcada como paga (${this.dataPT(hojeISO())})`);
-          await Promise.all([this.carregarLista(), this.carregarDashboard()]);
+          await this.carregarLista();
         } catch (e) { this.erro(e); }
       });
     },
@@ -875,7 +883,7 @@ window.kaventra = function () {
             ano: this.ano, mes: this.mes || null, matricula: this.filtros.matricula || null }));
           this.avisar(r.marcadas ? `${r.marcadas} fatura(s) marcada(s) como paga(s) · ${this.eur(r.valor_total)}`
                                  : "Nenhuma fatura pendente ou vencida neste período.");
-          await Promise.all([this.carregarLista(), this.carregarDashboard()]);
+          await this.carregarLista();
         } catch (e) { this.erro(e); }
       });
     },
@@ -1368,7 +1376,9 @@ window.kaventra = function () {
         outros: ["outros_gastos"], fixos: ["outros_gastos"] }[t] || ["gasoleo", "oficina", "outros_gastos"];
       const p = this.paramsPeriodo();
       for (const k of ["matricula", "q"]) if (this.filtros[k]) p.set(k, this.filtros[k]);
-      const listas = await Promise.all(tabelas.map((tb) => api(`/api/registos/${tb}?` + p)));
+      // v6.9: a contagem de «Faturas em Falta» acompanha o filtro de matrícula também nas outras pills
+      const [listas] = await Promise.all([Promise.all(tabelas.map((tb) => api(`/api/registos/${tb}?` + p))),
+        this.carregarPendentes().catch(() => {})]);
       let itens = [];
       listas.forEach((l, n) => l.itens.forEach((r) => itens.push({ ...r, _tabela: tabelas[n] })));
       if (t === "outros") itens = itens.filter((r) => !this.categoriaFixa(r.categoria));
@@ -1389,7 +1399,7 @@ window.kaventra = function () {
       return { nome: "Outros", classe: "bg-slate-200 text-slate-700" };
     },
     descDespesa(r) {
-      if (r._tabela === "gasoleo") return [r.produto, r.fornecedor, r.quantidade ? r.quantidade + " L" : "", r.km ? r.km + " km" : ""].filter(Boolean).join(" · ") || "Gasóleo";
+      if (r._tabela === "gasoleo") return [r.produto, r.fornecedor, r.quantidade ? r.quantidade + " L" : "", r.km ? kmPontos(r.km) + " km" : ""].filter(Boolean).join(" · ") || "Gasóleo";
       if (r._tabela === "oficina") return [r.fornecedor, r.descricao].filter(Boolean).join(" · ");
       return [r.categoria, r.descricao].filter(Boolean).join(" · ");
     },
@@ -2162,7 +2172,8 @@ window.kaventra = function () {
         e.analise = null;
         e.ficheiro = null;
         this.avisar(r.mensagem);
-        if (this.ehGestao()) api("/api/anos").then((a) => (this.anos = a)).catch(() => {});
+        // v6.9: km atual, alertas de manutenção e totais mudam com a importação
+        this.recarregarTudo().catch(() => {});
       } catch (err) { this.erro(err); } finally { e.aGravar = false; }
     },
 

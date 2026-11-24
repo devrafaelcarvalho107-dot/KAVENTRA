@@ -142,18 +142,21 @@ def _auditoria_isp(con: sqlite3.Connection, itens: list[dict]) -> None:
         i["isp_incompleto"] = bool(m)
 
 
-def tesouraria(con: sqlite3.Connection, ini: str, fim: str, hoje: date | None = None) -> dict:
+def tesouraria(con: sqlite3.Connection, ini: str, fim: str, hoje: date | None = None,
+               matricula: str | None = None) -> dict:
     """Recebido no período (pela data de recebimento) e o que está por receber hoje (todas as datas).
-    Valores sem IVA, como o resto do Dashboard."""
+    Valores sem IVA, como o resto do Dashboard. `matricula` (v6.9) limita a uma viatura (filtro da Faturação)."""
     hoje_s = (hoje or date.today()).isoformat()
+    filtro = " AND matricula = :m" if matricula else ""
     rec = con.execute(
         "SELECT COUNT(*) AS n, COALESCE(SUM(valor_sem_iva), 0) AS s, COALESCE(SUM(valor_final), 0) AS f "
-        "FROM faturacao WHERE estado_pagamento = 'Paga' AND COALESCE(data_recebimento, data) BETWEEN ? AND ?",
-        (ini, fim)).fetchone()
+        "FROM faturacao WHERE estado_pagamento = 'Paga' "
+        "AND substr(COALESCE(data_recebimento, data), 1, 10) BETWEEN :ini AND :fim" + filtro,
+        {"ini": ini, "fim": fim, "m": matricula}).fetchone()
     pend = con.execute(
         f"SELECT {SQL_VENCIMENTO} < :h AS vencida, COUNT(*) AS n, COALESCE(SUM(valor_sem_iva), 0) AS s, "
-        "COALESCE(SUM(valor_final), 0) AS f FROM faturacao WHERE estado_pagamento != 'Paga' GROUP BY 1",
-        {"h": hoje_s}).fetchall()
+        "COALESCE(SUM(valor_final), 0) AS f FROM faturacao WHERE estado_pagamento != 'Paga'" + filtro + " GROUP BY 1",
+        {"h": hoje_s, "m": matricula}).fetchall()
     grupos = {bool(r["vencida"]): r for r in pend}
 
     def g(chave, campo):
@@ -171,7 +174,7 @@ def tesouraria(con: sqlite3.Connection, ini: str, fim: str, hoje: date | None = 
 def _somas(con: sqlite3.Connection, tabela: str, ini: str, fim: str) -> dict[str, float]:
     rows = con.execute(
         f"SELECT matricula, SUM(valor_sem_iva) AS total FROM {tabela} "
-        "WHERE data BETWEEN ? AND ? GROUP BY matricula",
+        "WHERE substr(data, 1, 10) BETWEEN ? AND ? GROUP BY matricula",
         (ini, fim),
     )
     return {r["matricula"]: r["total"] or 0.0 for r in rows}
@@ -180,7 +183,7 @@ def _somas(con: sqlite3.Connection, tabela: str, ini: str, fim: str) -> dict[str
 def _abastecimentos(con: sqlite3.Connection, matricula: str, ini: str, fim: str) -> list[dict]:
     rows = con.execute(
         "SELECT id, km, quantidade, data, produto FROM gasoleo "
-        "WHERE matricula = ? AND data BETWEEN ? AND ?",
+        "WHERE matricula = ? AND substr(data, 1, 10) BETWEEN ? AND ?",
         (matricula, ini, fim),
     )
     return [dict(r) for r in rows]
@@ -253,7 +256,7 @@ def evolucao_mensal(con: sqlite3.Connection, ano: int) -> dict:
     def por_mes(tabela: str) -> dict[int, float]:
         rows = con.execute(
             f"SELECT CAST(substr(data, 6, 2) AS INTEGER) AS m, COALESCE(SUM(valor_sem_iva), 0) AS s "
-            f"FROM {tabela} WHERE data BETWEEN ? AND ? GROUP BY 1", (ini, fim))
+            f"FROM {tabela} WHERE substr(data, 1, 10) BETWEEN ? AND ? GROUP BY 1", (ini, fim))
         return {r["m"]: r["s"] or 0.0 for r in rows}
 
     fat = por_mes("faturacao")

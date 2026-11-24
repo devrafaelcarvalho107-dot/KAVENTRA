@@ -548,6 +548,12 @@ def processar(con: sqlite3.Connection, conteudo: bytes, nome_ficheiro: str, tipo
                        "criado_por": "admin", "criado_em": agora}
                 km, aviso_km = (filtro_km.limpar(mat, parse_numero(bruto.get("km")), data)
                                 if dest in odometro.TABELAS_KM else (None, None))
+                if dest in odometro.TABELAS_KM and not km and not aviso_km:
+                    # v6.9: sem coluna de km, aproveita «Km: 1.704.500» escrito na descrição (só se for maior)
+                    km, _ = filtro_km.limpar(mat, odometro.km_do_texto(f"{desc_col} {prod_col} {nome}"), data,
+                                             so_superior=True)
+                    if km:
+                        item["km_do_texto"] = True
                 item["km"] = km
                 if aviso_km:
                     item.update(aviso_km=aviso_km, mensagem=aviso_km)

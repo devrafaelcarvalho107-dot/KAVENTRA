@@ -22,7 +22,7 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
 - **Frontend:** `static/` PWA mobile-first sem build (Alpine.js 3, Tailwind, Chart.js, jsQR). `index.html`,
   `app.js`, `sw.js`. **Bibliotecas locais em `static/vendor/`** (`alpine.min.js`, `tailwindcss.js`,
   `chart.umd.min.js`, `jsQR.js`): a app não faz nenhum pedido externo e funciona offline. Ao mudar ficheiros
-  estáticos subir a versão da cache em `sw.js` (`kaventra-vX-Y`, atual `kaventra-v6-8`); o `sw.js` guarda também `vendor/` e serve `index.html`/`app.js`/navegações em
+  estáticos subir a versão da cache em `sw.js` (`kaventra-vX-Y`, atual `kaventra-v6-9`); o `sw.js` guarda também `vendor/` e serve `index.html`/`app.js`/navegações em
   **network-first** (`no-store`) com cache só como recurso offline.
 - **Separadores (administrador), exatamente 5** (barra superior no PC, barra inferior no telemóvel):
   1. **Resultados** (`dashboard`): alertas unificados recolhíveis (prazos legais, manutenção por km, faturas
@@ -209,7 +209,7 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
     `manutencao.km_atual` usa o mesmo cálculo em direto (mais o maior `km_ultima_revisao` dos planos).
   - **Validação anti-erro (registo e edição):** compara com a maior leitura válida com data ≤ à do registo (o próprio registo
     em edição não conta; editar sem mudar km/data/matrícula não valida). Inferior → 400 «Quilometragem (X km) inferior ao último
-    registo válido (Y km).»; salto > `SALTO_MAXIMO` 15.000 → 400 «Salto suspeito de quilometragem: de Y km para X km (+D km).
+    registo válido (Y km).»; salto > `SALTO_MAXIMO` 25.000 (v6.9; era 15.000) → 400 «Salto suspeito de quilometragem: de Y km para X km (+D km).
     Confirma se digitaste um zero a mais.»; > 3.500.000 → 400 «Quilometragem irrealista…». A resposta traz `km_suspeito: true`,
     `km` e `anterior`. `forcar_km=true` grava na mesma (`km_confirmado = 1`).
   - **Rotas:** `GET /api/viaturas/{matricula}/km?data=&tabela=&id=` (km atual + leitura `anterior`) e `PATCH /api/viaturas/{matricula}/km`
@@ -224,6 +224,19 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
     seguidas; zeros a mais, km de outro camião e recuos ficam de fora (o €/km também).
   - **Interface:** no modal Gasóleo/Oficina «Último registo conhecido: X km», diferença em direto, alerta vermelho e caixa
     «Confirmar mesmo esta quilometragem» (sem ela não grava); km formatados com pontos (`kmPontos`).
+- **Km atual automático (v6.9, `odometro.py`, `main.py`, `extratos.py`):**
+  - Criar/editar/apagar/sincronizar gasóleo ou oficina recalcula `viaturas.km_atual` na mesma transação (`conexao()`).
+  - **Km da descrição** (`odometro.km_do_texto`): sem km no registo, lê «Km: 1.704.500», «Odómetro 1704500», «1704500 kms»
+    (1.000–3.500.000; ignora «12 km» e «1.704,50 km») de `descricao`/`documento_ref`; só aplica se for maior do que a leitura
+    anterior e não suspeito, sem nunca bloquear (`_validar_km`). Nas importações o mesmo com `FiltroImportacao.limpar(..., so_superior=True)`.
+  - `odometro.recalcular_todas` devolve as viaturas que subiram; `confirmar_extrato` e o CSV de gasóleo devolvem
+    `odometros_atualizados` (`[{matricula, km_anterior, km_atual, mensagem}]`, «12-RZ-06: odómetro atualizado automaticamente
+    para 1.704.500 km») e acrescentam «N odómetro(s) atualizado(s)» à `mensagem`; a UI mostra-as e chama `recarregarTudo()`.
+  - `SALTO_MAXIMO` = 25.000 (igual a `SALTO_MAXIMO_IMPORTACAO`; `KM_SALTO_MAXIMO` em `app.js`).
+- **Faturação v6.9:** `GET /api/faturacao/resumo?ano=&mes=&matricula=` (admin e contabilidade) = `relatorios.tesouraria` com
+  filtro de matrícula; os cartões da Faturação usam `tesouraria(fatResumo)` e deixam de recarregar o Dashboard. Filtros de
+  período em `relatorios.py` e pagar-todas usam `substr(data, 1, 10) BETWEEN` (datas com hora no último dia contam).
+- **Auditoria:** `DIAGNOSTICO_E_AUDITORIA_KAVENTRA.md` (raiz) tem o estado, inventário, histórico e registo de correções.
 - **Zerar sistema (`zerar.py`):** `POST /api/sistema/zerar` exige perfil admin, `KAVENTRA_RESET_PASSWORD` configurada
   no `.env` (vazia = função desativada → 403; comparação `hmac.compare_digest`) e confirmação `ZERAR`. Antes cria
   `dados/backups/pre_zerar_AAAA-MM-DD_HHMMSS.db` (`Connection.backup()`). Apaga `gasoleo, oficina, outros_gastos,
@@ -271,7 +284,7 @@ browser (PC) e telemóvel (PWA). Interface e mensagens em português europeu.
 
 Instalação inicial: `INSTALAR.bat`. Configuração local: `.env` (modelo em `.env.example`).
 Testes em `tests/` (`test_api`, `test_base_dados`, `test_calculos`, `test_fiscal`, `test_v2`, `test_v4`, `test_v42`,
-`test_v5`, `test_v6`, `test_v61`, `test_v62`, `test_v63`, `test_v64`, `test_v65`, `test_v67`, `test_v68` — e-Fatura e conta-quilómetros). Antes de commits que mexam em `static/app.js`: `node --check static/app.js` (nunca escrever `\n` dentro
+`test_v5`, `test_v6`, `test_v61`, `test_v62`, `test_v63`, `test_v64`, `test_v65`, `test_v67`, `test_v68` — e-Fatura e conta-quilómetros, `test_v69` — km automático e resumo da Faturação). Antes de commits que mexam em `static/app.js`: `node --check static/app.js` (nunca escrever `\n` dentro
 de heredocs do shell; usar o editor de ficheiros).
 
 ## Convenções

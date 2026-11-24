@@ -530,18 +530,18 @@
       <div x-show="tab === 'faturacao'" class="grid grid-cols-3 gap-2 mb-3">
         <div class="bg-white rounded-xl shadow p-3 border-l-4 border-blue-500">
           <div class="text-xs text-slate-500">A receber (dentro do prazo)</div>
-          <div class="font-bold num" x-text="eur(tesouraria().por_receber)"></div>
-          <div class="text-[11px] text-slate-500 num" x-text="(tesouraria().n_por_receber || 0) + ' fatura(s) · ' + eur(tesouraria().por_receber_final) + ' c/IVA'"></div>
+          <div class="font-bold num" x-text="eur(tesouraria(fatResumo).por_receber)"></div>
+          <div class="text-[11px] text-slate-500 num" x-text="(tesouraria(fatResumo).n_por_receber || 0) + ' fatura(s) · ' + eur(tesouraria(fatResumo).por_receber_final) + ' c/IVA'"></div>
         </div>
         <div class="bg-white rounded-xl shadow p-3 border-l-4 border-red-500">
           <div class="text-xs text-slate-500">Vencidas</div>
-          <div class="font-bold num text-red-700" x-text="eur(tesouraria().vencidas)"></div>
-          <div class="text-[11px] text-slate-500 num" x-text="(tesouraria().n_vencidas || 0) + ' fatura(s) · ' + eur(tesouraria().vencidas_final) + ' c/IVA'"></div>
+          <div class="font-bold num text-red-700" x-text="eur(tesouraria(fatResumo).vencidas)"></div>
+          <div class="text-[11px] text-slate-500 num" x-text="(tesouraria(fatResumo).n_vencidas || 0) + ' fatura(s) · ' + eur(tesouraria(fatResumo).vencidas_final) + ' c/IVA'"></div>
         </div>
         <div class="bg-white rounded-xl shadow p-3 border-l-4 border-green-500">
           <div class="text-xs text-slate-500">Recebido no período</div>
-          <div class="font-bold num text-green-700" x-text="eur(tesouraria().recebido)"></div>
-          <div class="text-[11px] text-slate-500 num" x-text="(tesouraria().n_recebidas || 0) + ' fatura(s)'"></div>
+          <div class="font-bold num text-green-700" x-text="eur(tesouraria(fatResumo).recebido)"></div>
+          <div class="text-[11px] text-slate-500 num" x-text="(tesouraria(fatResumo).n_recebidas || 0) + ' fatura(s)'"></div>
         </div>
       </div>
 
@@ -706,6 +706,7 @@
       <div class="font-semibold" x-text="extrato.resultado?.mensagem"></div>
       <div x-show="extrato.resultado?.desconhecidas?.length" class="text-amber-900 mt-1"
            x-text="'Matrículas desconhecidas (crie-as em Definições e volte a importar): ' + (extrato.resultado?.desconhecidas || []).join(', ')"></div>
+      <template x-for="o in extrato.resultado?.odometros_atualizados || []" :key="o.matricula"><div class="text-green-800" x-text="'🚛 ' + o.mensagem"></div></template>
       <template x-for="e in extrato.resultado?.erros || []" :key="e.linha"><div class="text-red-700" x-text="'Linha ' + e.linha + ': ' + e.erro"></div></template>
       <button @click="limparExtrato()" class="mt-2 underline">Importar outro ficheiro</button>
     </div>
@@ -1496,6 +1497,7 @@
         <div x-show="importacao" class="mt-2 text-sm bg-slate-50 rounded p-2">
           <div>Importados: <b x-text="importacao?.importados"></b> · Duplicados ignorados: <b x-text="importacao?.duplicados"></b></div>
           <div x-show="importacao?.viaturas_criadas?.length">Viaturas criadas: <b x-text="importacao?.viaturas_criadas?.join(', ')"></b></div>
+          <template x-for="o in importacao?.odometros_atualizados || []" :key="o.matricula"><div class="text-green-800" x-text="'🚛 ' + o.mensagem"></div></template>
           <template x-for="e in importacao?.erros || []" :key="e.linha">
             <div class="text-red-700" x-text="'Linha ' + e.linha + ': ' + e.erro"></div>
           </template>
