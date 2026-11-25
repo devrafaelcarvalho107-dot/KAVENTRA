@@ -49,6 +49,9 @@ TABELAS_MOTORISTA = {"gasoleo", "oficina", "outros_gastos"}
 GET_MOTORISTA = {"/api/config", "/api/viaturas", "/api/meus-registos", "/api/periodos-fechados",
                  "/api/motorista/painel"}
 
+# v6.14: preferências do próprio utilizador, permitidas a todos os perfis autenticados
+ROTAS_PROPRIAS = {("PATCH", "/api/utilizadores/me/interface")}
+
 # Contabilidade: lê tudo menos estas áreas (administração) e só escreve nestas operações
 GET_BLOQUEADO_CONTABILIDADE = ("/api/utilizadores", "/api/auditoria", "/api/backups",
                                "/api/backup", "/api/demo", "/api/acesso")
@@ -451,6 +454,8 @@ def contabilidade_pode(metodo: str, caminho: str) -> bool:
 
 def perfil_pode(perfil: str, metodo: str, caminho: str) -> bool:
     if perfil == "admin":
+        return True
+    if (metodo, caminho) in ROTAS_PROPRIAS and perfil in ("contabilidade", "motorista"):
         return True
     if perfil == "contabilidade":
         return contabilidade_pode(metodo, caminho)

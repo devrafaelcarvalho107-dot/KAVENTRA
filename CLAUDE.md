@@ -26,7 +26,7 @@ e telemóvel (PWA). Interface, mensagens de erro e commits em **português europ
 - **Frontend** (`static/`): PWA mobile-first sem build (Alpine.js 3, Tailwind, Chart.js, jsQR) em `index.html`, `app.js`,
   `sw.js`. Bibliotecas **locais** em `static/vendor/` (só `alpine.min.js`, `tailwindcss.js`, `chart.umd.min.js`, `jsQR.js`):
   nenhum pedido externo, funciona offline. Ao mudar ficheiros estáticos subir a cache em `sw.js` (`kaventra-vX-Y`, atual
-  **`kaventra-v6-13`**; os testes verificam o valor). `index.html`/`app.js`/navegações em network-first (`no-store`).
+  **`kaventra-v6-14`**; os testes verificam o valor). `index.html`/`app.js`/navegações em network-first (`no-store`).
 - **Cache de frescura (`app.js`):** `seDesatualizado(chave, carregar)` evita repetir pedidos ao trocar de separador
   (dashboard por período, frota, definições, impostos) durante `FRESCO_MS` (30 s). Qualquer pedido não-GET bem-sucedido
   em `api()` incrementa `versaoDados` e invalida tudo; `invalidarDados()` corre em `periodoMudou`, `recarregarTudo` e
@@ -39,7 +39,17 @@ Administrador: **exatamente 5** separadores (barra superior no PC, inferior no t
 cabeçalho, com o selo **🔒 Mês Fechado** (`#badge-mes-fechado`) quando o mês escolhido está fechado. Separador guardado
 em `localStorage` (`kaventra.tab`); id desconhecido abre o primeiro.
 
-1. **Resultados** (`dashboard`): alertas unificados recolhíveis (prazos legais, manutenção por km, faturas vencidas,
+- **Modo de interface (v6.14):** seletor «Dia a Dia | Avançado» (`#seletor-modo`, só admin/contabilidade) no cabeçalho;
+  preferência por utilizador (`utilizadores.modo_interface`, omissão `simples`; admin do `.env` em `configuracoes`
+  `modo_interface_env:<perfil>:<nome>`), lida de `/api/login`/`/api/sessao` e gravada com `mudarModo()`. O `<body>`
+  recebe `modo-simples`; CSS: `.so-avancado` escondido no Dia a Dia, `.so-simples` escondido no Avançado,
+  `.vista-tabela`/`.vista-cartoes` (Dia a Dia mostra sempre cartões). Pormenores técnicos atrás de «Ver detalhes»
+  (`verDetalhes(k)`/`alternarDetalhes(k)`, estado `abertos`, chaves `f<id>`, `d<tabela><id>`, `v<matrícula>`).
+  Ícones SVG inline com `icone(nome, classe)`.
+
+1. **Resultados** (`dashboard`): no Dia a Dia, cartão **Saldo Operacional do Mês** (`#saldo-operacional`, S/IVA),
+   faixa de alertas (`#faixa-alertas`), 4 atalhos grandes (`#atalhos-rapidos`) e **Últimos Movimentos**
+   (`#ultimos-movimentos`, modal `data-dialogo="movimento"`). No Avançado: alertas unificados recolhíveis (prazos legais, manutenção por km, faturas vencidas,
    custos fixos/contratos a terminar), 4 KPIs S/IVA, tesouraria, tabela por matrícula (L/100 km, €/km), gráficos
    (incluindo «Evolução mensal» `#grafico-evolucao`), Exportar Excel e **📦 Pacote Contabilidade (.zip)**. Cartão
    **Tesouraria real** (`#fluxo-caixa`, `fluxo_caixa` do dashboard, C/IVA): recebido/pago no período, por receber e por
@@ -52,7 +62,8 @@ em `localStorage` (`kaventra.tab`); id desconhecido abre o primeiro.
 3. **Faturação** (`faturacao`): filtros Todas | Recebidas | A Vencer | Vencidas (a API aceita também Pendentes/Pagas); cartões de resumo de `GET /api/faturacao/resumo`
    (com filtro de matrícula, sem recarregar o Dashboard); «Marcar como Paga»; **✔ Confirmar Todos os Pagamentos**;
    **Importar SAF-T (XML)** com pré-visualização (matrícula editável; sem matrícula = GERAL) e «Marcar todas como Pagas».
-4. **Frota** (`frota`): cartão por matrícula com km atual e origem («1.701.000 km · via Gasóleo em 20/11/2026»), botão
+4. **Frota** (`frota`): no Dia a Dia, resumo com «Quilómetros atuais», próxima revisão (`revisaoViatura`) e
+   etiquetas IPO/Seguro/Tacógrafo (`etiquetasViatura`); o resto em «Ver detalhes». Cartão por matrícula com km atual e origem («1.701.000 km · via Gasóleo em 20/11/2026»), botão
    **Atualizar Km** (admin), prazos (Seguro/IPO/IUC/Tacógrafo/Licença-Alvará) com estado Em dia | Expira em X dias
    (≤ 30) | Caducado há X dias (`validades`), IUC do ano (Marcar Pago + comprovativo), barras dos planos de manutenção.
 5. **Impostos** (`impostos`): no topo o cartão **Fecho do mês** (`#cartao-fecho`: 🔒 Fechar Mês / 🔓 Reabrir Mês, só
@@ -74,7 +85,10 @@ em `localStorage` (`kaventra.tab`); id desconhecido abre o primeiro.
   cartões «As minhas viaturas» (`#motorista-viaturas`: documentos e manutenção de `GET /api/motorista/painel`) e «Os
   meus últimos 10 registos» (`/api/meus-registos?limite=10`).
 - Modal único **+ Novo Registo** (Gasóleo | Oficina | Outros Gastos | Faturação; motorista sem Faturação) com «Ler QR Code
-  da Fatura (AT)» em destaque. Botão **Duplicar** em Despesas, Faturação e «meus registos» (mesmos dados, data de hoje,
+  da Fatura (AT)» em destaque. v6.14: guiado em 3 passos (1 «Camião e Data», 2 valor e campos essenciais com
+  `ajuda`, 3 «Mais opções» com os campos `extra:true` de `TABELAS`, `camposForm(extra)`), botão «← Voltar», resumo
+  `#resumo-registo` (`resumoRegisto()`, `x-html` só com texto passado por `escHtml`), «Guardar Registo» e aviso verde
+  «Registo guardado com sucesso» (4 s). Botão **Duplicar** em Despesas, Faturação e «meus registos» (mesmos dados, data de hoje,
   sem nº de documento nem comprovativo; faturação volta a Pendente).
 - Tabelas com vista de secretária (`hidden md:table`, `<tfoot>` com totais) e cartões no telemóvel (`md:hidden`, botões
   44 px); modais em *bottom-sheet* abaixo de 640 px. `comprimirImagem` reduz fotos a 1600 px/JPEG 0,78 antes de enviar ou
@@ -98,7 +112,9 @@ em `localStorage` (`kaventra.tab`); id desconhecido abre o primeiro.
 
 - **Sessão:** `GET /api/health`, `/api/sessao`, `/api/auth/perfis` (**público**: `{auth_ativa, perfis:[{id,nome,perfil}],
   empresa:{nome,nif}}` só de ativos, nunca hashes nem `.env`), `POST /api/login` (`{password, utilizador_id?}`; sem id aceita qualquer
-  credencial, p. ex. o admin do `.env`, que não aparece na lista), `POST /api/logout`, `GET /api/acesso`, `GET /api/config` (inclui `empresa`).
+  credencial, p. ex. o admin do `.env`, que não aparece na lista), `POST /api/logout`, `GET /api/acesso`, `GET /api/config` (inclui `empresa`). `/api/login` e `/api/sessao` incluem
+  `modo_interface`; `PATCH /api/utilizadores/me/interface` `{modo_interface: simples|avancado}` (v6.14; todos os perfis,
+  `ROTAS_PROPRIAS` em `auth.py`; inválido → 400; sem sessão → 401; auditoria `MODO_INTERFACE`).
 - **Empresa (v6.13):** `GET /api/empresa`, `PUT /api/empresa` `{nome, nif, morada, alvara}` (só admin; nome obrigatório,
   NIF com dígito de controlo, limites 120/9/250/60; auditoria `EDITAR_EMPRESA`).
 - **Viaturas:** `GET|POST /api/viaturas`, `PUT|DELETE /api/viaturas/{matricula}`, `GET /api/viaturas/{matricula}/km?data=&tabela=&id=`
@@ -153,7 +169,8 @@ em `localStorage` (`kaventra.tab`); id desconhecido abre o primeiro.
   `km_atualizado_em`, `km_origem`, `km_manual`, `km_manual_em`, `km_manual_confirmado` e `km_confirmado` em
   `gasoleo`/`oficina` · `COLUNAS_V612` `data_vencimento`, `estado_pagamento` (Pago|Pendente; NULL = Pago),
   `data_pagamento` em `oficina`/`outros_gastos` e `viaturas.validade_licenca` · `COLUNAS_V613`
-  `utilizadores.anonimizado_em`.
+  `utilizadores.anonimizado_em` · `COLUNAS_V614` `utilizadores.modo_interface` (TEXT DEFAULT 'simples';
+  `MODOS_INTERFACE = ("simples", "avancado")`).
 - **Empresa (v6.13):** linhas `empresa_nome` (omissão «Rafael Transportes»), `empresa_nif`, `empresa_morada`,
   `empresa_alvara` em `configuracoes` (`EMPRESA_PADRAO`, `INSERT OR IGNORE` no arranque).
 - **`periodos_fechados` (v6.12):** `periodo` TEXT PK (AAAA-MM), `fechado_em`, `fechado_por`, `nota`. Reabrir apaga a linha
@@ -314,7 +331,7 @@ node --check static/app.js                      # obrigatório antes de commits 
 
 Instalação: `INSTALAR.bat`. Configuração: `.env` (modelo `.env.example`). Testes em `tests/` (`test_api`,
 `test_base_dados`, `test_calculos`, `test_fiscal`, `test_v2`, `test_v4`, `test_v42`, `test_v5`, `test_v6`, `test_v61` …
-`test_v69`, `test_v611`, `test_v612`, `test_v613`). Nunca escrever `\n` dentro de heredocs do shell para `app.js`; usar o editor. Estado, histórico e
+`test_v69`, `test_v611`, `test_v612`, `test_v613`, `test_v614`). Nunca escrever `\n` dentro de heredocs do shell para `app.js`; usar o editor. Estado, histórico e
 correções em `DIAGNOSTICO_E_AUDITORIA_KAVENTRA.md`.
 
 ## Convenções

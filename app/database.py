@@ -143,7 +143,11 @@ COLUNAS_V612 = {
 }
 # v6.13: RGPD — data da anonimização de um utilizador (o nome passa a «Utilizador Anonimizado #ID»)
 COLUNAS_V613 = {"utilizadores": {"anonimizado_em": "TEXT"}}
-for _d in (COLUNAS_V4, COLUNAS_V5, COLUNAS_V6, COLUNAS_V63, COLUNAS_V67, COLUNAS_V68, COLUNAS_V612, COLUNAS_V613):
+# v6.14: interface preferida de cada utilizador — 'simples' (Modo Dia a Dia) ou 'avancado' (Vista Avançada)
+COLUNAS_V614 = {"utilizadores": {"modo_interface": "TEXT DEFAULT 'simples'"}}
+MODOS_INTERFACE = ("simples", "avancado")
+for _d in (COLUNAS_V4, COLUNAS_V5, COLUNAS_V6, COLUNAS_V63, COLUNAS_V67, COLUNAS_V68, COLUNAS_V612, COLUNAS_V613,
+           COLUNAS_V614):
     for _t, _cols in _d.items():
         COLUNAS_NOVAS.setdefault(_t, {}).update(_cols)
 

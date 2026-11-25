@@ -269,7 +269,7 @@ def test_interface_v613():
     html = (RAIZ / "static" / "index.html").read_text(encoding="utf-8")
     js = (RAIZ / "static" / "app.js").read_text(encoding="utf-8")
     sw = (RAIZ / "static" / "sw.js").read_text(encoding="utf-8")
-    assert 'CACHE = "kaventra-v6-13"' in sw
+    assert 'CACHE = "kaventra-v6-14"' in sw
     for marca in ('id="nota-rgpd-login"', 'id="rodape"', 'id="cartao-empresa"', 'data-dialogo="rgpd"',
                   '@keydown.escape.window="fecharTopo()"', ":focus-visible"):
         assert marca in html, marca

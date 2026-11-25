@@ -82,7 +82,7 @@ async def lifespan(_app: FastAPI):
         tarefa.cancel()
 
 
-app = FastAPI(title="KAVENTRA", version="6.13.0", lifespan=lifespan)
+app = FastAPI(title="KAVENTRA", version="6.14.0", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -247,12 +247,30 @@ def health():
     return {"ok": True, "app": "KAVENTRA"}
 
 
+def _chave_modo_env(quem: dict) -> str:
+    """Utilizadores do .env (sem linha em `utilizadores`): a preferência fica em `configuracoes`."""
+    return f"modo_interface_env:{quem['perfil']}:{quem['nome']}"
+
+
+def _modo_interface(con: sqlite3.Connection, quem: dict) -> str:
+    """Interface preferida (v6.14): 'simples' (Modo Dia a Dia, por omissão) ou 'avancado'."""
+    if quem.get("id"):
+        row = con.execute("SELECT modo_interface FROM utilizadores WHERE id = ?", (quem["id"],)).fetchone()
+        valor = row["modo_interface"] if row else None
+    else:
+        row = con.execute("SELECT valor FROM configuracoes WHERE chave = ?", (_chave_modo_env(quem),)).fetchone()
+        valor = row["valor"] if row else None
+    return valor if valor in db.MODOS_INTERFACE else "simples"
+
+
 @app.get("/api/sessao")
 def sessao(request: Request):
     quem = auth.sessao_completa_do_pedido(request)
     resposta = {"auth_ativa": auth.ativa(), "perfil": quem["perfil"] if quem else None}
     if quem:
         resposta["nome"] = quem["nome"]
+        with conexao() as con:
+            resposta["modo_interface"] = _modo_interface(con, quem)
         if quem["perfil"] == "motorista":
             resposta["viaturas_permitidas"] = quem["viaturas"]
     return resposta
@@ -278,7 +296,9 @@ def login(request: Request, dados: dict = Body(...)):
     """Corpo: {password, utilizador_id?}. Com `utilizador_id` valida só esse utilizador (escolhido no ecrã de login);
     sem ele aceita qualquer credencial (recurso, ex. administrador do .env)."""
     if not auth.ativa():
-        return {"perfil": "admin", "nome": auth.NOME_ADMIN, "auth_ativa": False}
+        with conexao() as con:
+            modo = _modo_interface(con, auth.sessao_completa_do_pedido(request))
+        return {"perfil": "admin", "nome": auth.NOME_ADMIN, "auth_ativa": False, "modo_interface": modo}
     origem = auth.origem_pedido(request)
     espera = auth.segundos_bloqueado(origem)
     if espera:
@@ -291,7 +311,10 @@ def login(request: Request, dados: dict = Body(...)):
         if espera:
             return _bloqueado(espera)
         raise HTTPException(401, "Credencial incorreta. Verifique e tente de novo.")
-    resposta = JSONResponse({"perfil": quem["perfil"], "nome": quem["nome"], "auth_ativa": True})
+    with conexao() as con:
+        modo = _modo_interface(con, quem)
+    resposta = JSONResponse({"perfil": quem["perfil"], "nome": quem["nome"], "auth_ativa": True,
+                             "modo_interface": modo})
     resposta.set_cookie(
         auth.COOKIE, auth.token_para(quem), max_age=auth.DURACAO_SESSAO, httponly=True,
         samesite="lax", secure=auth.pedido_https(request), path="/",
@@ -1549,6 +1572,27 @@ def _garantir_admin_restante(con: sqlite3.Connection, ignorar_id: int) -> None:
     if not con.execute("SELECT 1 FROM utilizadores WHERE perfil = 'admin' AND ativo = 1 AND id != ?",
                        (ignorar_id,)).fetchone():
         raise ValueError("Tem de existir pelo menos um administrador ativo")
+
+
+@app.patch("/api/utilizadores/me/interface")
+def mudar_modo_interface(request: Request, dados: dict = Body(...)):
+    """v6.14: o próprio utilizador (qualquer perfil) escolhe Modo Dia a Dia ('simples') ou Vista Avançada ('avancado')."""
+    modo = str(dados.get("modo_interface") or dados.get("modo") or "").strip().lower()
+    if modo not in db.MODOS_INTERFACE:
+        raise ValueError("Modo de interface inválido: escolha «simples» (Dia a Dia) ou «avancado» (Avançado)")
+    quem = auth.sessao_completa_do_pedido(request)
+    if not quem:
+        raise HTTPException(401, "Sessão expirada. Entre de novo.")
+    with conexao() as con:
+        antes = _modo_interface(con, quem)
+        if quem.get("id"):
+            con.execute("UPDATE utilizadores SET modo_interface = ? WHERE id = ?", (modo, quem["id"]))
+        else:
+            con.execute("INSERT INTO configuracoes (chave, valor) VALUES (?, ?) "
+                        "ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor", (_chave_modo_env(quem), modo))
+    _anotar(request, acao="MODO_INTERFACE", tabela="utilizadores", registo_id=quem.get("id"),
+            detalhes={"antes": antes, "depois": modo})
+    return {"modo_interface": modo}
 
 
 @app.get("/api/utilizadores")

@@ -19,13 +19,31 @@
     [x-cloak] { display: none !important; }
     /* v6.13: indicador de foco visível (teclado) com contraste em fundos claros e escuros */
     :focus-visible { outline: 3px solid #0f172a; outline-offset: 2px; box-shadow: 0 0 0 2px #fde047; }
-    header :focus-visible, nav :focus-visible { outline-color: #fde047; box-shadow: 0 0 0 2px #0f172a; }
+    .fundo-escuro :focus-visible { outline-color: #fde047; box-shadow: 0 0 0 2px #0f172a; }
     [data-dialogo]:focus, [data-dialogo]:focus-visible { outline: none; box-shadow: none; }
     label:has(> input[type="file"].sr-only) { position: relative; }
     label:has(> input[type="file"].sr-only:focus-visible) { outline: 3px solid #0f172a; outline-offset: 2px; box-shadow: 0 0 0 2px #fde047; }
-    body { -webkit-tap-highlight-color: transparent; }
-    .tab-ativo { background: #1e3a8a; color: #fff; }
+    body { -webkit-tap-highlight-color: transparent; background: #f8fafc; }
+    .tab-ativo { background: #1d4ed8; color: #fff; }
     .num { font-variant-numeric: tabular-nums; }
+    .valor { font-variant-numeric: tabular-nums; letter-spacing: -0.025em; }
+    /* v6.14: modo Dia a Dia (simples) e Avançado — a mudança é instantânea, sem recarregar */
+    .modo-simples .so-avancado { display: none !important; }
+    body:not(.modo-simples) .so-simples { display: none !important; }
+    /* v6.14: no modo Dia a Dia as listagens mostram sempre cartões (também no PC) */
+    .modo-simples .vista-tabela { display: none !important; }
+    .modo-simples .vista-cartoes { display: grid !important; }
+    /* v6.14: cartões brancos com cantos de 16 px, contorno suave e sombra leve */
+    main .bg-white.rounded-xl.shadow { border-radius: 1rem; box-shadow: 0 1px 2px 0 rgb(15 23 42 / .05); }
+    main .bg-white.rounded-xl.shadow:not([class*="border-"]) { border: 1px solid rgb(226 232 240 / .8); }
+    @media (min-width: 640px) { main .bg-white.rounded-xl.shadow.p-4 { padding: 1.25rem; } }
+    /* v6.14: campos de 48 px, cantos arredondados e texto de 16 px (sem zoom automático no iPhone) */
+    main input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="hidden"]):not(table input),
+    main select:not(table select), main textarea,
+    [data-dialogo] input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="hidden"]),
+    [data-dialogo] select, [data-dialogo] textarea { min-height: 48px; font-size: 16px; border-radius: .75rem; }
+    [data-dialogo] button[type="submit"], .btn-primario { min-height: 52px; font-size: 1rem; }
+    .icone svg, svg.icone { flex-shrink: 0; }
     .pb-safe { padding-bottom: env(safe-area-inset-bottom); }
     /* v6.3: alvos de toque de 44 px no telemóvel (botões, selects e campos de texto) */
     @media (max-width: 639px) {
@@ -34,7 +52,7 @@
     }
   </style>
 </head>
-<body class="bg-slate-100 text-slate-800 min-h-screen" x-data="kaventra()" x-init="iniciar()" @keydown.escape.window="fecharTopo()">
+<body class="bg-slate-50 text-slate-800 min-h-screen" :class="{ 'modo-simples': modoSimples() }" x-data="kaventra()" x-init="iniciar()" @keydown.escape.window="fecharTopo()">
 
 <!-- Aviso no topo: registos guardados no telemóvel que aguardam novo início de sessão -->
 <div x-show="registosEmEspera()" x-cloak role="alert" style="padding-top: env(safe-area-inset-top)"
@@ -49,7 +67,7 @@
 
 <!-- ===================== LOGIN ===================== -->
 <div x-show="sessao.verificada && !sessao.perfil" x-cloak
-     class="fixed inset-0 z-[60] bg-gradient-to-b from-blue-950 to-blue-800 overflow-y-auto"
+     class="fundo-escuro fixed inset-0 z-[60] bg-gradient-to-b from-blue-950 to-blue-800 overflow-y-auto"
      style="padding-top: env(safe-area-inset-top)">
   <div class="min-h-full flex items-center justify-center p-4" :class="registosEmEspera() ? 'pt-16' : ''">
     <form @submit.prevent="entrar()" class="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6 grid gap-4" autocomplete="on">
@@ -111,7 +129,7 @@
       </div>
 
       <button :disabled="login.aEntrar || login.bloqueio > 0"
-              class="bg-orange-700 hover:bg-orange-800 disabled:opacity-50 text-white font-bold rounded-xl py-3 flex items-center justify-center gap-2">
+              class="bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white font-bold rounded-xl py-3 min-h-[52px] flex items-center justify-center gap-2">
         <svg x-show="login.aEntrar" class="animate-spin w-4 h-4" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" opacity=".3"/><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>
         <span x-text="login.aEntrar ? 'A entrar...' : (login.bloqueio > 0 ? 'Bloqueado (' + bloqueioTexto() + ')' : 'Entrar')"></span>
       </button>
@@ -129,42 +147,61 @@
   </div>
 </div>
 
-<header x-show="sessao.perfil" x-cloak class="bg-blue-900 text-white sticky top-0 z-30 shadow" style="padding-top: env(safe-area-inset-top)">
+<header x-show="sessao.perfil" x-cloak class="bg-white/90 backdrop-blur text-slate-900 sticky top-0 z-30 border-b border-slate-200" style="padding-top: env(safe-area-inset-top)">
   <div class="max-w-7xl mx-auto px-3 sm:px-4 py-2 sm:py-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-    <div class="font-black text-lg sm:text-xl tracking-widest">KAVENTRA</div>
-    <div class="text-blue-200 text-sm hidden sm:block" x-text="empresa.nome"></div>
-    <span x-show="!online" class="text-xs bg-red-600 rounded-full px-2 py-0.5">Sem ligação</span>
+    <div class="flex items-center gap-2">
+      <span class="w-8 h-8 rounded-lg bg-blue-700 text-white grid place-items-center" x-html="icone('truck', 'w-5 h-5')"></span>
+      <span class="font-black text-lg sm:text-xl tracking-widest text-slate-900">KAVENTRA</span>
+    </div>
+    <div class="text-slate-600 text-sm hidden lg:block" x-text="empresa.nome"></div>
+    <span x-show="!online" class="text-xs bg-red-600 text-white rounded-full px-2 py-0.5">Sem ligação</span>
     <span x-show="filaItens.length" @click="abrirTab(ehGestao() ? tab : 'meus')"
           class="text-xs bg-amber-400 text-amber-950 rounded-full px-2 py-0.5 cursor-pointer"
           x-text="filaItens.length + ' por sincronizar'"></span>
-    <div class="ml-auto flex flex-wrap justify-end items-center gap-2 text-sm">
-      <button x-show="ehAdmin()" @click="abrirAcesso()" aria-label="Ligar telemóvel (QR Code)" class="bg-blue-700 rounded px-2 py-1 whitespace-nowrap">📱<span class="hidden sm:inline"> Ligar Telemóvel</span></button>
-      <button x-show="ehAdmin()" @click="abrirTab('definicoes')" :class="tab === 'definicoes' ? 'bg-blue-600' : 'bg-blue-700'" aria-label="Definições"
-              class="rounded px-2 py-1 whitespace-nowrap" title="Definições, cópias de segurança e dados de exemplo">⚙<span class="hidden sm:inline"> Definições</span></button>
-      <span x-show="!ehAdmin()" class="text-blue-200 text-xs max-w-[9rem] truncate sm:max-w-none" x-text="perfilTexto()"></span>
-      <span x-show="ehAdmin()" class="sm:hidden text-blue-200 text-xs" x-text="sessao.nome || 'Admin'"></span>
-      <button x-show="sessao.auth_ativa" @click="sair()" class="bg-blue-800 rounded px-2 py-1" title="Terminar sessão">Sair</button>
+    <!-- v6.14: alternância rápida entre a vista simples (Dia a Dia) e a vista completa (Avançado) -->
+    <div x-show="ehGestao()" id="seletor-modo" role="radiogroup" aria-label="Modo de visualização"
+         class="inline-flex bg-slate-100 rounded-xl p-1 text-sm font-semibold">
+      <button type="button" role="radio" :aria-checked="modoSimples()" @click="mudarModo('simples')"
+              :class="modoSimples() ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'"
+              class="rounded-lg px-3 py-1.5 whitespace-nowrap">Dia a Dia</button>
+      <button type="button" role="radio" :aria-checked="!modoSimples()" @click="mudarModo('avancado')"
+              :class="!modoSimples() ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'"
+              class="rounded-lg px-3 py-1.5 whitespace-nowrap">Avançado</button>
+    </div>
+    <div class="ml-auto flex flex-wrap justify-end items-center gap-1 text-sm">
+      <button x-show="ehAdmin()" @click="abrirAcesso()" aria-label="Ligar telemóvel (QR Code)"
+              class="rounded-xl px-2.5 py-2 text-slate-700 hover:bg-slate-100 inline-flex items-center gap-1.5 whitespace-nowrap">
+        <span x-html="icone('smartphone')"></span><span class="hidden md:inline">Ligar Telemóvel</span></button>
+      <button x-show="ehAdmin()" @click="abrirTab('definicoes')" :class="tab === 'definicoes' ? 'bg-blue-50 text-blue-800' : 'text-slate-700 hover:bg-slate-100'" aria-label="Definições"
+              class="rounded-xl px-2.5 py-2 inline-flex items-center gap-1.5 whitespace-nowrap" title="Definições, cópias de segurança e dados de exemplo">
+        <span x-html="icone('settings')"></span><span class="hidden md:inline">Definições</span></button>
+      <span x-show="!ehAdmin()" class="text-slate-600 text-xs max-w-[9rem] truncate sm:max-w-none" x-text="perfilTexto()"></span>
+      <span x-show="ehAdmin()" class="sm:hidden text-slate-600 text-xs" x-text="sessao.nome || 'Admin'"></span>
+      <button x-show="sessao.auth_ativa" @click="sair()" aria-label="Sair (terminar sessão)"
+              class="rounded-xl px-2.5 py-2 text-slate-700 hover:bg-slate-100 inline-flex items-center gap-1.5" title="Terminar sessão">
+        <span x-html="icone('log-out')"></span><span class="hidden sm:inline">Sair</span></button>
     </div>
     <template x-if="ehGestao()">
       <div class="basis-full sm:basis-auto grid grid-cols-2 sm:flex gap-2 text-sm">
-        <select x-model.number="ano" @change="periodoMudou()" aria-label="Ano" class="bg-blue-800 rounded px-2 py-1">
+        <select x-model.number="ano" @change="periodoMudou()" aria-label="Ano" class="bg-slate-100 border border-slate-200 text-slate-900 font-semibold rounded-xl px-3 py-1.5">
           <template x-for="a in anos" :key="a"><option :value="a" x-text="a" :selected="a === ano"></option></template>
         </select>
-        <select x-model="mes" @change="periodoMudou()" aria-label="Mês" class="bg-blue-800 rounded px-2 py-1">
+        <select x-model="mes" @change="periodoMudou()" aria-label="Mês" class="bg-slate-100 border border-slate-200 text-slate-900 font-semibold rounded-xl px-3 py-1.5">
           <option value="">Ano Completo</option>
           <template x-for="(nome, i) in MESES" :key="i"><option :value="String(i + 1)" x-text="nome" :selected="String(i + 1) === mes"></option></template>
         </select>
         <span x-show="mesFechado(periodoCabecalho())" id="badge-mes-fechado"
-              class="col-span-2 sm:col-span-1 bg-amber-400 text-amber-950 font-semibold rounded px-2 py-1 text-center whitespace-nowrap"
+              class="col-span-2 sm:col-span-1 bg-amber-100 text-amber-950 border border-amber-300 font-semibold rounded-xl px-3 py-1.5 text-center whitespace-nowrap"
               title="Mês fechado para contabilidade: registos bloqueados até ser reaberto na aba Impostos">🔒 Mês Fechado</span>
       </div>
     </template>
   </div>
-  <nav x-show="ehGestao()" class="max-w-7xl mx-auto px-2 pb-2 hidden sm:flex gap-1 overflow-x-auto text-sm">
+  <nav x-show="ehGestao()" class="max-w-7xl mx-auto px-2 pb-2 hidden sm:flex gap-1 overflow-x-auto text-sm" aria-label="Separadores">
     <template x-for="t in abas()" :key="t.id">
-      <button @click="abrirTab(t.id)" :class="tab === t.id ? 'tab-ativo' : 'bg-blue-800/60 text-blue-100'"
-              class="px-3 py-1.5 rounded-full whitespace-nowrap">
-        <span x-text="t.icone + ' ' + t.nome"></span>
+      <button @click="abrirTab(t.id)" :class="tab === t.id ? 'tab-ativo' : 'text-slate-700 hover:bg-slate-100'"
+              :aria-current="tab === t.id ? 'page' : null"
+              class="px-3.5 py-2 rounded-xl whitespace-nowrap font-medium inline-flex items-center gap-2">
+        <span x-html="icone(t.svg, 'w-[18px] h-[18px]')"></span><span x-text="t.nome"></span>
         <span x-show="t.id === 'despesas' && pendentes.total" x-text="pendentes.total"
               class="ml-1 bg-red-600 text-white rounded-full px-1.5 text-xs"></span>
       </button>
@@ -198,7 +235,7 @@
     <!-- v6.12: Modo Motorista — 3 botões grandes, estado das viaturas e os últimos 10 registos -->
     <div class="max-w-xl mx-auto" id="modo-motorista">
     <div class="grid gap-3 mb-3">
-      <button @click="novo('gasoleo')" class="bg-orange-700 active:bg-orange-800 text-white rounded-2xl px-4 py-5 shadow-lg flex items-center gap-4 text-left min-h-[80px]">
+      <button @click="novo('gasoleo')" class="bg-blue-700 active:bg-blue-800 text-white rounded-2xl px-4 py-5 shadow-lg flex items-center gap-4 text-left min-h-[80px]">
         <span class="text-4xl">⛽</span><span><span class="block text-lg font-bold">Registar Abastecimento</span>
         <span class="block text-sm opacity-90">Ler QR Code ou fotografar a fatura</span></span></button>
       <button @click="novo('oficina')" class="bg-blue-900 active:bg-blue-950 text-white rounded-2xl px-4 py-5 shadow-lg flex items-center gap-4 text-left min-h-[80px]">
@@ -300,8 +337,8 @@
   <section x-show="tab === 'dashboard'" x-cloak>
     <div class="flex flex-wrap items-center gap-2 mb-3">
       <h1 class="text-lg font-bold" x-text="'Resultados · ' + periodoTexto()"></h1>
-      <span class="text-xs text-slate-600">(valores S/IVA)</span>
-      <div class="ml-auto flex flex-wrap gap-2">
+      <span class="text-xs text-slate-600 so-avancado">(valores S/IVA)</span>
+      <div class="ml-auto flex flex-wrap gap-2 so-avancado">
         <a :href="urlExcel()" class="bg-emerald-700 text-white text-sm px-3 py-1.5 rounded shadow">⬇ Exportar Excel</a>
         <a :href="urlContabilidade()" class="bg-slate-700 text-white text-sm px-3 py-1.5 rounded shadow" title="Excel do período + comprovativos organizados por categoria">📦 Pacote Contabilidade (.zip)</a>
       </div>
@@ -312,8 +349,38 @@
       <button @click="limparDemo()" class="ml-auto underline">Limpar dados de exemplo</button>
     </div>
 
+    <!-- v6.14: modo Dia a Dia — saldo operacional do mês e uma faixa discreta de alertas -->
+    <div class="so-simples grid gap-3 mb-4">
+      <div id="saldo-operacional" class="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5 sm:p-6">
+        <div class="flex items-center gap-2 text-sm font-semibold text-slate-600">
+          <span x-html="icone('wallet')"></span><span>Saldo Operacional do Mês</span></div>
+        <div class="valor text-4xl sm:text-5xl font-bold text-slate-900 mt-2" x-text="eur(dash.kpis.resultado)"></div>
+        <div class="grid grid-cols-2 gap-3 mt-4">
+          <div class="rounded-xl bg-green-50 p-3 sm:p-4">
+            <div class="flex items-center gap-1.5 text-sm font-semibold text-green-800">
+              <span x-html="icone('arrow-down-left', 'w-4 h-4')"></span><span>Entrou (Faturado)</span></div>
+            <div class="valor text-xl sm:text-2xl font-bold text-slate-900 mt-1" x-text="eur(dash.kpis.faturacao_total)"></div>
+          </div>
+          <div class="rounded-xl bg-slate-100 p-3 sm:p-4">
+            <div class="flex items-center gap-1.5 text-sm font-semibold text-slate-700">
+              <span x-html="icone('arrow-up-right', 'w-4 h-4')"></span><span>Saiu (Despesas)</span></div>
+            <div class="valor text-xl sm:text-2xl font-bold text-slate-900 mt-1" x-text="eur(dash.kpis.gastos_total)"></div>
+          </div>
+        </div>
+        <p class="text-sm text-slate-600 mt-3" x-text="'Valores sem IVA referentes a ' + periodoTexto()"></p>
+      </div>
+      <button type="button" x-show="alertasUnif().total" id="faixa-alertas" @click="alertasVer = !alertasVer" :aria-expanded="alertasVer"
+              class="w-full flex items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-left text-amber-950 min-h-[52px]">
+        <span x-html="icone('alert')"></span>
+        <span class="font-semibold" x-text="alertasUnif().total === 1 ? '1 assunto precisa de atenção' : alertasUnif().total + ' assuntos precisam de atenção'"></span>
+        <span class="text-sm hidden md:inline truncate" x-text="alertasUnif().resumo"></span>
+        <span class="ml-auto inline-flex items-center gap-1 text-sm font-semibold whitespace-nowrap">
+          <span x-text="alertasVer ? 'Esconder' : 'Ver'"></span><span x-html="icone(alertasVer ? 'chevron-down' : 'chevron-right', 'w-4 h-4')"></span></span>
+      </button>
+    </div>
+
     <!-- Painel único de alertas (recolhível): prazos legais, manutenção por km e faturas vencidas -->
-    <div x-show="alertasUnif().total" class="mb-4 bg-white rounded-xl shadow border-l-4 border-red-500">
+    <div x-show="alertasUnif().total && (!modoSimples() || alertasVer)" class="mb-4 bg-white rounded-xl shadow border-l-4 border-red-500">
       <button type="button" @click="alertasAberto = !alertasAberto" class="w-full flex flex-wrap items-center gap-2 p-3 text-left">
         <span class="font-semibold text-sm">⚠ Alertas</span>
         <span class="text-xs rounded-full bg-red-600 text-white px-2 py-0.5" x-text="alertasUnif().total"></span>
@@ -377,6 +444,51 @@
       </div>
     </div>
 
+    <!-- v6.14: ações rápidas (modo Dia a Dia) -->
+    <div x-show="atalhos().length" id="atalhos-rapidos" class="so-simples grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
+      <template x-for="a in atalhos()" :key="a.id">
+        <button type="button" @click="usarAtalho(a.id)"
+                class="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-4 sm:p-5 text-left flex flex-col gap-3 min-h-[120px] hover:border-blue-300 hover:shadow transition">
+          <span class="w-11 h-11 rounded-xl grid place-items-center" :class="a.cor" x-html="icone(a.svg, 'w-6 h-6')"></span>
+          <span class="font-semibold text-slate-900 leading-tight" x-text="a.nome"></span>
+          <span class="text-sm text-slate-600 -mt-2" x-text="a.sub"></span>
+        </button>
+      </template>
+    </div>
+
+    <!-- v6.14: últimos movimentos do período (modo Dia a Dia); tocar abre o detalhe com Editar / Apagar -->
+    <div id="ultimos-movimentos" class="so-simples bg-white rounded-2xl border border-slate-200/80 shadow-sm mb-4">
+      <div class="flex flex-wrap items-center gap-x-2 px-5 pt-5 pb-3">
+        <h2 class="font-semibold text-slate-900">Últimos Movimentos</h2>
+        <span class="text-sm text-slate-600" x-text="periodoTexto() + ' · valores sem IVA'"></span>
+        <button type="button" @click="abrirTab('despesas')" class="ml-auto text-sm font-semibold text-blue-700 inline-flex items-center gap-1 min-h-[44px]">
+          <span>Ver despesas</span><span x-html="icone('chevron-right', 'w-4 h-4')"></span></button>
+      </div>
+      <ul class="divide-y divide-slate-100 pb-2">
+        <template x-for="m in movimentos" :key="m._tabela + '-' + m.id">
+          <li>
+            <button type="button" @click="abrirMovimento(m)" class="w-full flex items-center gap-3 px-5 py-3 text-left hover:bg-slate-50 min-h-[64px]">
+              <span class="w-10 h-10 rounded-xl grid place-items-center shrink-0" :class="corMovimento(m)" x-html="icone(iconeMovimento(m))"></span>
+              <span class="min-w-0 flex-1">
+                <span class="block font-semibold text-slate-900 truncate" x-text="tituloMovimento(m)"></span>
+                <span class="flex flex-wrap items-center gap-x-2 gap-y-1 mt-0.5 text-sm text-slate-600">
+                  <span x-text="dataLegivel(m.data)"></span>
+                  <span x-show="subMovimento(m)" class="truncate max-w-[12rem]" x-text="'· ' + subMovimento(m)"></span>
+                  <span class="text-xs font-semibold rounded-full px-2 py-0.5" :class="etiquetaMovimento(m).classe" x-text="etiquetaMovimento(m).texto"></span>
+                </span>
+              </span>
+              <span class="valor font-semibold text-right whitespace-nowrap" :class="m._tabela === 'faturacao' ? 'text-green-700' : 'text-slate-900'"
+                    x-text="(m._tabela === 'faturacao' ? '+ ' : '− ') + eur(m.valor_sem_iva)"></span>
+            </button>
+          </li>
+        </template>
+      </ul>
+      <div x-show="!movimentos.length" class="px-5 pb-6 pt-2 text-center text-slate-600">
+        Ainda não há movimentos em <span x-text="periodoTexto()"></span>. Use as ações rápidas para registar o primeiro.</div>
+    </div>
+
+    <!-- Vista Avançada: tesouraria, fluxo de caixa, indicadores, tabela por matrícula e gráficos -->
+    <div class="so-avancado">
     <div x-show="dash.tesouraria" class="mb-4 bg-white rounded-xl shadow p-4">
       <div class="flex flex-wrap items-center gap-2 mb-2">
         <div class="font-semibold text-sm">💶 Tesouraria · faturas do período <span class="text-xs text-slate-600 font-normal">(S/IVA)</span></div>
@@ -535,7 +647,7 @@
       </div>
     </div>
     <div x-show="!dash.linhas.length" class="bg-white rounded-xl shadow mb-4 p-8 text-center text-slate-600"><svg class="w-10 h-10 mx-auto mb-2 text-slate-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" stroke-linejoin="round"/></svg><div class="font-medium">Sem registos neste período</div>
-  <button x-show="ehAdmin()" @click="novo()" class="mt-3 text-sm bg-orange-700 text-white px-3 py-1.5 rounded shadow min-h-[44px]">+ Novo Registo</button></div>
+  <button x-show="ehAdmin()" @click="novo()" class="mt-3 text-sm bg-blue-700 text-white px-3 py-1.5 rounded shadow min-h-[44px]">+ Novo Registo</button></div>
 
     <div class="bg-white rounded-xl shadow p-4 mb-4">
       <div class="text-sm font-semibold mb-2">Evolução mensal · <span x-text="ano"></span> <span class="text-xs text-slate-600 font-normal">(S/IVA, os 12 meses do ano)</span></div>
@@ -550,6 +662,7 @@
     <div class="bg-white rounded-xl shadow p-4">
       <div class="text-sm font-semibold mb-2">Faturação vs Gastos por matrícula</div>
       <div class="relative h-72"><canvas id="grafico"></canvas></div>
+    </div>
     </div>
   </section>
 
@@ -657,7 +770,7 @@
         Final <b x-text="eur(lista.soma_final)"></b>
       </div>
 
-      <div x-show="lista.itens.length" class="hidden md:block bg-white rounded-xl shadow overflow-x-auto">
+      <div x-show="lista.itens.length" class="vista-tabela hidden md:block bg-white rounded-xl shadow overflow-x-auto">
         <table class="hidden md:table w-full text-sm">
           <thead class="bg-slate-50 text-slate-600 text-[11px] uppercase tracking-wide border-b">
             <tr>
@@ -701,7 +814,7 @@
         </table>
       </div>
 
-      <div x-show="lista.itens.length" class="md:hidden grid gap-3">
+      <div x-show="lista.itens.length" class="vista-cartoes md:hidden grid gap-3 lg:grid-cols-2 2xl:grid-cols-3">
         <template x-for="r in lista.itens" :key="'m' + r.id">
           <div class="bg-white rounded-xl shadow p-3">
             <div class="flex items-start gap-2">
@@ -712,7 +825,7 @@
                   <span :class="classeEstado('estado_pagamento', r.estado_pagamento, r)" x-text="estadoPagamentoTexto(r)"></span>
                 </div>
                 <div class="font-medium mt-1.5 break-words" x-text="r.cliente || '—'"></div>
-                <div class="text-xs text-slate-600 mt-0.5 num break-words" x-show="r.num_fatura || r.descricao"
+                <div class="text-xs text-slate-600 mt-0.5 num break-words" x-show="(r.num_fatura || r.descricao) && verDetalhes('f' + r.id)"
                      x-text="[r.num_fatura, r.descricao].filter(Boolean).join(' · ')"></div>
                 <div class="text-xs text-slate-600 num" x-show="r.data_vencimento" x-text="'Vence em ' + dataPT(r.data_vencimento)"></div>
               </div>
@@ -721,23 +834,24 @@
                 <div class="font-bold num tabular-nums" x-text="eur(r.valor_sem_iva)"></div>
               </div>
             </div>
-            <div class="text-xs text-slate-600 num tabular-nums mt-2 pt-2 border-t">
+            <div x-show="verDetalhes('f' + r.id)" class="text-xs text-slate-600 num tabular-nums mt-2 pt-2 border-t">
               IVA <span x-text="eur(ivaDespesa(r))"></span> · Total c/IVA <span x-text="eur(r.valor_final)"></span></div>
             <div class="grid grid-cols-2 gap-2 mt-2">
               <button x-show="r.estado_pagamento !== 'Paga'" @click="marcarPaga(r)" :disabled="!!ocupado['paga' + r.id]"
                       class="col-span-2 min-h-[44px] rounded-lg bg-green-700 text-white text-sm font-medium disabled:opacity-50"
                       x-text="ocupado['paga' + r.id] ? 'A registar...' : '✓ Marcar Recebida'"></button>
-              <button x-show="ehAdmin()" @click="editar(tab, r)" class="min-h-[44px] rounded-lg bg-slate-200 text-sm">Editar</button>
-              <button x-show="ehAdmin()" @click="duplicar(tab, r)" class="min-h-[44px] rounded-lg bg-slate-200 text-sm">Duplicar</button>
-              <button x-show="ehAdmin()" @click="apagar(tab, r)" class="min-h-[44px] rounded-lg bg-red-100 text-red-700 text-sm">Apagar</button>
+              <button x-show="ehAdmin() && verDetalhes('f' + r.id)" @click="editar(tab, r)" class="min-h-[44px] rounded-lg bg-slate-200 text-sm">Editar</button>
+              <button x-show="ehAdmin() && verDetalhes('f' + r.id)" @click="duplicar(tab, r)" class="min-h-[44px] rounded-lg bg-slate-200 text-sm">Duplicar</button>
+              <button x-show="ehAdmin() && verDetalhes('f' + r.id)" @click="apagar(tab, r)" class="min-h-[44px] rounded-lg bg-red-100 text-red-700 text-sm">Apagar</button>
             </div>
+            <button type="button" @click="alternarDetalhes('f' + r.id)" :aria-expanded="!!abertos['f' + r.id]" class="so-simples w-full mt-2 min-h-[44px] rounded-lg border border-slate-200 text-sm font-medium text-blue-700 hover:bg-slate-50 inline-flex items-center justify-center gap-1"><span x-text="abertos['f' + r.id] ? 'Esconder detalhes' : 'Ver detalhes'"></span><span x-html="icone(abertos['f' + r.id] ? 'chevron-down' : 'chevron-right', 'w-4 h-4')"></span></button>
           </div>
         </template>
-        <div class="bg-slate-50 rounded-xl p-3 text-sm font-semibold num tabular-nums">
+        <div class="col-span-full bg-slate-50 rounded-xl p-3 text-sm font-semibold num tabular-nums">
           Total (linhas visíveis)<div class="text-xs font-normal text-slate-600">S/IVA <span x-text="eur(totaisLinhas(lista.itens).sem)"></span> · IVA <span x-text="eur(totaisLinhas(lista.itens).iva)"></span> · Final <span x-text="eur(totaisLinhas(lista.itens).final)"></span></div></div>
       </div>
       <div x-show="!lista.itens.length" class="bg-white rounded-xl shadow p-8 text-center text-slate-600"><svg class="w-10 h-10 mx-auto mb-2 text-slate-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" stroke-linejoin="round"/></svg><div class="font-medium">Sem registos neste período</div>
-  <button x-show="tiposPermitidos().length" @click="novo()" class="mt-3 text-sm bg-orange-700 text-white px-3 py-1.5 rounded shadow min-h-[44px]">+ Novo Registo</button></div>
+  <button x-show="tiposPermitidos().length" @click="novo()" class="mt-3 text-sm bg-blue-700 text-white px-3 py-1.5 rounded shadow min-h-[44px]">+ Novo Registo</button></div>
     </section>
   </template>
 
@@ -969,7 +1083,7 @@
                x-text="'Pré-visualização limitada às primeiras ' + extrato.analise.previsao.length + ' de ' + extrato.analise.total_linhas + ' linhas.'"></div>
           <div class="flex gap-2 mt-3">
             <button @click="confirmarExtrato()" :disabled="extrato.aGravar || extrato.analise.em_falta.length || !extrato.analise.importados"
-                    class="bg-orange-700 disabled:opacity-50 text-white font-bold rounded px-4 py-2"
+                    class="bg-blue-700 disabled:opacity-50 text-white font-bold rounded px-4 py-2"
                     x-text="extrato.aGravar ? 'A importar…' : 'Confirmar importação (' + extrato.analise.importados + ')'"></button>
             <button @click="limparExtrato()" class="bg-slate-200 rounded px-4 py-2">Cancelar</button>
           </div>
@@ -981,7 +1095,7 @@
     <div x-show="desp.tipo === 'fixos'" x-cloak class="mb-4">
     <div class="flex flex-wrap items-center gap-2 mb-3">
       <h2 class="font-semibold">Custos fixos mensais <span class="text-xs font-normal text-slate-600">(regras recorrentes)</span></h2>
-      <button x-show="ehAdmin()" @click="gerarCustosMes()" :disabled="!!ocupado.gerarCustos" class="ml-auto bg-orange-700 text-white text-sm px-3 py-1.5 rounded shadow inline-flex items-center gap-1.5 disabled:opacity-50"><svg x-show="ocupado.gerarCustos" class="animate-spin w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" opacity=".3"/><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg><span x-text="ocupado.gerarCustos ? 'A gerar...' : '⚙ Gerar Custos Fixos do Mês (' + MESES[mesGeracao() - 1] + ' ' + ano + ')'"></span></button>
+      <button x-show="ehAdmin()" @click="gerarCustosMes()" :disabled="!!ocupado.gerarCustos" class="ml-auto bg-blue-700 text-white text-sm px-3 py-1.5 rounded shadow inline-flex items-center gap-1.5 disabled:opacity-50"><svg x-show="ocupado.gerarCustos" class="animate-spin w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" opacity=".3"/><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg><span x-text="ocupado.gerarCustos ? 'A gerar...' : '⚙ Gerar Custos Fixos do Mês (' + MESES[mesGeracao() - 1] + ' ' + ano + ')'"></span></button>
       <button x-show="ehAdmin()" @click="novoCusto()" class="bg-blue-900 text-white text-sm px-3 py-1.5 rounded shadow">+ Novo custo fixo</button>
     </div>
     <p class="text-xs text-slate-600 mb-3">Os custos ativos são lançados uma vez por mês em <b>Despesas</b> (automaticamente ao abrir os Resultados,
@@ -1121,7 +1235,7 @@
         IVA <b x-text="eur(desp.soma_iva)"></b> ·
         Final <b x-text="eur(desp.soma_final)"></b>
       </div>
-      <div x-show="desp.itens.length" class="hidden md:block bg-white rounded-xl shadow overflow-x-auto">
+      <div x-show="desp.itens.length" class="vista-tabela hidden md:block bg-white rounded-xl shadow overflow-x-auto">
         <table class="hidden md:table w-full text-sm">
           <thead class="bg-slate-50 text-slate-600 text-[11px] uppercase tracking-wide border-b">
             <tr>
@@ -1188,7 +1302,7 @@
         </table>
       </div>
 
-      <div x-show="desp.itens.length" class="md:hidden grid gap-3">
+      <div x-show="desp.itens.length" class="vista-cartoes md:hidden grid gap-3 lg:grid-cols-2 2xl:grid-cols-3">
         <template x-for="r in desp.itens" :key="'m' + r._tabela + r.id">
           <div class="bg-white rounded-xl shadow p-3">
             <div class="flex items-start gap-2">
@@ -1204,38 +1318,39 @@
                         :class="classePagamento(r)" x-text="textoPagamento(r)"></span>
                 </div>
                 <div class="font-medium mt-1.5 break-words" x-text="principalDespesa(r)"></div>
-                <div x-show="subDespesa(r)" class="text-xs text-slate-600 mt-0.5 num break-words" x-text="subDespesa(r)"></div>
+                <div x-show="subDespesa(r) && verDetalhes('d' + r._tabela + r.id)" class="text-xs text-slate-600 mt-0.5 num break-words" x-text="subDespesa(r)"></div>
                 <div x-show="r.isp_incompleto" class="mt-1">
                   <span class="text-xs rounded px-1.5 py-0.5 bg-yellow-100 text-yellow-900 border border-yellow-300">⚠️ Faltam dados ISP (Km/Fatura)</span></div>
-                <div x-show="r.registado_por" class="text-[11px] text-slate-600 mt-0.5" x-text="'Registado por ' + r.registado_por"></div>
-                <div x-show="r.confirmado_por" class="text-[11px] text-green-700" x-text="'✔ Confirmado por ' + r.confirmado_por"></div>
+                <div x-show="r.registado_por && verDetalhes('d' + r._tabela + r.id)" class="text-[11px] text-slate-600 mt-0.5" x-text="'Registado por ' + r.registado_por"></div>
+                <div x-show="r.confirmado_por && verDetalhes('d' + r._tabela + r.id)" class="text-[11px] text-green-700" x-text="'✔ Confirmado por ' + r.confirmado_por"></div>
               </div>
               <div class="text-right shrink-0">
                 <div class="text-[11px] uppercase tracking-wide text-slate-600">S/IVA</div>
                 <div class="font-bold num tabular-nums" x-text="eur(r.valor_sem_iva)"></div>
               </div>
             </div>
-            <div class="text-xs text-slate-600 num tabular-nums mt-2 pt-2 border-t">
+            <div x-show="verDetalhes('d' + r._tabela + r.id)" class="text-xs text-slate-600 num tabular-nums mt-2 pt-2 border-t">
               IVA <span x-text="eur(ivaDespesa(r))"></span> · Total c/IVA <span x-text="eur(r.valor_final)"></span></div>
             <div class="grid grid-cols-2 gap-2 mt-2">
-              <button x-show="r.comprovativo_path" @click="verComprovativo(r.comprovativo_path)" class="col-span-2 min-h-[44px] rounded-lg bg-blue-50 text-blue-700 text-sm font-medium">Ver Comprovativo</button>
-              <button x-show="podeConfirmar(r)" @click="alternarConfirmacao(r)" :disabled="!!ocupado['conf' + r._tabela + r.id]"
+              <button x-show="r.comprovativo_path && verDetalhes('d' + r._tabela + r.id)" @click="verComprovativo(r.comprovativo_path)" class="col-span-2 min-h-[44px] rounded-lg bg-blue-50 text-blue-700 text-sm font-medium">Ver Comprovativo</button>
+              <button x-show="podeConfirmar(r) && verDetalhes('d' + r._tabela + r.id)" @click="alternarConfirmacao(r)" :disabled="!!ocupado['conf' + r._tabela + r.id]"
                       class="col-span-2 min-h-[44px] rounded-lg text-sm font-medium disabled:opacity-50" :class="classeConfirmado(r)"
                       x-text="textoConfirmado(r)"></button>
               <button x-show="ehGestao() && temPagamento(r) && r.estado_pagamento_atual !== 'Pago'" @click="marcarDespesaPaga(r)"
                       :disabled="!!ocupado['pagd' + r._tabela + r.id]"
                       class="col-span-2 min-h-[44px] rounded-lg bg-green-700 text-white text-sm font-medium disabled:opacity-50">✓ Marcar Paga</button>
-              <button x-show="ehAdmin()" @click="editar(r._tabela, r)" class="min-h-[44px] rounded-lg bg-slate-200 text-sm">Editar</button>
-              <button x-show="ehAdmin()" @click="duplicar(r._tabela, r)" class="min-h-[44px] rounded-lg bg-slate-200 text-sm">Duplicar</button>
-              <button x-show="ehAdmin()" @click="apagar(r._tabela, r)" class="min-h-[44px] rounded-lg bg-red-100 text-red-700 text-sm">Apagar</button>
-              <select x-show="ehContab() && r._tabela !== 'gasoleo'" @change="mudarEstadoEfatura(r, r._tabela, $event.target.value)"
+              <button x-show="ehAdmin() && verDetalhes('d' + r._tabela + r.id)" @click="editar(r._tabela, r)" class="min-h-[44px] rounded-lg bg-slate-200 text-sm">Editar</button>
+              <button x-show="ehAdmin() && verDetalhes('d' + r._tabela + r.id)" @click="duplicar(r._tabela, r)" class="min-h-[44px] rounded-lg bg-slate-200 text-sm">Duplicar</button>
+              <button x-show="ehAdmin() && verDetalhes('d' + r._tabela + r.id)" @click="apagar(r._tabela, r)" class="min-h-[44px] rounded-lg bg-red-100 text-red-700 text-sm">Apagar</button>
+              <select x-show="ehContab() && r._tabela !== 'gasoleo' && verDetalhes('d' + r._tabela + r.id)" @change="mudarEstadoEfatura(r, r._tabela, $event.target.value)"
                       class="col-span-2 min-h-[44px] border rounded-lg px-2 text-sm bg-white" title="Alterar o estado e-Fatura">
                 <template x-for="e in estadosEfatura(r._tabela)" :key="e"><option :value="e" x-text="e" :selected="e === r.estado_efatura"></option></template>
               </select>
             </div>
+            <button type="button" @click="alternarDetalhes('d' + r._tabela + r.id)" :aria-expanded="!!abertos['d' + r._tabela + r.id]" class="so-simples w-full mt-2 min-h-[44px] rounded-lg border border-slate-200 text-sm font-medium text-blue-700 hover:bg-slate-50 inline-flex items-center justify-center gap-1"><span x-text="abertos['d' + r._tabela + r.id] ? 'Esconder detalhes' : 'Ver detalhes'"></span><span x-html="icone(abertos['d' + r._tabela + r.id] ? 'chevron-down' : 'chevron-right', 'w-4 h-4')"></span></button>
           </div>
         </template>
-        <div class="bg-slate-50 rounded-xl p-3 text-sm font-semibold num tabular-nums">
+        <div class="col-span-full bg-slate-50 rounded-xl p-3 text-sm font-semibold num tabular-nums">
           Total (linhas visíveis)<div class="text-xs font-normal text-slate-600">S/IVA <span x-text="eur(totaisLinhas(desp.itens).sem)"></span> · IVA <span x-text="eur(totaisLinhas(desp.itens).iva)"></span> · Final <span x-text="eur(totaisLinhas(desp.itens).final)"></span></div></div>
       </div>
       <div x-show="!desp.itens.length" class="bg-white rounded-xl shadow p-6 text-center text-slate-600">Sem despesas neste período e filtro.</div>
@@ -1246,12 +1361,12 @@
   <section x-show="tab === 'frota'" x-cloak>
     <div class="flex flex-wrap items-center gap-2 mb-3">
       <h1 class="text-lg font-bold">Frota</h1>
-      <select x-model.number="iucAno" @change="carregarIuc().catch((e) => erro(e))" class="border rounded px-2 py-1.5 text-sm bg-white" title="Ano do IUC">
+      <select x-model.number="iucAno" @change="carregarIuc().catch((e) => erro(e))" class="so-avancado border rounded px-2 py-1.5 text-sm bg-white" title="Ano do IUC" aria-label="Ano do IUC">
         <template x-for="a in anosIuc()" :key="a"><option :value="a" x-text="'IUC ' + a" :selected="a === iucAno"></option></template>
       </select>
       <div class="ml-auto flex flex-wrap gap-2" x-show="ehAdmin()">
         <button @click="frota.nova = !frota.nova" class="bg-blue-900 text-white text-sm px-3 py-1.5 rounded shadow">+ Nova Viatura</button>
-        <button @click="gerarIuc()" class="bg-blue-700 text-white text-sm px-3 py-1.5 rounded shadow" x-text="'📅 Gerar Calendário IUC do Ano ' + iucAno"></button>
+        <button @click="gerarIuc()" class="so-avancado bg-blue-700 text-white text-sm px-3 py-1.5 rounded shadow" x-text="'📅 Gerar Calendário IUC do Ano ' + iucAno"></button>
       </div>
     </div>
 
@@ -1262,7 +1377,7 @@
       <span class="text-xs text-slate-600 w-full">Depois use <b>Editar dados</b> no cartão para indicar prazos (Seguro, IPO, IUC, Tacógrafo, Licença), mês da matrícula e valor do IUC.</span>
     </form>
 
-    <div class="grid grid-cols-3 gap-2 mb-4">
+    <div class="so-avancado grid grid-cols-3 gap-2 mb-4">
       <div class="bg-white rounded-xl shadow p-3 border-l-4 border-blue-600">
         <div class="text-xs text-slate-600" x-text="'IUC ' + iucAno + ' previsto'"></div>
         <div class="font-bold num" x-text="eur(iuc.resumo.previsto || 0)"></div>
@@ -1287,8 +1402,8 @@
               <div class="text-sm text-slate-600 truncate" x-text="(v.descricao || '—') + (v.demo ? ' · exemplo' : '') + (v.tipo_viatura ? ' · ' + v.tipo_viatura : '')"></div>
             </div>
             <div class="ml-auto text-right">
-              <div class="text-[11px] text-slate-600">Km atual</div>
-              <div class="font-bold num" x-text="v.km_atual != null ? kmFmt(v.km_atual) : '—'"></div>
+              <div class="text-[11px] text-slate-600">Quilómetros atuais</div>
+              <div class="font-bold num text-lg tabular-nums tracking-tight" x-text="v.km_atual != null ? kmFmt(v.km_atual) : '—'"></div>
               <div class="text-[11px] text-slate-600" x-show="v.km_origem" x-text="origemKm(v)"></div>
               <button x-show="ehAdmin() && kmEdit.matricula !== v.matricula" @click="abrirKmEdit(v)"
                       class="mt-1 text-xs px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 min-h-[36px]">Atualizar Km</button>
@@ -1314,6 +1429,19 @@
             </div>
           </form>
 
+          <!-- v6.14: resumo do Dia a Dia — revisão e documentos principais; o resto fica em «Ver detalhes» -->
+          <div class="so-simples mt-3 grid gap-2">
+            <div class="text-sm rounded-xl px-3 py-2 flex items-center gap-2" :class="revisaoViatura(v).classe">
+              <span x-html="icone('wrench', 'w-4 h-4')"></span><span class="font-medium" x-text="revisaoViatura(v).texto"></span></div>
+            <div class="flex flex-wrap gap-1.5">
+              <template x-for="p in etiquetasViatura(v)" :key="p.campo">
+                <span class="text-xs rounded-full px-2.5 py-1 font-medium" :class="p.classe" x-text="p.curto + ' · ' + p.estadoCurto"></span>
+              </template>
+            </div>
+          </div>
+          <button type="button" @click="alternarDetalhes('v' + v.matricula)" :aria-expanded="!!abertos['v' + v.matricula]" class="so-simples w-full mt-2 min-h-[44px] rounded-lg border border-slate-200 text-sm font-medium text-blue-700 hover:bg-slate-50 inline-flex items-center justify-center gap-1"><span x-text="abertos['v' + v.matricula] ? 'Esconder detalhes' : 'Ver detalhes'"></span><span x-html="icone(abertos['v' + v.matricula] ? 'chevron-down' : 'chevron-right', 'w-4 h-4')"></span></button>
+
+          <div x-show="verDetalhes('v' + v.matricula)">
           <div class="grid grid-cols-2 sm:grid-cols-5 gap-1 mt-2 text-xs">
             <template x-for="p in prazosViatura(v)" :key="p.campo">
               <div class="rounded px-2 py-1" :class="p.classe">
@@ -1378,11 +1506,12 @@
             <button @click="alternarViatura(v)" class="px-2 py-1 rounded bg-slate-200" x-text="v.ativa ? 'Desativar' : 'Ativar'"></button>
             <button @click="apagarViatura(v)" class="px-2 py-1 rounded bg-red-100 text-red-700">Apagar</button>
           </div>
+          </div>
         </div>
       </template>
     </div>
     <div x-show="!frotaViaturas().length" class="bg-white rounded-xl shadow p-6 text-center text-slate-600">Ainda não há viaturas.<span x-show="ehAdmin()"> Use <b>+ Nova Viatura</b>.</span></div>
-    <p class="text-xs text-slate-600 mt-3">Quando um IUC é marcado como <b>Pago</b> é lançado automaticamente em Despesas
+    <p class="so-avancado text-xs text-slate-600 mt-3">Quando um IUC é marcado como <b>Pago</b> é lançado automaticamente em Despesas
       (categoria "IUC / Inspeção", isento de IVA). Se voltar a Agendado ou for apagado, esse lançamento é removido.
       Os km atuais são a maior leitura válida do conta-quilómetros (gasóleo, oficina ou «Atualizar Km»); leituras
       inferiores à anterior, saltos de mais de 15 000 km ou acima de 3 500 000 km só se gravam confirmadas.</p>
@@ -1912,11 +2041,12 @@
 </main>
 
 <!-- Barra de navegação inferior (telemóvel, administrador): as mesmas 5 abas -->
-<nav x-show="sessao.perfil && ehGestao()" x-cloak class="sm:hidden fixed bottom-0 inset-x-0 z-30 bg-blue-900 text-white grid grid-cols-5 border-t border-blue-700 pb-safe">
+<nav x-show="sessao.perfil && ehGestao()" x-cloak aria-label="Separadores" class="sm:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur text-slate-600 grid grid-cols-5 border-t border-slate-200 pb-safe">
   <template x-for="t in abas()" :key="t.id">
-    <button @click="abrirTab(t.id)" :class="tab === t.id ? 'bg-blue-700 font-semibold' : 'text-blue-200'"
-            class="relative flex flex-col items-center justify-center min-h-[44px] py-2 text-[11px] leading-tight">
-      <span class="text-lg leading-none" x-text="t.icone"></span>
+    <button @click="abrirTab(t.id)" :class="tab === t.id ? 'text-blue-700 font-semibold' : 'text-slate-600'"
+            :aria-current="tab === t.id ? 'page' : null"
+            class="relative flex flex-col items-center justify-center gap-0.5 min-h-[56px] py-2 text-[11px] leading-tight">
+      <span class="leading-none" x-html="icone(t.svg, 'w-6 h-6')"></span>
       <span x-text="t.nome"></span>
       <span x-show="t.id === 'despesas' && pendentes.total" x-text="pendentes.total"
             class="absolute top-1 right-3 bg-red-600 text-white rounded-full px-1.5 text-[10px]"></span>
@@ -1925,158 +2055,212 @@
 </nav>
 
 <!-- Botão flutuante: um só "+ Novo Registo" para todos os tipos -->
-<button x-show="sessao.perfil && tiposPermitidos().length" x-cloak @click="novo()" class="fixed right-4 z-30 bg-orange-700 hover:bg-orange-800 text-white font-bold rounded-full shadow-xl px-5 py-4"
+<button x-show="sessao.perfil && tiposPermitidos().length" x-cloak @click="novo()" class="fixed right-4 z-30 bg-blue-700 hover:bg-blue-800 text-white font-bold rounded-2xl shadow-xl shadow-blue-900/20 px-5 py-4 inline-flex items-center gap-2"
         :class="ehGestao() ? 'bottom-20 sm:bottom-4' : 'bottom-4'"
-        style="margin-bottom: env(safe-area-inset-bottom)">+ Novo Registo</button>
+        style="margin-bottom: env(safe-area-inset-bottom)"><span x-html="icone('plus')"></span>Novo Registo</button>
 
-<!-- ===================== MODAL REGISTO ===================== -->
+<!-- ===================== MODAL REGISTO (v6.14: guiado em 3 passos, com resumo antes de guardar) ===================== -->
 <div x-show="form.aberto" x-cloak class="fixed inset-0 z-40 bg-black/50 flex items-end sm:items-center justify-center"
-     role="dialog" aria-modal="true" :aria-label="(form.id ? 'Editar · ' : 'Novo · ') + TABELAS[form.tabela].nome" data-dialogo="form" tabindex="-1">
-  <div class="bg-white w-full sm:max-w-lg max-h-[88dvh] sm:max-h-[90vh] flex flex-col rounded-t-2xl sm:rounded-2xl" @click.outside="if (!qr.aberto) form.aberto = false">
-    <div class="flex items-center px-4 pt-4 pb-2 shrink-0 border-b">
-      <h2 class="font-bold text-lg" x-text="(form.id ? 'Editar · ' : 'Novo · ') + TABELAS[form.tabela].nome"></h2>
-      <span x-show="form.id && form.registadoPor" class="ml-2 text-[10px] text-slate-600" x-text="'Registado por ' + form.registadoPor"></span>
-      <button @click="form.aberto = false" class="btn-fechar ml-auto text-2xl leading-none text-slate-600" aria-label="Fechar">&times;</button>
+     role="dialog" aria-modal="true" :aria-label="tituloForm()" data-dialogo="form" tabindex="-1">
+  <div class="bg-white w-full sm:max-w-lg max-h-[92dvh] sm:max-h-[90vh] flex flex-col rounded-t-2xl sm:rounded-2xl" @click.outside="if (!qr.aberto) form.aberto = false">
+    <div class="flex items-start gap-2 px-4 pt-3 pb-3 shrink-0 border-b border-slate-200">
+      <button type="button" @click="form.aberto = false" class="btn-fechar shrink-0 min-h-[44px] pl-1 pr-2 -ml-1 rounded-xl inline-flex items-center gap-1 text-blue-700 font-semibold hover:bg-blue-50">
+        <span x-html="icone('arrow-left')"></span><span>Voltar</span></button>
+      <div class="min-w-0 flex-1 pt-1.5">
+        <h2 class="font-bold text-lg leading-tight text-slate-900" x-text="tituloForm()"></h2>
+        <p class="text-sm text-slate-600 mt-0.5" x-text="subtituloForm()"></p>
+      </div>
     </div>
     <div class="overflow-y-auto flex-1 p-4">
 
-    <div x-show="!form.id" class="grid gap-1 mb-3 text-xs" :class="tiposPermitidos().length === 4 ? 'grid-cols-4' : 'grid-cols-3'">
+    <div x-show="!form.id" class="grid gap-1 mb-4 p-1 bg-slate-100 rounded-xl text-sm" :class="tiposPermitidos().length === 4 ? 'grid-cols-4' : 'grid-cols-3'"
+         role="group" aria-label="Tipo de registo">
       <template x-for="id in tiposPermitidos()" :key="id">
-        <button type="button" @click="mudarTipo(id)" :class="form.tabela === id ? 'bg-blue-900 text-white' : 'bg-slate-100'"
-                class="py-2 rounded" x-text="TABELAS[id].curto"></button>
+        <button type="button" @click="mudarTipo(id)" :aria-pressed="form.tabela === id"
+                :class="form.tabela === id ? 'bg-white shadow-sm text-blue-800 font-semibold' : 'text-slate-700'"
+                class="min-h-[44px] rounded-lg" x-text="TABELAS[id].curto"></button>
       </template>
     </div>
 
-    <form id="form-registo" @submit.prevent="guardar()" class="grid grid-cols-1 gap-3">
+    <form id="form-registo" @submit.prevent="guardar()" class="grid grid-cols-1 gap-5">
       <div x-show="TIPOS_QR.includes(form.tabela)">
         <button type="button" @click="abrirQR()" x-show="!form.qrInfo"
-                class="w-full bg-orange-700 hover:bg-orange-800 text-white rounded-xl py-3.5 text-base font-bold shadow">📷 Ler QR Code da Fatura (AT)</button>
-        <div x-show="form.qrInfo" class="bg-green-50 border border-green-300 rounded-xl p-2 text-sm">
+                class="w-full min-h-[52px] bg-blue-700 hover:bg-blue-800 text-white rounded-xl py-3 text-base font-bold shadow-sm inline-flex items-center justify-center gap-2">
+          <span x-html="icone('qr')"></span><span>Ler QR Code da Fatura (AT)</span></button>
+        <p x-show="!form.qrInfo" class="text-sm text-slate-600 mt-1.5 text-center">Mais rápido: aponte a câmara ao código quadrado da fatura e os valores ficam preenchidos.</p>
+        <div x-show="form.qrInfo" class="bg-green-50 border border-green-300 rounded-xl p-3 text-sm">
           <div class="flex items-center gap-2">
-            <b class="text-green-800">✓ Dados lidos do QR Code (e-Fatura)</b>
-            <button type="button" @click="removerQR()" class="ml-auto text-xs text-red-700 underline">Remover</button>
+            <span class="text-green-700" x-html="icone('check-circle')"></span>
+            <b class="text-green-800">Dados lidos do QR Code (e-Fatura)</b>
+            <button type="button" @click="removerQR()" class="ml-auto text-sm text-red-700 underline min-h-[44px]">Remover</button>
           </div>
           <div class="text-xs num" x-text="'NIF ' + (form.qrInfo?.nif_emitente || '') + ' · ' + (form.qrInfo?.referencia || '') + ' · ' + dataPT(form.qrInfo?.data)"></div>
           <div class="text-xs num" x-text="'S/IVA ' + eur(form.qrInfo?.valor_sem_iva) + ' · IVA ' + eur(form.qrInfo?.valor_iva) + ' · Total ' + eur(form.qrInfo?.valor_final) + (form.qrInfo?.taxa_mista ? ' · taxa média ' + num(form.qrInfo?.taxa_iva) + '%' : '')"></div>
         </div>
       </div>
 
-      <div>
-        <span id="form-matricula-rotulo" class="text-xs text-slate-600">Matrícula</span>
-        <div class="flex flex-wrap gap-1 mt-1" role="group" aria-labelledby="form-matricula-rotulo">
-          <template x-for="v in viaturasPara(form.tabela)" :key="v.matricula">
-            <button type="button" @click="form.f.matricula = v.matricula" :aria-pressed="form.f.matricula === v.matricula"
-                    :class="form.f.matricula === v.matricula ? 'bg-blue-900 text-white' : 'bg-slate-100'"
-                    class="px-3 py-2 rounded font-semibold text-sm" x-text="v.matricula"></button>
-          </template>
+      <!-- Passo 1: camião e data -->
+      <fieldset class="grid gap-3">
+        <legend class="sr-only">Passo 1: Camião e Data</legend>
+        <div class="flex items-center gap-2"><span class="w-7 h-7 rounded-full bg-blue-700 text-white grid place-items-center text-sm font-bold" aria-hidden="true">1</span><h3 class="font-semibold text-slate-900">Camião e Data</h3></div>
+        <div>
+          <span id="form-matricula-rotulo" class="text-sm font-medium text-slate-700" x-text="['outros_gastos', 'faturacao'].includes(form.tabela) ? 'Camião (ou Geral, se não for de nenhum)' : 'Camião'"></span>
+          <div class="flex flex-wrap gap-2 mt-1.5" role="group" aria-labelledby="form-matricula-rotulo">
+            <template x-for="v in viaturasPara(form.tabela)" :key="v.matricula">
+              <button type="button" @click="form.f.matricula = v.matricula" :aria-pressed="form.f.matricula === v.matricula"
+                      :class="form.f.matricula === v.matricula ? 'bg-blue-700 border-blue-700 text-white' : 'bg-white border-slate-300 text-slate-900 hover:border-blue-400'"
+                      class="px-4 min-h-[48px] rounded-xl border font-semibold valor" x-text="matriculaTexto(v.matricula)"></button>
+            </template>
+          </div>
+          <p x-show="form.f.matricula && form.kmRef && form.kmRef.km" class="text-sm text-slate-700 mt-2 flex items-center gap-1.5">
+            <span class="text-slate-600" x-html="icone('gauge', 'w-4 h-4')"></span>
+            <span>Quilómetros atuais deste camião: <b class="valor" x-text="kmFmt(form.kmRef && form.kmRef.km)"></b></span></p>
         </div>
-      </div>
+        <div>
+          <label for="c-form-f-data" class="text-sm font-medium text-slate-700">Data</label>
+          <input id="c-form-f-data" type="date" x-model="form.f.data" required class="w-full border border-slate-300 rounded px-3 py-2 mt-1">
+          <p class="text-sm text-slate-600 mt-1">A data da fatura. A de hoje já vem preenchida.</p>
+          <p x-show="mesFechado(String(form.f.data || '').slice(0, 7))" class="text-sm text-amber-900 bg-amber-50 rounded-lg p-2 mt-1 font-medium">
+            Este mês está fechado para contabilidade: o registo será recusado. Reabra o período na aba Impostos.</p>
+        </div>
+      </fieldset>
 
-      <div>
-        <label for="c-form-f-data" class="text-xs text-slate-600">Data</label>
-        <input id="c-form-f-data" type="date" x-model="form.f.data" required class="w-full border rounded px-2 py-2">
-        <p x-show="mesFechado(String(form.f.data || '').slice(0, 7))" class="text-xs text-amber-800 mt-1 font-medium">
-          🔒 Este mês está fechado para contabilidade: o registo será recusado. Reabra o período na aba Impostos.</p>
-      </div>
+      <!-- Passo 2: valor e campos principais (quilómetros, litros, cliente, categoria…) -->
+      <fieldset class="grid gap-3">
+        <legend class="sr-only" x-text="'Passo 2: ' + tituloPasso2()"></legend>
+        <div class="flex items-center gap-2"><span class="w-7 h-7 rounded-full bg-blue-700 text-white grid place-items-center text-sm font-bold" aria-hidden="true">2</span><h3 class="font-semibold text-slate-900" x-text="tituloPasso2()"></h3></div>
+        <template x-for="c in camposForm(false)" :key="form.tabela + c.campo">
+          <div>
+            <label class="text-sm font-medium text-slate-700" :for="'form-' + c.campo" x-text="c.titulo"></label>
+            <template x-if="c.opcoes">
+              <select :id="'form-' + c.campo" x-model="form.f[c.campo]" @change="estadoMudou(c.campo)" class="w-full border border-slate-300 rounded px-3 py-2 bg-white mt-1">
+                <template x-for="o in config[c.opcoes] || []" :key="o"><option :value="o" x-text="o" :selected="o === form.f[c.campo]"></option></template>
+              </select>
+            </template>
+            <template x-if="!c.opcoes">
+              <input :id="'form-' + c.campo" :type="c.tipo === 'date' ? 'date' : 'text'" :inputmode="c.tipo && c.tipo !== 'date' ? 'decimal' : 'text'" x-model="form.f[c.campo]"
+                     :class="c.campo === 'km' && kmAviso()?.suspeito ? 'border-red-500 ring-1 ring-red-400' : 'border-slate-300'"
+                     class="w-full border rounded px-3 py-2 mt-1">
+            </template>
+            <p x-show="c.ajuda" class="text-sm text-slate-600 mt-1" x-text="c.ajuda"></p>
+            <!-- v6.8: conta-quilómetros — última leitura conhecida, diferença em direto e alerta anti-erro -->
+            <template x-if="c.campo === 'km'">
+              <div x-effect="carregarKmRef(form.tabela, form.f.matricula, form.f.data, form.id)" class="mt-1 text-sm grid gap-1">
+                <div class="flex flex-wrap items-center gap-x-2 text-slate-600">
+                  <span x-show="form.kmRef">Último registo conhecido: <b class="num" x-text="kmFmt(form.kmRef?.km)"></b>
+                    <span class="text-slate-600" x-text="form.kmRef ? '(' + form.kmRef.origem + ' · ' + dataPT(form.kmRef.data) + ')' : ''"></span></span>
+                  <span x-show="!form.kmRef && form.kmRefCarregado" class="text-slate-600">Sem leituras anteriores desta viatura.</span>
+                  <span x-show="kmAviso() && kmAviso().delta !== null" class="num font-semibold"
+                        :class="kmAviso()?.suspeito ? 'text-red-700' : 'text-green-700'" x-text="kmAviso()?.deltaTexto"></span>
+                </div>
+                <div x-show="kmAviso()?.suspeito" class="bg-red-50 border border-red-300 text-red-800 rounded-lg p-2 grid gap-1.5">
+                  <div class="font-semibold" x-text="kmAviso()?.msg || ''"></div>
+                  <label class="flex items-center gap-2 min-h-[44px]">
+                    <input type="checkbox" x-model="form.forcarKm" class="w-5 h-5">
+                    <span>Confirmar mesmo esta quilometragem</span>
+                  </label>
+                </div>
+              </div>
+            </template>
+          </div>
+        </template>
 
-      <template x-for="c in TABELAS[form.tabela].campos" :key="form.tabela + c.campo">
-        <div x-show="!c.gestao || ehGestao()">
-          <label class="text-xs text-slate-600" :for="'form-' + c.campo" x-text="c.titulo"></label>
-          <template x-if="c.opcoes">
-            <select :id="'form-' + c.campo" x-model="form.f[c.campo]" @change="estadoMudou(c.campo)" class="w-full border rounded px-2 py-2 bg-white">
-              <template x-for="o in config[c.opcoes] || []" :key="o"><option :value="o" x-text="o" :selected="o === form.f[c.campo]"></option></template>
-            </select>
-          </template>
-          <template x-if="!c.opcoes">
-            <input :id="'form-' + c.campo" :type="c.tipo === 'date' ? 'date' : 'text'" :inputmode="c.tipo && c.tipo !== 'date' ? 'decimal' : 'text'" x-model="form.f[c.campo]"
-                   :class="c.campo === 'km' && kmAviso()?.suspeito ? 'border-red-500 ring-1 ring-red-400' : ''"
-                   class="w-full border rounded px-2 py-2">
-          </template>
-          <!-- v6.8: conta-quilómetros — última leitura conhecida, diferença em direto e alerta anti-erro -->
-          <template x-if="c.campo === 'km'">
-            <div x-effect="carregarKmRef(form.tabela, form.f.matricula, form.f.data, form.id)" class="mt-1 text-xs grid gap-1">
-              <div class="flex flex-wrap items-center gap-x-2 text-slate-600">
-                <span x-show="form.kmRef">Último registo conhecido: <b class="num" x-text="kmFmt(form.kmRef?.km)"></b>
-                  <span class="text-slate-600" x-text="form.kmRef ? '(' + form.kmRef.origem + ' · ' + dataPT(form.kmRef.data) + ')' : ''"></span></span>
-                <span x-show="!form.kmRef && form.kmRefCarregado" class="text-slate-600">Sem leituras anteriores desta viatura.</span>
-                <span x-show="kmAviso() && kmAviso().delta !== null" class="num font-semibold"
-                      :class="kmAviso()?.suspeito ? 'text-red-700' : 'text-green-700'" x-text="kmAviso()?.deltaTexto"></span>
-              </div>
-              <div x-show="kmAviso()?.suspeito" class="bg-red-50 border border-red-300 text-red-800 rounded-lg p-2 grid gap-1.5">
-                <div class="font-semibold" x-text="'⚠ ' + (kmAviso()?.msg || '')"></div>
-                <label class="flex items-center gap-2 min-h-[44px] sm:min-h-0">
-                  <input type="checkbox" x-model="form.forcarKm" class="w-5 h-5">
-                  <span>Confirmar mesmo esta quilometragem</span>
-                </label>
-              </div>
+        <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 grid gap-2">
+          <div class="flex gap-1 p-1 bg-slate-200/70 rounded-lg text-sm" role="group" aria-label="Como introduzir o valor">
+            <button type="button" @click="form.modo = 'sem_iva'" :aria-pressed="form.modo === 'sem_iva'" :class="form.modo === 'sem_iva' ? 'bg-white shadow-sm font-semibold text-blue-800' : 'text-slate-700'" class="flex-1 min-h-[40px] rounded-md">Valor sem IVA</button>
+            <button type="button" @click="form.modo = 'final'" :aria-pressed="form.modo === 'final'" :class="form.modo === 'final' ? 'bg-white shadow-sm font-semibold text-blue-800' : 'text-slate-700'" class="flex-1 min-h-[40px] rounded-md">Valor com IVA (total)</button>
+          </div>
+          <label for="form-valor" class="sr-only" x-text="form.modo === 'sem_iva' ? 'Valor sem IVA (€)' : 'Valor final com IVA (€)'"></label>
+          <input id="form-valor" x-model="form.valor" inputmode="decimal" required :placeholder="form.modo === 'sem_iva' ? 'Valor sem IVA (€)' : 'Valor total com IVA (€)'"
+                 class="w-full border border-slate-300 rounded px-3 py-2 text-xl font-semibold valor">
+          <p class="text-sm text-slate-600" x-text="form.modo === 'sem_iva' ? 'Escreva o valor antes do IVA, como está na fatura. O IVA e o total são calculados sozinhos.' : 'Escreva o total pago, com IVA. O valor sem IVA é calculado sozinho.'"></p>
+          <div class="flex flex-wrap gap-1 text-sm items-center" role="group" aria-label="Taxa de IVA">
+            <span class="text-slate-700 mr-1">Taxa de IVA:</span>
+            <button type="button" @click="form.taxaModo = '23'" :aria-pressed="form.taxaModo === '23'" :class="form.taxaModo === '23' ? 'bg-blue-700 text-white' : 'bg-white border border-slate-300'" class="px-3 min-h-[40px] rounded-lg">23%</button>
+            <button type="button" @click="form.taxaModo = '0'" :aria-pressed="form.taxaModo === '0'" :class="form.taxaModo === '0' ? 'bg-blue-700 text-white' : 'bg-white border border-slate-300'" class="px-3 min-h-[40px] rounded-lg">0% (isento)</button>
+            <button type="button" @click="form.taxaModo = 'manual'" :aria-pressed="form.taxaModo === 'manual'" :class="form.taxaModo === 'manual' ? 'bg-blue-700 text-white' : 'bg-white border border-slate-300'" class="px-3 min-h-[40px] rounded-lg">Outra</button>
+            <input x-show="form.taxaModo === 'manual'" x-model="form.taxaManual" inputmode="decimal" placeholder="%" aria-label="Taxa de IVA manual (%)" class="w-20 border border-slate-300 rounded px-2 py-1">
+          </div>
+          <div class="grid grid-cols-3 text-center text-sm valor bg-white rounded-lg border border-slate-200 py-2">
+            <div><div class="text-xs text-slate-600">Sem IVA</div><b x-text="eur(calculo().valor_sem_iva)"></b></div>
+            <div><div class="text-xs text-slate-600">IVA</div><b x-text="eur(calculo().valor_iva)"></b></div>
+            <div><div class="text-xs text-slate-600">Total</div><b x-text="eur(calculo().valor_final)"></b></div>
+          </div>
+        </div>
+      </fieldset>
+
+      <!-- Passo 3: mais opções (recolhido no modo Dia a Dia) -->
+      <fieldset class="grid gap-3">
+        <legend class="sr-only">Passo 3: Mais opções</legend>
+        <button type="button" x-show="modoSimples()" @click="form.maisOpcoes = !form.maisOpcoes" :aria-expanded="!!form.maisOpcoes" aria-controls="form-mais-opcoes"
+                class="w-full flex items-center gap-2 min-h-[52px] px-3 rounded-xl border border-slate-200 bg-white text-left hover:bg-slate-50">
+          <span class="w-7 h-7 rounded-full bg-slate-200 text-slate-800 grid place-items-center text-sm font-bold" aria-hidden="true">3</span>
+          <span class="font-semibold text-slate-900" x-text="'Mais opções (' + textoMaisOpcoes() + ')'"></span>
+          <span class="ml-auto text-slate-600" x-html="icone(form.maisOpcoes ? 'chevron-down' : 'chevron-right', 'w-5 h-5')"></span>
+        </button>
+        <div x-show="!modoSimples()"><div class="flex items-center gap-2"><span class="w-7 h-7 rounded-full bg-blue-700 text-white grid place-items-center text-sm font-bold" aria-hidden="true">3</span><h3 class="font-semibold text-slate-900">Mais opções</h3></div></div>
+        <div id="form-mais-opcoes" x-show="!modoSimples() || form.maisOpcoes" class="grid gap-3">
+          <template x-for="c in camposForm(true)" :key="form.tabela + c.campo">
+            <div>
+              <label class="text-sm font-medium text-slate-700" :for="'form-' + c.campo" x-text="c.titulo"></label>
+              <template x-if="c.opcoes">
+                <select :id="'form-' + c.campo" x-model="form.f[c.campo]" @change="estadoMudou(c.campo)" class="w-full border border-slate-300 rounded px-3 py-2 bg-white mt-1">
+                  <template x-for="o in config[c.opcoes] || []" :key="o"><option :value="o" x-text="o" :selected="o === form.f[c.campo]"></option></template>
+                </select>
+              </template>
+              <template x-if="!c.opcoes">
+                <input :id="'form-' + c.campo" :type="c.tipo === 'date' ? 'date' : 'text'" :inputmode="c.tipo && c.tipo !== 'date' ? 'decimal' : 'text'" x-model="form.f[c.campo]"
+                       class="w-full border border-slate-300 rounded px-3 py-2 mt-1">
+              </template>
+              <p x-show="c.ajuda" class="text-sm text-slate-600 mt-1" x-text="c.ajuda"></p>
             </div>
           </template>
-        </div>
-      </template>
 
-      <div class="bg-slate-50 rounded-xl p-3 grid gap-2">
-        <div class="flex gap-1 text-xs">
-          <button type="button" @click="form.modo = 'sem_iva'" :class="form.modo === 'sem_iva' ? 'bg-blue-900 text-white' : 'bg-white border'" class="flex-1 py-1.5 rounded">Introduzir S/IVA</button>
-          <button type="button" @click="form.modo = 'final'" :class="form.modo === 'final' ? 'bg-blue-900 text-white' : 'bg-white border'" class="flex-1 py-1.5 rounded">Introduzir valor final (c/IVA)</button>
-        </div>
-        <input x-model="form.valor" inputmode="decimal" required :placeholder="form.modo === 'sem_iva' ? 'Valor S/IVA (€)' : 'Valor final com IVA (€)'"
-               :aria-label="form.modo === 'sem_iva' ? 'Valor S/IVA (€)' : 'Valor final com IVA (€)'"
-               class="w-full border rounded px-2 py-2 text-lg font-semibold">
-        <div class="flex gap-1 text-xs items-center">
-          <span class="text-slate-600 mr-1">IVA:</span>
-          <button type="button" @click="form.taxaModo = '23'" :class="form.taxaModo === '23' ? 'bg-blue-900 text-white' : 'bg-white border'" class="px-3 py-1.5 rounded">23%</button>
-          <button type="button" @click="form.taxaModo = '0'" :class="form.taxaModo === '0' ? 'bg-blue-900 text-white' : 'bg-white border'" class="px-3 py-1.5 rounded">0%</button>
-          <button type="button" @click="form.taxaModo = 'manual'" :class="form.taxaModo === 'manual' ? 'bg-blue-900 text-white' : 'bg-white border'" class="px-3 py-1.5 rounded">Manual</button>
-          <input x-show="form.taxaModo === 'manual'" x-model="form.taxaManual" inputmode="decimal" placeholder="%" class="w-16 border rounded px-2 py-1">
-        </div>
-        <div class="grid grid-cols-3 text-center text-sm num">
-          <div><div class="text-xs text-slate-600">S/IVA</div><b x-text="eur(calculo().valor_sem_iva)"></b></div>
-          <div><div class="text-xs text-slate-600">IVA</div><b x-text="eur(calculo().valor_iva)"></b></div>
-          <div><div class="text-xs text-slate-600">Final</div><b x-text="eur(calculo().valor_final)"></b></div>
-        </div>
-      </div>
+          <div x-show="planosDaViatura().length" class="bg-amber-50 border border-amber-200 rounded-xl p-3 text-sm grid gap-1">
+            <div class="font-semibold">Atualizar plano de manutenção com esta quilometragem</div>
+            <template x-for="p in planosDaViatura()" :key="p.id">
+              <label class="flex items-center gap-2 min-h-[44px]">
+                <input type="checkbox" :value="p.id" x-model.number="form.planosSel" class="w-5 h-5">
+                <span x-text="p.tipo_servico"></span>
+                <span class="ml-auto text-xs num" x-text="textoManut(p)"></span>
+              </label>
+            </template>
+            <div class="text-xs text-slate-600">A revisão fica registada nos km indicados acima e o próximo alerta é recalculado.</div>
+          </div>
 
-      <div x-show="planosDaViatura().length" class="bg-amber-50 border border-amber-200 rounded-xl p-3 text-sm grid gap-1">
-        <div class="font-semibold">🔧 Atualizar plano de manutenção com esta quilometragem</div>
-        <template x-for="p in planosDaViatura()" :key="p.id">
-          <label class="flex items-center gap-2">
-            <input type="checkbox" :value="p.id" x-model.number="form.planosSel">
-            <span x-text="p.tipo_servico"></span>
-            <span class="ml-auto text-xs num" x-text="textoManut(p)"></span>
-          </label>
-        </template>
-        <div class="text-xs text-slate-600">A revisão fica registada nos km indicados acima e o próximo alerta é recalculado.</div>
-      </div>
-
-      <div x-show="TABELAS[form.tabela].comprovativo" class="grid gap-2">
-        <label class="text-xs text-slate-600">Comprovativo (fotografia ou PDF) · a foto é reduzida automaticamente</label>
-        <div class="flex gap-2">
-          <label class="flex-1 text-center bg-slate-800 text-white rounded py-2 cursor-pointer">
-            📷 Fotografar
-            <input type="file" accept="image/*" capture="environment" class="sr-only" @change="escolherFicheiro($event)">
-          </label>
-          <label class="flex-1 text-center bg-slate-200 rounded py-2 cursor-pointer">
-            📎 Escolher ficheiro
-            <input type="file" accept="image/*,application/pdf" class="sr-only" @change="escolherFicheiro($event)">
-          </label>
+          <div x-show="TABELAS[form.tabela].comprovativo" class="grid gap-2">
+            <span class="text-sm font-medium text-slate-700">Anexo da fatura (fotografia ou PDF)</span>
+            <div class="flex gap-2">
+              <label class="flex-1 min-h-[48px] inline-flex items-center justify-center gap-2 bg-slate-800 text-white rounded-xl cursor-pointer">
+                <span x-html="icone('camera')"></span><span>Fotografar</span>
+                <input type="file" accept="image/*" capture="environment" class="sr-only" @change="escolherFicheiro($event)">
+              </label>
+              <label class="flex-1 min-h-[48px] inline-flex items-center justify-center gap-2 bg-slate-100 border border-slate-300 rounded-xl cursor-pointer">
+                <span x-html="icone('paperclip')"></span><span>Escolher ficheiro</span>
+                <input type="file" accept="image/*,application/pdf" class="sr-only" @change="escolherFicheiro($event)">
+              </label>
+            </div>
+            <p class="text-sm text-slate-600">A fotografia é reduzida automaticamente antes de ser enviada.</p>
+            <div x-show="form.preview" class="relative">
+              <img :src="form.preview" alt="Pré-visualização do anexo" class="max-h-40 rounded border mx-auto">
+            </div>
+            <div x-show="form.ficheiro && !form.preview" class="text-sm" x-text="form.ficheiro?.name"></div>
+            <div x-show="!online && !form.id" class="text-sm text-amber-900 bg-amber-50 rounded-lg p-2">Sem ligação ao PC: o registo e a foto ficam guardados no telemóvel e são enviados automaticamente.</div>
+            <div x-show="form.id && form.comprovativoAtual && !form.ficheiro" class="text-sm flex gap-3 items-center">
+              <span>Já tem anexo.</span>
+              <button type="button" @click="verComprovativo(form.comprovativoAtual)" class="text-blue-700 underline min-h-[44px]">Ver</button>
+              <button type="button" @click="removerComprovativo()" class="text-red-700 underline min-h-[44px]">Remover</button>
+            </div>
+          </div>
         </div>
-        <div x-show="form.preview" class="relative">
-          <img :src="form.preview" class="max-h-40 rounded border mx-auto">
-        </div>
-        <div x-show="form.ficheiro && !form.preview" class="text-sm" x-text="form.ficheiro?.name"></div>
-        <div x-show="!online && !form.id" class="text-xs text-amber-800 bg-amber-50 rounded p-2">Sem ligação ao PC: o registo e a foto ficam guardados no telemóvel e são enviados automaticamente.</div>
-        <div x-show="form.id && form.comprovativoAtual && !form.ficheiro" class="text-sm flex gap-2 items-center">
-          <span>Já tem comprovativo.</span>
-          <button type="button" @click="verComprovativo(form.comprovativoAtual)" class="text-blue-700 underline">Ver</button>
-          <button type="button" @click="removerComprovativo()" class="text-red-700 underline">Remover</button>
-        </div>
-      </div>
+      </fieldset>
 
     </form>
     </div>
-    <div class="shrink-0 border-t bg-white p-3 pb-safe rounded-b-2xl">
-      <button type="submit" form="form-registo" :disabled="form.aGuardar" class="w-full min-h-[48px] bg-orange-700 disabled:opacity-50 text-white font-bold rounded-xl py-3"
-              x-text="form.aGuardar ? 'A guardar…' : 'Guardar'"></button>
+    <div class="shrink-0 border-t border-slate-200 bg-white p-3 pb-safe rounded-b-2xl grid gap-2">
+      <p x-show="resumoRegisto()" id="resumo-registo" class="text-sm text-slate-800 bg-blue-50 border border-blue-100 rounded-xl px-3 py-2" x-html="resumoRegisto()" aria-live="polite"></p>
+      <button type="submit" form="form-registo" :disabled="form.aGuardar" class="btn-primario w-full bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white font-bold rounded-xl py-3 text-base"
+              x-text="form.aGuardar ? 'A guardar…' : (form.id ? 'Guardar Alterações' : 'Guardar Registo')"></button>
     </div>
   </div>
 </div>
@@ -2177,7 +2361,7 @@
       </div>
       <p class="text-xs text-slate-600 -mt-1">Deixar vazio se for contínuo (ex.: salários). Só são lançados os meses entre as duas datas.</p>
       <div class="sticky bottom-0 z-10 bg-white -mx-4 -mb-4 px-4 pt-3 pb-safe border-t">
-        <button :disabled="custoForm?.aGuardar" class="w-full min-h-[48px] bg-orange-700 disabled:opacity-50 text-white font-bold rounded-xl py-3"
+        <button :disabled="custoForm?.aGuardar" class="w-full min-h-[48px] bg-blue-700 disabled:opacity-50 text-white font-bold rounded-xl py-3"
               x-text="custoForm?.aGuardar ? 'A guardar…' : 'Guardar'"></button>
       </div>
     </form>
@@ -2215,7 +2399,7 @@
       <div><label for="c-manutform-notas" class="text-xs text-slate-600">Notas</label>
         <input id="c-manutform-notas" x-model="manutForm.notas" class="w-full border rounded px-2 py-2"></div>
       <div class="sticky bottom-0 z-10 bg-white -mx-4 -mb-4 px-4 pt-3 pb-safe border-t">
-        <button :disabled="manutForm.aGuardar" class="w-full min-h-[48px] bg-orange-700 disabled:opacity-50 text-white font-bold rounded-xl py-3"
+        <button :disabled="manutForm.aGuardar" class="w-full min-h-[48px] bg-blue-700 disabled:opacity-50 text-white font-bold rounded-xl py-3"
               x-text="manutForm.aGuardar ? 'A guardar…' : 'Guardar'"></button>
       </div>
     </form>
@@ -2258,7 +2442,7 @@
         </template>
       </div>
       <div class="sticky bottom-0 z-10 bg-white -mx-4 -mb-4 px-4 pt-3 pb-safe border-t">
-        <button class="w-full min-h-[48px] bg-orange-700 text-white font-bold rounded-xl py-3">Guardar</button>
+        <button class="w-full min-h-[48px] bg-blue-700 text-white font-bold rounded-xl py-3">Guardar</button>
       </div>
     </form>
   </template>
@@ -2312,7 +2496,7 @@
         </div>
       </div>
       <div class="sticky bottom-0 z-10 bg-white -mx-4 -mb-4 px-4 pt-3 pb-safe border-t">
-        <button :disabled="iucForm.aGuardar" class="w-full min-h-[48px] bg-orange-700 disabled:opacity-50 text-white font-bold rounded-xl py-3"
+        <button :disabled="iucForm.aGuardar" class="w-full min-h-[48px] bg-blue-700 disabled:opacity-50 text-white font-bold rounded-xl py-3"
               x-text="iucForm.aGuardar ? 'A guardar…' : 'Guardar'"></button>
       </div>
     </form>
@@ -2393,9 +2577,48 @@
   </div>
 </div>
 
+<!-- ===================== MODAL DETALHE DO MOVIMENTO (v6.14) ===================== -->
+<div x-show="movimento" x-cloak class="fixed inset-0 z-40 bg-black/50 flex items-end sm:items-center justify-center"
+     role="dialog" aria-modal="true" aria-labelledby="movimento-titulo" data-dialogo="movimento" tabindex="-1">
+  <div class="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl max-h-[88dvh] overflow-y-auto" @click.outside="movimento = null">
+    <template x-if="movimento">
+      <div class="p-5 sm:p-6 grid gap-4 pb-safe">
+        <div class="flex items-start gap-3">
+          <span class="w-11 h-11 rounded-xl grid place-items-center shrink-0" :class="corMovimento(movimento)" x-html="icone(iconeMovimento(movimento), 'w-6 h-6')"></span>
+          <div class="min-w-0">
+            <h2 id="movimento-titulo" class="font-bold text-lg leading-tight" x-text="tituloMovimento(movimento)"></h2>
+            <div class="text-sm text-slate-600" x-text="dataLegivel(movimento.data)"></div>
+          </div>
+          <button type="button" @click="movimento = null" class="btn-fechar ml-auto w-11 h-11 grid place-items-center rounded-xl text-slate-600 hover:bg-slate-100"
+                  aria-label="Fechar" x-html="icone('x', 'w-6 h-6')"></button>
+        </div>
+        <div>
+          <div class="valor text-3xl font-bold text-slate-900" x-text="eur(movimento.valor_final)"></div>
+          <div class="text-sm text-slate-600 valor" x-text="eur(movimento.valor_sem_iva) + ' sem IVA + ' + eur(ivaDespesa(movimento)) + ' de IVA'"></div>
+          <span class="inline-block mt-2 text-xs font-semibold rounded-full px-2.5 py-1" :class="etiquetaMovimento(movimento).classe" x-text="etiquetaMovimento(movimento).texto"></span>
+        </div>
+        <dl class="grid grid-cols-[auto,1fr] gap-x-4 gap-y-2 text-sm border-t border-slate-100 pt-4">
+          <template x-for="d in detalhesMovimento(movimento)" :key="d[0]">
+            <div class="contents"><dt class="text-slate-600" x-text="d[0]"></dt><dd class="font-medium text-slate-900 break-words" x-text="d[1]"></dd></div>
+          </template>
+        </dl>
+        <div x-show="ehAdmin()" class="flex items-center justify-between gap-6 pt-2">
+          <button type="button" @click="apagarMovimento()" class="min-h-[48px] px-4 rounded-xl border border-red-200 text-red-700 font-semibold inline-flex items-center gap-2 hover:bg-red-50">
+            <span x-html="icone('trash')"></span><span>Apagar</span></button>
+          <button type="button" @click="editarMovimento()" class="btn-primario px-6 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-semibold inline-flex items-center gap-2">
+            <span x-html="icone('pencil')"></span><span>Editar</span></button>
+        </div>
+      </div>
+    </template>
+  </div>
+</div>
+
 <!-- Avisos -->
-<div x-show="aviso.texto" x-cloak x-transition class="fixed left-1/2 -translate-x-1/2 bottom-24 z-50 px-4 py-2 rounded-lg shadow-lg text-white text-sm max-w-[90vw]"
-     :class="aviso.erro ? 'bg-red-600' : 'bg-slate-900'" x-text="aviso.texto"></div>
+<div x-show="aviso.texto" x-cloak x-transition id="aviso" role="status" aria-live="polite"
+     class="fixed left-1/2 -translate-x-1/2 bottom-24 z-[80] px-4 py-3 rounded-xl shadow-lg text-white text-sm font-semibold max-w-[90vw] flex items-center gap-2"
+     :class="aviso.erro ? 'bg-red-600' : 'bg-green-700'">
+  <span x-html="icone(aviso.erro ? 'alert' : 'check-circle')"></span><span x-text="aviso.texto"></span>
+</div>
 
 </body>
 </html>

@@ -8,11 +8,13 @@ const TABELAS = {
   gasoleo: {
     nome: "Gasóleo / AdBlue", curto: "Gasóleo", comprovativo: true,
     campos: [
-      { campo: "produto", titulo: "Produto", opcoes: "produtos" },
-      { campo: "km", titulo: "Km (conta-quilómetros)", tipo: "int" },
-      { campo: "quantidade", titulo: "Quantidade (L)", tipo: "num" },
-      { campo: "preco_base", titulo: "Preço base (€/L)", tipo: "num4" },
-      { campo: "preco_acordado", titulo: "Preço acordado (€/L)", tipo: "num4" },
+      { campo: "produto", titulo: "Produto", opcoes: "produtos", ajuda: "Gasóleo ou AdBlue." },
+      { campo: "km", titulo: "Quilómetros (conta-quilómetros)", tipo: "int", ajuda: "O número que aparece no painel do camião." },
+      { campo: "quantidade", titulo: "Litros", tipo: "num", ajuda: "Os litros que estão na fatura." },
+      { campo: "fornecedor", titulo: "Fornecedor (posto)", extra: true, ajuda: "Por exemplo: Galp, Repsol, Prio." },
+      { campo: "documento_ref", titulo: "Nº da fatura", extra: true, ajuda: "Aparece no topo da fatura (ex.: FT 2026/123)." },
+      { campo: "preco_base", titulo: "Preço base (€/L)", tipo: "num4", extra: true },
+      { campo: "preco_acordado", titulo: "Preço acordado (€/L)", tipo: "num4", extra: true },
     ],
     colunas: [
       { campo: "data", titulo: "Data", tipo: "data" }, { campo: "matricula", titulo: "Matrícula" },
@@ -24,13 +26,14 @@ const TABELAS = {
   oficina: {
     nome: "Oficina", curto: "Oficina", comprovativo: true, estados: "estados_oficina",
     campos: [
-      { campo: "fornecedor", titulo: "Fornecedor" },
-      { campo: "descricao", titulo: "Descrição" },
-      { campo: "km", titulo: "Km (conta-quilómetros)", tipo: "int" },
-      { campo: "estado_efatura", titulo: "Estado e-Fatura", opcoes: "estados_oficina" },
-      { campo: "estado_pagamento", titulo: "Pagamento ao fornecedor", opcoes: "estados_pagamento_despesa", gestao: true },
-      { campo: "data_vencimento", titulo: "Data de vencimento (vazio = data + 30 dias)", tipo: "date", gestao: true },
-      { campo: "data_pagamento", titulo: "Data de pagamento (se Pago; vazio = hoje)", tipo: "date", gestao: true },
+      { campo: "descricao", titulo: "O que foi feito", ajuda: "Por exemplo: troca de pneus, revisão dos 100.000 km." },
+      { campo: "km", titulo: "Quilómetros (conta-quilómetros)", tipo: "int", ajuda: "O número que aparece no painel do camião." },
+      { campo: "fornecedor", titulo: "Fornecedor (oficina)", extra: true, ajuda: "O nome da oficina." },
+      { campo: "documento_ref", titulo: "Nº da fatura", extra: true, ajuda: "Aparece no topo da fatura." },
+      { campo: "estado_efatura", titulo: "Estado e-Fatura", opcoes: "estados_oficina", extra: true, ajuda: "Se já tem a fatura certa no e-Fatura." },
+      { campo: "estado_pagamento", titulo: "Pagamento ao fornecedor", opcoes: "estados_pagamento_despesa", gestao: true, extra: true },
+      { campo: "data_vencimento", titulo: "Data de vencimento (vazio = data + 30 dias)", tipo: "date", gestao: true, extra: true },
+      { campo: "data_pagamento", titulo: "Data de pagamento (se Pago; vazio = hoje)", tipo: "date", gestao: true, extra: true },
     ],
     colunas: [
       { campo: "data", titulo: "Data", tipo: "data" }, { campo: "matricula", titulo: "Matrícula" },
@@ -42,13 +45,13 @@ const TABELAS = {
   faturacao: {
     nome: "Faturação", curto: "Faturação", comprovativo: false,
     campos: [
-      { campo: "cliente", titulo: "Cliente" },
-      { campo: "descricao", titulo: "Descrição" },
-      { campo: "num_fatura", titulo: "Nº Fatura" },
-      { campo: "prazo_dias", titulo: "Prazo de pagamento (dias)", tipo: "int" },
-      { campo: "data_vencimento", titulo: "Data de vencimento (vazio = data + prazo)", tipo: "date" },
-      { campo: "estado_pagamento", titulo: "Estado do pagamento", opcoes: "estados_pagamento" },
-      { campo: "data_recebimento", titulo: "Data de recebimento (se Paga)", tipo: "date" },
+      { campo: "cliente", titulo: "Cliente", ajuda: "A empresa a quem fez o serviço." },
+      { campo: "descricao", titulo: "Serviço", ajuda: "Por exemplo: transporte Porto–Lisboa." },
+      { campo: "num_fatura", titulo: "Nº Fatura", extra: true, ajuda: "O número da fatura emitida." },
+      { campo: "prazo_dias", titulo: "Prazo de pagamento (dias)", tipo: "int", extra: true },
+      { campo: "data_vencimento", titulo: "Data de vencimento (vazio = data + prazo)", tipo: "date", extra: true },
+      { campo: "estado_pagamento", titulo: "Estado do pagamento", opcoes: "estados_pagamento", extra: true },
+      { campo: "data_recebimento", titulo: "Data de recebimento (se Paga)", tipo: "date", extra: true },
     ],
     cobranca: true,
     colunas: [
@@ -62,12 +65,13 @@ const TABELAS = {
   outros_gastos: {
     nome: "Outros Gastos", curto: "Outros", comprovativo: true, estados: "estados_outros",
     campos: [
-      { campo: "categoria", titulo: "Categoria", opcoes: "categorias_outros" },
-      { campo: "descricao", titulo: "Descrição" },
-      { campo: "estado_efatura", titulo: "Estado e-Fatura", opcoes: "estados_outros" },
-      { campo: "estado_pagamento", titulo: "Pagamento ao fornecedor", opcoes: "estados_pagamento_despesa", gestao: true },
-      { campo: "data_vencimento", titulo: "Data de vencimento (vazio = data + 30 dias)", tipo: "date", gestao: true },
-      { campo: "data_pagamento", titulo: "Data de pagamento (se Pago; vazio = hoje)", tipo: "date", gestao: true },
+      { campo: "categoria", titulo: "Tipo de gasto", opcoes: "categorias_outros", ajuda: "Portagens, seguro, escritório…" },
+      { campo: "descricao", titulo: "Descrição", ajuda: "Uma nota curta para se lembrar do gasto." },
+      { campo: "documento_ref", titulo: "Nº da fatura", extra: true, ajuda: "Aparece no topo da fatura." },
+      { campo: "estado_efatura", titulo: "Estado e-Fatura", opcoes: "estados_outros", extra: true, ajuda: "Se já tem a fatura certa no e-Fatura." },
+      { campo: "estado_pagamento", titulo: "Pagamento ao fornecedor", opcoes: "estados_pagamento_despesa", gestao: true, extra: true },
+      { campo: "data_vencimento", titulo: "Data de vencimento (vazio = data + 30 dias)", tipo: "date", gestao: true, extra: true },
+      { campo: "data_pagamento", titulo: "Data de pagamento (se Pago; vazio = hoje)", tipo: "date", gestao: true, extra: true },
     ],
     colunas: [
       { campo: "data", titulo: "Data", tipo: "data" }, { campo: "matricula", titulo: "Matrícula" },
@@ -86,12 +90,54 @@ const FILTROS_COBRANCA = [
 const JSQR_URL = "/static/vendor/jsQR.js";
 const TABS_MOTORISTA = [{ id: "meus", nome: "Os meus registos" }];
 const TABS = [
-  { id: "dashboard", nome: "Resultados", icone: "📊" },
-  { id: "despesas", nome: "Despesas", icone: "🧾" },
-  { id: "faturacao", nome: "Faturação", icone: "💶" },
-  { id: "frota", nome: "Frota", icone: "🚛" },
-  { id: "impostos", nome: "Impostos", icone: "🏛" },
+  { id: "dashboard", nome: "Resultados", svg: "chart" },
+  { id: "despesas", nome: "Despesas", svg: "receipt" },
+  { id: "faturacao", nome: "Faturação", svg: "file-text" },
+  { id: "frota", nome: "Frota", svg: "truck" },
+  { id: "impostos", nome: "Impostos", svg: "landmark" },
 ];
+
+// v6.14: ícones lineares uniformes (traço 1,75, estilo Lucide), sempre acompanhados de texto. Gerados em JS e sem
+// atributo xmlns para o index.html continuar sem qualquer endereço externo.
+const ICONES = {
+  truck: '<path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"/><path d="M15 18H9"/><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.62l-3.48-4.35A1 1 0 0 0 17.52 8H14"/><circle cx="17" cy="18" r="2"/><circle cx="7" cy="18" r="2"/>',
+  fuel: '<path d="M3 22h12"/><path d="M4 9h10"/><path d="M14 22V4a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v18"/><path d="M14 13h2a2 2 0 0 1 2 2v2a2 2 0 0 0 4 0V9.83a2 2 0 0 0-.59-1.42L18 5"/>',
+  wrench: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+  receipt: '<path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"/><path d="M12 17.5v-11"/>',
+  "file-text": '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
+  landmark: '<path d="M3 22h18"/><path d="M6 18v-7"/><path d="M10 18v-7"/><path d="M14 18v-7"/><path d="M18 18v-7"/><path d="M12 2l8 5H4z"/>',
+  chart: '<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>',
+  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/>',
+  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  settings: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+  smartphone: '<rect width="14" height="20" x="5" y="2" rx="2"/><path d="M12 18h.01"/>',
+  "log-out": '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/>',
+  alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  "chevron-right": '<path d="m9 18 6-6-6-6"/>',
+  "chevron-down": '<path d="m6 9 6 6 6-6"/>',
+  "arrow-left": '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+  "check-circle": '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="m9 11 3 3L22 4"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+  trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+  pencil: '<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/>',
+  copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  wallet: '<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>',
+  "arrow-down-left": '<path d="M17 7 7 17"/><path d="M17 17H7V7"/>',
+  "arrow-up-right": '<path d="M7 7h10v10"/><path d="M7 17 17 7"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  qr: '<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/>',
+  gauge: '<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
+  lock: '<rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  calendar: '<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/>',
+  shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',
+  euro: '<path d="M4 10h12"/><path d="M4 14h9"/><path d="M19 6a7.7 7.7 0 0 0-5.2-2A7.9 7.9 0 0 0 6 12c0 4.4 3.5 8 7.8 8 2 0 3.8-.8 5.2-2"/>',
+  paperclip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+  camera: '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/>',
+};
+function iconeSvg(nome, classe = "w-5 h-5") {
+  return `<svg class="${classe}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" ` +
+    `stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${ICONES[nome] || ICONES["file-text"]}</svg>`;
+}
 const PILLS_DESPESAS = [
   { v: "todas", n: "Todas" }, { v: "gasoleo", n: "Gasóleo / AdBlue" }, { v: "oficina", n: "Oficina" },
   { v: "outros", n: "Portagens & Outros" }, { v: "fixos", n: "Custos Fixos Mensais" },
@@ -407,6 +453,11 @@ function gravarLocal(chave, valor) {
   try { localStorage.setItem(chave, JSON.stringify(valor)); } catch (_) { /* */ }
 }
 
+// v6.14: escapa texto do utilizador antes de o pôr em x-html (resumo do formulário)
+function escHtml(v) {
+  return String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
 function formVazio(tabela = "gasoleo") {
   chaveKmRef = ""; // formulário novo: volta a pedir a leitura de referência ao PC
   return {
@@ -414,6 +465,7 @@ function formVazio(tabela = "gasoleo") {
     ficheiro: null, preview: null, comprovativoAtual: null, aGuardar: false,
     qr: null, qrInfo: null, planosSel: [],
     kmRef: null, kmRefCarregado: false, forcarKm: false,
+    maisOpcoes: false, // v6.14: passo 3 do formulário guiado (recolhido no modo Dia a Dia)
   };
 }
 
@@ -493,6 +545,10 @@ window.kaventra = function () {
     desp: { tipo: "todas", itens: [], soma_sem_iva: 0, soma_iva: 0, soma_final: 0, importar: false },
     frota: { nova: false },
     alertasAberto: true,
+    abertos: {}, // v6.14: cartões com «Ver detalhes» abertos no modo Dia a Dia (chave → true)
+    alertasVer: false, // v6.14: no modo Dia a Dia os alertas ficam numa faixa discreta até serem abertos
+    movimentos: [],
+    movimento: null,
     extrato: novoExtrato(),
     qr: { aberto: false, estado: "", erro: "", camara: false },
     impostos: { modo: "trimestral", trimestre: null, iva: null, irc: null, iuc: null, cfg: null, docs: null, docsAberto: false, isp: null, ispTrimestre: null },
@@ -533,6 +589,21 @@ window.kaventra = function () {
     ehAdmin() { return this.sessao.perfil === "admin"; },
     ehContab() { return this.sessao.perfil === "contabilidade"; },
     ehGestao() { return this.ehAdmin() || this.ehContab(); },
+    icone(nome, classe) { return iconeSvg(nome, classe); },
+    // v6.14: modo de interface por utilizador — «simples» (Dia a Dia, omissão) ou «avancado» (vista completa)
+    modoSimples() { return this.sessao.modo_interface !== "avancado"; },
+    async mudarModo(modo) {
+      const antes = this.sessao.modo_interface || "simples";
+      if (modo === antes) return;
+      this.sessao.modo_interface = modo; // instantâneo: a vista muda já, o servidor grava em segundo plano
+      try {
+        await api("/api/utilizadores/me/interface", json("PATCH", { modo_interface: modo }));
+        if (this.tab === "dashboard") this.$nextTick(() => { if (grafico) grafico.resize(); if (graficoEvolucao) graficoEvolucao.resize(); });
+      } catch (e) {
+        this.sessao.modo_interface = antes;
+        this.avisar("Não foi possível mudar o modo de visualização: " + (e.message || e), true);
+      }
+    },
     // Estado e-Fatura e confirmação da contabilidade (linhas e cartões de Despesas)
     classeEfatura(r) { return ["Pedir 2ª Via", "Sem Fatura"].includes(r.estado_efatura) ? "bg-red-100 text-red-700" : "bg-green-100 text-green-800"; },
     podeConfirmar(r) { return this.ehGestao() && (!r.confirmado_por || this.ehAdmin()); },
@@ -664,7 +735,7 @@ window.kaventra = function () {
         this.login.password = "";
         this.login.ver = false;
         this.limparEstado();
-        this.sessao = { verificada: true, auth_ativa: r.auth_ativa, perfil: r.perfil, nome: r.nome };
+        this.sessao = { verificada: true, auth_ativa: r.auth_ativa, perfil: r.perfil, nome: r.nome, modo_interface: r.modo_interface || "simples" };
         gravarLocal("kaventra.perfil", r.perfil);
         if (corpo.utilizador_id !== undefined) gravarLocal("kaventra.ultimoUtilizador", { id: corpo.utilizador_id, nome: r.nome, perfil: r.perfil });
         await this.entrarNaApp();
@@ -688,6 +759,10 @@ window.kaventra = function () {
       if (grafico) { try { grafico.destroy(); } catch (_) { /* */ } grafico = null; }
       if (graficoEvolucao) { try { graficoEvolucao.destroy(); } catch (_) { /* */ } graficoEvolucao = null; }
       this.dash = { kpis: {}, linhas: [], alertas: [], tesouraria: null, alertas_manutencao: [], alertas_contratos: [], evolucao: null };
+      this.movimentos = [];
+      this.movimento = null;
+      this.alertasVer = false;
+      this.abertos = {};
       this.kmEdit = { matricula: null, km: "", forcar: false, ref: null, aGuardar: false };
       this.lista = { itens: [], total: 0, soma_sem_iva: 0, soma_final: 0 };
       this.pendentes = { itens: [], total: 0, valor_sem_iva: 0 };
@@ -790,7 +865,7 @@ window.kaventra = function () {
     avisar(texto, erro = false) {
       this.aviso = { texto, erro };
       clearTimeout(this._avisoTimer);
-      this._avisoTimer = setTimeout(() => (this.aviso.texto = ""), erro ? 6000 : 3000);
+      this._avisoTimer = setTimeout(() => (this.aviso.texto = ""), erro ? 6000 : 4000);
     },
     erro(e) { this.avisar(e.message || String(e), true); },
 
@@ -902,7 +977,9 @@ window.kaventra = function () {
     async carregarDemoEstado() { this.demo = await api("/api/demo"); },
 
     async carregarDashboard() {
-      this.dash = await api("/api/dashboard?" + this.paramsPeriodo());
+      const [dash] = await Promise.all([api("/api/dashboard?" + this.paramsPeriodo()),
+        this.carregarMovimentos().catch((e) => { console.warn("Últimos movimentos indisponíveis", e); this.movimentos = []; })]);
+      this.dash = dash;
       if (this.dash.custos_fixos_gerados) this.avisar(`${this.dash.custos_fixos_gerados} custo(s) fixo(s) lançado(s) automaticamente em Outros Gastos`);
       this.$nextTick(() => {
         this.desenharGrafico(); this.desenharEvolucao();
@@ -1241,6 +1318,7 @@ window.kaventra = function () {
       else { fm.taxaModo = "manual"; fm.taxaManual = String(q.taxa_iva).replace(".", ","); }
       if ("estado_efatura" in fm.f) fm.f.estado_efatura = q.estado_efatura;
       if (fm.tabela === "oficina" && !fm.f.fornecedor) fm.f.fornecedor = `NIF ${q.nif_emitente}`;
+      if ("documento_ref" in fm.f && !fm.f.documento_ref && q.documento) fm.f.documento_ref = q.documento;
       if (avisar) this.avisar(`Fatura lida: ${this.eur(q.valor_final)} · NIF ${q.nif_emitente}`);
     },
 
@@ -1285,6 +1363,7 @@ window.kaventra = function () {
         f.estado_pagamento = (this.config.estados_pagamento || ["Pendente"])[0];
       }
       if ("data_pagamento" in f) { f.data_vencimento = ""; f.data_pagamento = ""; }
+      if ("documento_ref" in f) f.documento_ref = "";
       this.form.f = f;
       this.form.valor = String(r.valor_sem_iva).replace(".", ",");
       const taxa = Number(r.taxa_iva);
@@ -1301,6 +1380,52 @@ window.kaventra = function () {
         const reg = await api(`/api/registos/${r.tabela}/${r.id}`);
         this.duplicar(r.tabela, reg);
       } catch (e) { this.erro(e); }
+    },
+
+    // ------------------------------------------------ v6.14: formulário guiado
+    tituloForm() {
+      const t = this.form.tabela;
+      const gas = `Abastecimento de ${this.form.f && this.form.f.produto === "AdBlue" ? "AdBlue" : "Gasóleo"}`;
+      if (this.form.id) return "Editar " + ({ gasoleo: gas, oficina: "Reparação na Oficina", outros_gastos: "Outro Gasto", faturacao: "Fatura a Cliente" }[t] || "Registo");
+      return { gasoleo: "Registar " + gas, oficina: "Registar Reparação na Oficina", outros_gastos: "Registar Outro Gasto", faturacao: "Emitir Fatura a Cliente" }[t] || "Novo Registo";
+    },
+    subtituloForm() {
+      if (this.form.id) return this.form.registadoPor ? `Registado por ${this.form.registadoPor}. Altere o que precisar e guarde.` : "Altere o que precisar e guarde.";
+      return TIPOS_QR.includes(this.form.tabela) ? "Leia o QR Code da fatura ou preencha os passos abaixo." : "Preencha os passos abaixo. O IVA é calculado sozinho.";
+    },
+    tituloPasso2() {
+      return { gasoleo: "Valor e Quilómetros", oficina: "Valor e Quilómetros", outros_gastos: "Tipo de Gasto e Valor", faturacao: "Cliente e Valor" }[this.form.tabela] || "Valor";
+    },
+    textoMaisOpcoes() {
+      return { gasoleo: "fornecedor, nº fatura, anexo", oficina: "fornecedor, nº fatura, anexo", outros_gastos: "nº fatura, anexo, pagamento", faturacao: "nº fatura, prazo, pagamento" }[this.form.tabela] || "";
+    },
+    camposForm(extra) {
+      return (TABELAS[this.form.tabela]?.campos || []).filter((c) => !!c.extra === extra && (!c.gestao || this.ehGestao()));
+    },
+    // Frase final em linguagem natural: «Vai registar 245,00 € (+ IVA) de Gasóleo no camião 12-RZ-06 com 1.714.200 km.»
+    resumoRegisto() {
+      const fm = this.form, f = fm.f || {};
+      const c = this.calculo();
+      if (!f.matricula || c.valor_sem_iva === null) return "";
+      const b = (t) => `<b>${escHtml(t)}</b>`;
+      const valor = fm.modo === "final" ? `${b(this.eur(c.valor_final))} (IVA incluído)` : `${b(this.eur(c.valor_sem_iva))} (+ IVA)`;
+      const d = f.data ? this.dataLegivel(f.data) : "";
+      const quando = !d ? "" : d === "Hoje" ? ", hoje" : d === "Ontem" ? ", ontem" : `, a ${escHtml(d)}`;
+      const geral = f.matricula === "GERAL";
+      const verbo = fm.id ? "Vai alterar para" : "Vai registar";
+      if (fm.tabela === "faturacao") {
+        const cli = f.cliente ? ` ao cliente ${b(f.cliente)}` : "";
+        return `${fm.id ? "Vai alterar a fatura para" : "Vai faturar"} ${valor}${cli}${geral ? " (sem camião associado)" : ` pelo camião ${b(f.matricula)}`}${quando}.`;
+      }
+      let oque = "";
+      if (fm.tabela === "gasoleo") {
+        const l = lerNumero(f.quantidade);
+        oque = `de ${b(f.produto || "Gasóleo")}` + (l !== null && !Number.isNaN(l) && l > 0 ? ` (${b(this.num(l) + " L")})` : "");
+      } else if (fm.tabela === "oficina") oque = `de ${b("Oficina")}` + (f.descricao ? ` (${escHtml(f.descricao)})` : "");
+      else oque = `de ${b(f.categoria || "Outros gastos")}`;
+      const km = "km" in f ? lerKm(f.km) : null;
+      const camiao = geral ? " sem camião associado (Geral)" : ` no camião ${b(f.matricula)}`;
+      return `${verbo} ${valor} ${oque}${camiao}${km ? ` com ${b(this.kmFmt(km))}` : ""}${quando}.`;
     },
 
     taxa() {
@@ -1334,11 +1459,13 @@ window.kaventra = function () {
 
     async guardar() {
       const fm = this.form;
-      if (!fm.f.matricula) return this.avisar("Escolha a matrícula", true);
+      if (!fm.f.matricula) return this.avisar("Falta escolher o camião (passo 1).", true);
+      if (!fm.f.data) return this.avisar("Falta a data da fatura (passo 1).", true);
       const t = this.taxa();
-      if (t === null || t < 0) return this.avisar("Indique uma taxa de IVA válida", true);
+      if (t === null || t < 0 || t > 100) return this.avisar("A taxa de IVA tem de ser um número entre 0 e 100 (por exemplo 23).", true);
       const v = lerNumero(fm.valor);
-      if (v === null || Number.isNaN(v)) return this.avisar("Indique um valor válido", true);
+      if (v === null || Number.isNaN(v)) return this.avisar("Falta o valor: escreva o montante em euros, por exemplo 245,00.", true);
+      if (v < 0) return this.avisar("O valor não pode ser negativo.", true);
 
       const dados = { ...fm.f, taxa_iva: t };
       for (const c of TABELAS[fm.tabela].campos) if (dados[c.campo] === "") dados[c.campo] = null;
@@ -1364,7 +1491,7 @@ window.kaventra = function () {
           // Edição (só administrador, com ligação ao PC)
           const reg = await api(`/api/registos/${fm.tabela}/${fm.id}`, json("PUT", dados));
           if (ficheiro) await this.enviarFicheiro(fm.tabela, reg.id, ficheiro);
-          this.avisar("Registo atualizado" + (reg.planos_atualizados && reg.planos_atualizados.length
+          this.avisar("Alterações guardadas com sucesso" + (reg.planos_atualizados && reg.planos_atualizados.length
             ? ` · ${reg.planos_atualizados.length} plano(s) de manutenção atualizado(s)` : ""));
           fm.aberto = false;
           await this.recarregarTudo();
@@ -1381,7 +1508,7 @@ window.kaventra = function () {
         fm.aberto = false;
         await this.atualizarFila();
         const r = await this.sincronizar();
-        if (r.enviados) this.avisar("Registo guardado");
+        if (r.enviados) this.avisar("Registo guardado com sucesso");
         else if (r.erro) this.avisar("Não foi possível guardar: " + r.erro, true);
         else this.avisar("Sem ligação: registo guardado no telemóvel. Pendente de sincronização com o PC.", true);
       } catch (e) {
@@ -1500,6 +1627,100 @@ window.kaventra = function () {
       this.desp.tipo = tipo || "todas";
       await this.abrirTab("despesas");
     },
+    // ------------------------------------------------ v6.14: modo Dia a Dia (atalhos e últimos movimentos)
+    atalhos() {
+      const t = this.tiposPermitidos();
+      const lista = [];
+      if (t.includes("gasoleo")) lista.push({ id: "gasoleo", nome: "Registar Gasóleo", sub: "Abastecimento e quilómetros", svg: "fuel", cor: "bg-blue-50 text-blue-700" });
+      if (t.includes("oficina")) lista.push({ id: "oficina", nome: "Registar Oficina", sub: "Reparação ou revisão", svg: "wrench", cor: "bg-slate-100 text-slate-700" });
+      if (t.includes("faturacao")) lista.push({ id: "faturacao", nome: "Emitir Fatura", sub: "Serviço feito a um cliente", svg: "file-text", cor: "bg-green-50 text-green-700" });
+      if (this.ehGestao()) lista.push({ id: "importar", nome: "Carregar Ficheiro", sub: "Extrato, Via Verde ou e-Fatura", svg: "upload", cor: "bg-slate-100 text-slate-700" });
+      return lista;
+    },
+    usarAtalho(id) { return id === "importar" ? this.irImportar() : this.novo(id); },
+    async carregarMovimentos() {
+      const tabelas = ["gasoleo", "oficina", "outros_gastos", "faturacao"];
+      const p = this.paramsPeriodo();
+      const listas = await Promise.all(tabelas.map((t) => api(`/api/registos/${t}?` + p)));
+      const itens = [];
+      listas.forEach((l, n) => (l.itens || []).forEach((r) => itens.push({ ...r, _tabela: tabelas[n] })));
+      itens.sort((a, b) => String(b.data).localeCompare(String(a.data)) || b.id - a.id);
+      this.movimentos = itens.slice(0, 12);
+    },
+    dataLegivel(iso) {
+      if (!iso) return "";
+      const d = new Date(String(iso).slice(0, 10) + "T00:00:00");
+      if (isNaN(d)) return this.dataPT(iso);
+      const hoje = new Date(); hoje.setHours(0, 0, 0, 0);
+      const dias = Math.round((hoje - d) / 86400000);
+      if (dias === 0) return "Hoje";
+      if (dias === 1) return "Ontem";
+      const opcoes = { day: "numeric", month: "long" };
+      if (d.getFullYear() !== hoje.getFullYear()) opcoes.year = "numeric";
+      return d.toLocaleDateString("pt-PT", opcoes);
+    },
+    matriculaTexto(m) { return m === "GERAL" ? "Geral" : m || ""; },
+    tituloMovimento(m) {
+      const mat = this.matriculaTexto(m.matricula);
+      if (m._tabela === "gasoleo") return `${m.produto && m.produto !== "Gasóleo" ? m.produto : "Gasóleo"} · ${mat}`;
+      if (m._tabela === "oficina") return `Oficina · ${mat}`;
+      if (m._tabela === "faturacao") return `Fatura · ${m.cliente || mat}`;
+      return `${m.categoria || "Outros gastos"} · ${mat}`;
+    },
+    subMovimento(m) {
+      if (m._tabela === "faturacao") return m.cliente ? this.matriculaTexto(m.matricula) : "";
+      return m.fornecedor || (m._tabela === "outros_gastos" ? "" : m.descricao) || "";
+    },
+    iconeMovimento(m) { return { gasoleo: "fuel", oficina: "wrench", faturacao: "file-text" }[m._tabela] || "receipt"; },
+    corMovimento(m) {
+      if (m._tabela === "faturacao") return "bg-green-50 text-green-700";
+      if (m._tabela === "gasoleo") return "bg-blue-50 text-blue-700";
+      return "bg-slate-100 text-slate-700";
+    },
+    // Etiqueta única e legível: âmbar = falta fazer algo; vermelho = atraso real; verde = tudo certo
+    etiquetaMovimento(m) {
+      const verde = "bg-green-100 text-green-800", ambar = "bg-amber-100 text-amber-900", vermelho = "bg-red-100 text-red-800";
+      if (m._tabela === "faturacao") {
+        if (m.estado_pagamento === "Paga") return { texto: "Paga", classe: verde };
+        if (m.vencida) return { texto: "Em atraso", classe: vermelho };
+        return { texto: "Por receber", classe: ambar };
+      }
+      if (["Pedir 2ª Via", "Sem Fatura"].includes(m.estado_efatura)) return { texto: "Falta fatura", classe: ambar };
+      if (m.estado_pagamento_atual === "Vencido") return { texto: "Pagamento em atraso", classe: vermelho };
+      if (m.estado_pagamento_atual === "Pendente") return { texto: "Por pagar", classe: ambar };
+      if (m.confirmado_por || m.estado_efatura === "Confirmada e-Fatura" || m.estado_efatura === "Isento IVA") return { texto: "Confirmada", classe: verde };
+      return { texto: "Registada", classe: "bg-slate-100 text-slate-700" };
+    },
+    detalhesMovimento(m) {
+      const linhas = [
+        ["Camião", this.matriculaTexto(m.matricula)],
+        ["Data", this.dataPT(String(m.data || "").slice(0, 10))],
+        [m._tabela === "faturacao" ? "Cliente" : "Fornecedor", m._tabela === "faturacao" ? m.cliente : m.fornecedor],
+        ["Categoria", m.categoria],
+        ["Descrição", m.descricao],
+        ["Produto", m._tabela === "gasoleo" ? m.produto : ""],
+        ["Litros", m.quantidade ? this.num(m.quantidade) + " L" : ""],
+        ["Quilómetros", m.km ? this.kmFmt(m.km) : ""],
+        ["Nº do documento", m.documento_ref || m.num_fatura],
+        ["Taxa de IVA", m.taxa_iva !== null && m.taxa_iva !== undefined ? this.num(m.taxa_iva) + " %" : ""],
+        ["Fatura (e-Fatura)", m.estado_efatura],
+        ["Pagamento", m._tabela === "faturacao" ? this.celula(m, { campo: "estado_pagamento" }) : (this.temPagamento(m) ? this.textoPagamento(m) : "")],
+        ["Registado por", m.registado_por],
+        ["Confirmado por", m.confirmado_por],
+      ];
+      return linhas.filter((l) => l[1] !== null && l[1] !== undefined && String(l[1]).trim() !== "");
+    },
+    abrirMovimento(m) { this.movimento = m; },
+    editarMovimento() {
+      const m = this.movimento;
+      this.movimento = null;
+      if (m) this.editar(m._tabela, m);
+    },
+    async apagarMovimento() {
+      const m = this.movimento;
+      if (m && await this.apagar(m._tabela, m)) this.movimento = null;
+    },
+
     async irImportar() {
       this.desp.importar = true;
       await this.abrirTab("despesas");
@@ -1595,6 +1816,24 @@ window.kaventra = function () {
         return { ...p, texto: this.dataPT(val), estado: this.textoAlerta({ dias }), classe };
       });
     },
+    // v6.14: «Ver detalhes» — no modo Avançado está sempre tudo visível
+    verDetalhes(k) { return !this.modoSimples() || !!this.abertos[k]; },
+    alternarDetalhes(k) { this.abertos = { ...this.abertos, [k]: !this.abertos[k] }; },
+    revisaoViatura(v) {
+      const planos = this.planosDaMatricula(v.matricula);
+      if (!planos.length) return { texto: "Sem plano de revisão", classe: "bg-slate-100 text-slate-700" };
+      const p = planos.reduce((a, b) => (b.km_restantes < a.km_restantes ? b : a));
+      const km = fmtInt.format(Math.abs(p.km_restantes));
+      if (p.km_restantes <= 0) return { texto: `${p.tipo_servico}: em atraso ${km} km`, classe: "bg-red-50 text-red-800" };
+      if (p.alerta === "urgente" || p.alerta === "aviso") return { texto: `${p.tipo_servico}: faltam ${km} km`, classe: "bg-amber-50 text-amber-900" };
+      return { texto: `Revisão em dia · faltam ${km} km`, classe: "bg-green-50 text-green-800" };
+    },
+    etiquetasViatura(v) {
+      const curtos = { validade_ipo: "IPO", validade_seguro: "Seguro", validade_tacografo: "Tacógrafo" };
+      return this.prazosViatura(v).filter((p) => curtos[p.campo]).map((p) => ({
+        ...p, curto: curtos[p.campo], estadoCurto: p.estado === "Sem data" ? "sem data" : p.estado === "Em dia" ? "em dia" : p.estado.toLowerCase(),
+      }));
+    },
     iucDaViatura(m) { return (this.iuc.itens || []).filter((i) => i.matricula === m); },
     planosDaMatricula(m) { return (this.manut.itens || []).filter((p) => p.matricula === m); },
     progressoManut(p) {
@@ -1638,7 +1877,8 @@ window.kaventra = function () {
         await api(`/api/registos/${tabela}/${r.id}`, { method: "DELETE" });
         this.avisar("Registo apagado");
         await this.recarregarTudo();
-      } catch (e) { this.erro(e); }
+        return true;
+      } catch (e) { this.erro(e); return false; }
     },
 
     // Motorista: corrige/apaga os seus próprios registos nas primeiras 24 h (o servidor confirma dono, prazo e e-Fatura)
@@ -2456,7 +2696,7 @@ window.kaventra = function () {
       if (this.viewer) return "viewer";
       if (this.rgpdAberto) return "rgpd";
       if (this.kmEdit.motorista && this.kmEdit.matricula) return "kmEdit";
-      for (const k of ["iucForm", "viaturaForm", "manutForm", "custoForm", "acesso"]) if (this[k]) return k;
+      for (const k of ["iucForm", "viaturaForm", "manutForm", "custoForm", "acesso", "movimento"]) if (this[k]) return k;
       return this.form.aberto ? "form" : "";
     },
     fecharTopo() {

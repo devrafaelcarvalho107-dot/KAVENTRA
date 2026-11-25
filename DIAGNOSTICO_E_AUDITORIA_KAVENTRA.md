@@ -10,11 +10,11 @@ Data da auditoria: 24/11/2026 · Versão auditada: 6.8 → **6.9** · Regra: nen
 |---|---|---|
 | Servidor | FastAPI + uvicorn na porta 8000, lançado por `servidor_tray.py` (ícone junto ao relógio) | Sem janela (`INICIAR_KAVENTRA.vbs` → `pythonw`). Fechar o browser não para o servidor. |
 | Base de dados | SQLite `dados/transportes.db`, `journal_mode = wal` (confirmado) | 4 viaturas, 43 gasóleos, 1 oficina, 344 outros gastos, 5 faturas, 1 custo fixo, 1 plano de manutenção, 2 utilizadores, 535 linhas de auditoria. |
-| PWA offline | `static/sw.js` com cache `kaventra-v6-13`; `index.html`/`app.js` em *network-first* | Bibliotecas locais em `static/vendor/` (sem pedidos externos). Fila offline em IndexedDB com `client_uuid` (sem duplicados). |
+| PWA offline | `static/sw.js` com cache `kaventra-v6-14`; `index.html`/`app.js` em *network-first* | Bibliotecas locais em `static/vendor/` (sem pedidos externos). Fila offline em IndexedDB com `client_uuid` (sem duplicados). |
 | Acesso externo | `tunel.py`, modo escolhido por `KAVENTRA_TUNEL` no `.env` (definido) | Tailscale Funnel ou Cloudflare Tunnel; o vigilante reinicia o túnel após 2 falhas. |
 | Arranque com o Windows | Tarefa agendada `KAVENTRA_Servidor` no estado **Ready** | Início de sessão, atraso de 10 s, `pythonw.exe` do `venv`. |
 | Backups | Diários automáticos (`auto_AAAA-MM-DD.zip`, retenção de 30 dias) + cópia externa opcional (ZIP e, desde a v6.12, `KAVENTRA_db_AAAA-MM-DD.db`) | Backup de hoje presente (`auto_2026-11-24.zip`). Também existe `pre_v68_…db` da última migração. |
-| Testes | 344 testes `pytest` (base temporária, `.env` isolado) | 100 % a passar após a v6.13. `node --check static/app.js` sem erros. |
+| Testes | 349 testes `pytest` (base temporária, `.env` isolado) | 100 % a passar após a v6.14. `node --check static/app.js` sem erros. |
 
 ---
 
@@ -98,6 +98,7 @@ Revogação instantânea por `token_version`. Bloqueio após 8 falhas em 15 min.
 | 25/11/2026 | **6.11** | Km atual sempre sincronizado: matrículas sem hífenes, km com separadores de milhares, km no fornecedor e sem falsos bloqueios de salto nas importações (ver secção 7). |
 | 25/11/2026 | **6.12** | Resiliência do servidor, validades documentais, mapa ISP trimestral, tesouraria real, meses fechados para contabilidade e Modo Motorista (ver secção 8). |
 | 25/11/2026 | **6.13** | Acessibilidade (WCAG AA), dados oficiais da empresa nos ecrãs e exportações, e RGPD: nota no login, exportação e anonimização de utilizadores (ver secção 9). |
+| 25/11/2026 | **6.14** | Interface simplificada para uso diário: modo «Dia a Dia» / «Avançado» por utilizador, Saldo Operacional do Mês, atalhos rápidos, Últimos Movimentos, registo guiado em 3 passos com resumo e listas com «Ver detalhes» (ver secção 10). |
 
 ---
 
@@ -226,3 +227,20 @@ estritamente necessário). Alterações à base de dados **aditivas**: linhas `e
 | RGPD | Nota curta no ecrã de login e modal «Privacidade & Auditoria (RGPD)» (dados tratados, finalidade e conservação, direitos). `GET /api/utilizadores/{id}/exportar-rgpd?formato=json|csv` (perfil sem credenciais, registos lançados/confirmados, auditoria). `POST /api/utilizadores/{id}/anonimizar`: só utilizadores desativados; nome «Utilizador Anonimizado #ID», credencial aleatória, sessões revogadas, sem reativação. Os registos (`registado_por`, `confirmado_por`) e o `auditoria_log` ficam intactos por obrigação fiscal (10 anos). |
 
 Cache da PWA `kaventra-v6-13`. Versão da API `6.13.0`.
+
+---
+
+## 10. Interface simplificada «Dia a Dia» v6.14 (25/11/2026)
+
+Objetivo: uso diário por pessoas com pouca experiência digital, sem perder nenhuma função fiscal (inspiração: Nubank, Wise e Apple HIG — um número principal, ações grandes, linguagem simples, pormenores técnicos só a pedido). Alteração à base de dados **aditiva**: coluna `utilizadores.modo_interface TEXT DEFAULT 'simples'` (`COLUNAS_V614`); o admin do `.env` (sem linha em `utilizadores`) guarda a preferência em `configuracoes` (`modo_interface_env:<perfil>:<nome>`). Testes em `tests/test_v614.py` (5 casos).
+
+| Área | v6.14 |
+|---|---|
+| Modo de interface | Seletor «Dia a Dia \| Avançado» no cabeçalho (`#seletor-modo`). Preferência por utilizador em `PATCH /api/utilizadores/me/interface` `{modo_interface: simples\|avancado}` (todos os perfis; inválido → 400; sem sessão → 401; auditoria `MODO_INTERFACE` com antes/depois); devolvida em `/api/login` e `/api/sessao`. A mudança é imediata, por CSS (`.modo-simples`, `.so-simples`, `.so-avancado`), sem recarregar dados. |
+| Resultados | Cartão principal «Saldo Operacional do Mês» (`#saldo-operacional`, S/IVA: faturado − despesas, com a legenda «Valores sem IVA referentes a …»), faixa de alertas resumida (`#faixa-alertas`), 4 atalhos grandes (`#atalhos-rapidos`: Gasóleo, Oficina, Outros Gastos, Faturação) e «Últimos Movimentos» (`#ultimos-movimentos`, modal de detalhe `data-dialogo="movimento"`). KPIs, gráficos e tabelas ficam no modo Avançado. |
+| Novo registo | Modal guiado em 3 passos: 1 «Camião e Data» (botões de matrícula, quilómetros atuais), 2 valor e campos essenciais com texto de ajuda, 3 «Mais opções» recolhível (nº de documento, fornecedor, pagamento, anexo). Botão «← Voltar», resumo em linguagem natural antes de guardar (`#resumo-registo`, texto escapado com `escHtml`), botão «Guardar Registo» e mensagem verde «Registo guardado com sucesso» durante 4 s. Erros explicam o que falta e em que passo. Nenhum campo ou validação foi removido (km, IVA, mês fechado, QR AT). |
+| Despesas e Faturação | No modo Dia a Dia mostram sempre cartões, também no PC (`vista-cartoes`); IVA, registado/confirmado por e ações (comprovativo, confirmar, editar, duplicar, apagar) ficam em «Ver detalhes». |
+| Frota | Resumo por camião: «Quilómetros atuais», estado da próxima revisão e etiquetas IPO/Seguro/Tacógrafo; prazos, IUC e manutenção completos em «Ver detalhes». Geração de IUC só no modo Avançado. |
+| Acessibilidade | Mantém-se a v6.13: novo modal com `role="dialog"`, Escape, foco e Tab presos; botões de detalhe com `aria-expanded`; alvos tácteis ≥ 44 px. |
+
+Cache da PWA `kaventra-v6-14`. Versão da API `6.14.0`.
