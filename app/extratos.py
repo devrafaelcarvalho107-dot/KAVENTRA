@@ -30,7 +30,7 @@ from datetime import datetime
 
 from . import database as db
 from . import odometro
-from .calculos import arred, completar_valores, parse_data, parse_numero
+from .calculos import arred, completar_valores, parse_data, parse_km, parse_numero
 from .calculos import produto_combustivel, taxa_deduzida
 from .leitura import chave as _chave, ler_tabela, sem_acentos as _sem_acentos
 
@@ -496,7 +496,7 @@ def processar(con: sqlite3.Connection, conteudo: bytes, nome_ficheiro: str, tipo
                        ("valor_sem_iva", "taxa_iva", "valor_iva", "valor_final")},
                        "import_hash": h, "nif_emitente": nif, "documento_ref": doc or None,
                        "criado_por": "admin", "criado_em": agora}
-                km, aviso_km = (filtro_km.limpar(mat, parse_numero(bruto.get("km")), data)
+                km, aviso_km = (filtro_km.limpar(mat, parse_km(bruto.get("km")), data)
                                 if dest in odometro.TABELAS_KM else (None, None))
                 if dest in odometro.TABELAS_KM and not km and not aviso_km:
                     # v6.9: sem coluna de km, aproveita «Km: 1.704.500» escrito na descrição (só se for maior)

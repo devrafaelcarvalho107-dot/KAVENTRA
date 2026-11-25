@@ -9,7 +9,7 @@ import sqlite3
 
 from . import database as db
 from . import odometro
-from .calculos import completar_valores, parse_data, parse_numero, produto_combustivel, taxa_deduzida
+from .calculos import completar_valores, parse_data, parse_km, parse_numero, produto_combustivel, taxa_deduzida
 from .leitura import chave, ler_tabela
 
 # chave normalizada do cabeçalho -> campo interno
@@ -50,7 +50,7 @@ def importar_gasoleo_csv(con: sqlite3.Connection, conteudo: bytes, nome_ficheiro
     for n, linha in enumerate(linhas[1:], start=2):
         try:
             bruto = {campo: linha[i].strip() for i, campo in enumerate(cab) if campo and i < len(linha)}
-            m = db.normalizar_matricula(bruto.get("matricula"))
+            m = db.resolver_matricula(con, bruto.get("matricula"))  # v6.11: '12rz06' = '12-RZ-06'
             if not m:
                 raise ValueError("Matrícula em falta")
             if m == db.MATRICULA_GERAL:
@@ -60,8 +60,7 @@ def importar_gasoleo_csv(con: sqlite3.Connection, conteudo: bytes, nome_ficheiro
             final = parse_numero(bruto.get("valor_final"))
             if sem_iva is None and final is None:
                 raise ValueError("Valor S/IVA e Valor Final em falta")
-            km = parse_numero(bruto.get("km"))
-            km = int(round(km)) if km is not None else None
+            km = parse_km(bruto.get("km"))  # v6.11: '1.712.450' / '1 712 450 km'
             if km is not None and km < 0:
                 raise ValueError("Km negativos")
             km, aviso_km = filtro_km.limpar(m, km, data)  # v6.8: zero a mais / salto irrealista -> km vazio

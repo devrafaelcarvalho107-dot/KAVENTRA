@@ -12,8 +12,9 @@ from .calculos import arred, consumo_medio, custo_por_km, km_percorridos, resumo
 TABELAS: dict[str, dict] = {
     "gasoleo": {
         "campos": ["matricula", "data", "produto", "km", "quantidade", "valor_sem_iva", "taxa_iva",
-                   "valor_iva", "valor_final", "preco_base", "preco_acordado", "nif_emitente", "documento_ref"],
-        "texto": ["produto", "nif_emitente", "documento_ref"],
+                   "valor_iva", "valor_final", "preco_base", "preco_acordado", "nif_emitente", "documento_ref",
+                   "fornecedor"],
+        "texto": ["produto", "nif_emitente", "documento_ref", "fornecedor"],
         "comprovativo": True,
     },
     "oficina": {

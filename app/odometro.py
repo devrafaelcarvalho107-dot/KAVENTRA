@@ -166,8 +166,10 @@ def atualizar_manual(con: sqlite3.Connection, matricula: str, km: int, forcar: b
 
 
 class FiltroImportacao:
-    """Importações: descarta leituras > KM_MAXIMO ou com salto > SALTO_MAXIMO_IMPORTACAO face à referência
-    (maior leitura válida até à data da linha, incluindo as linhas já aceites do mesmo ficheiro)."""
+    """Importações: descarta só leituras corruptas (> KM_MAXIMO, p. ex. NIF ou nº de cartão na coluna Km).
+
+    v6.11: um salto grande face à referência (maior leitura válida até à data da linha, incluindo as linhas já
+    aceites do mesmo ficheiro) já não apaga os km de faturas reais; a leitura entra e atualiza o km atual."""
 
     def __init__(self, con: sqlite3.Connection):
         self.con = con
@@ -187,7 +189,7 @@ class FiltroImportacao:
         ref = _maior(lei)
         if so_superior and ref and km <= ref["km"]:
             return None, None
-        if km > KM_MAXIMO or (ref and km - ref["km"] > SALTO_MAXIMO_IMPORTACAO):
+        if km > KM_MAXIMO:
             de = f" (último válido: {formatar(ref['km'])} km)" if ref else ""
             return None, f"Km ignorados: {formatar(km)} km parece não ser do conta-quilómetros{de}"
         self.aceites.setdefault(matricula, []).append({"km": km, "data": (data or "")[:10], "origem": "importação"})

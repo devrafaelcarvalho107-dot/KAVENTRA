@@ -11,8 +11,8 @@ e telemóvel (PWA). Interface, mensagens de erro e commits em **português europ
 
 - **Backend** (`app/`): FastAPI + SQLite em WAL (`dados/transportes.db`), SQL direto, sem ORM. Ligações sempre com o
   gestor de contexto `database.conexao()` (commit/rollback na mesma transação).
-  - `main.py` rotas · `database.py` esquema, migrações, índices, `normalizar_matricula`, `chave_matricula`
-  - `calculos.py` IVA, totais, `parse_data/parse_numero`, `produto_combustivel`, `taxa_deduzida`, `sequencia_km`
+  - `main.py` rotas · `database.py` esquema, migrações, índices, `normalizar_matricula`, `resolver_matricula`, `chave_matricula`
+  - `calculos.py` IVA, totais, `parse_data/parse_numero/parse_km`, `produto_combustivel`, `taxa_deduzida`, `sequencia_km`
   - `leitura.py` (leitura única de CSV/XLSX para todas as importações: `ler_tabela`, `descodificar`, `chave`, `sem_acentos`)
   - `extratos.py` Via Verde/cartões/e-Fatura/personalizado · `importacao.py` CSV/XLSX de gasóleo · `saft.py` SAF-T PT
   - `relatorios.py` dashboard, listagens, tesouraria · `fiscal.py` IVA, IUC, IRC · `custos_fixos.py` · `manutencao.py`
@@ -23,7 +23,7 @@ e telemóvel (PWA). Interface, mensagens de erro e commits em **português europ
 - **Frontend** (`static/`): PWA mobile-first sem build (Alpine.js 3, Tailwind, Chart.js, jsQR) em `index.html`, `app.js`,
   `sw.js`. Bibliotecas **locais** em `static/vendor/` (só `alpine.min.js`, `tailwindcss.js`, `chart.umd.min.js`, `jsQR.js`):
   nenhum pedido externo, funciona offline. Ao mudar ficheiros estáticos subir a cache em `sw.js` (`kaventra-vX-Y`, atual
-  **`kaventra-v6-10`**; os testes verificam o valor). `index.html`/`app.js`/navegações em network-first (`no-store`).
+  **`kaventra-v6-11`**; os testes verificam o valor). `index.html`/`app.js`/navegações em network-first (`no-store`).
 - **Cache de frescura (`app.js`):** `seDesatualizado(chave, carregar)` evita repetir pedidos ao trocar de separador
   (dashboard por período, frota, definições, impostos) durante `FRESCO_MS` (30 s). Qualquer pedido não-GET bem-sucedido
   em `api()` incrementa `versaoDados` e invalida tudo; `invalidarDados()` corre em `periodoMudou`, `recarregarTudo` e
@@ -124,7 +124,11 @@ cabeçalho. Separador guardado em `localStorage` (`kaventra.tab`); id desconheci
   está coberta pelos `ix_*_mat_data`.
 - `migrar()` corre no arranque e no restauro e recalcula o km de todas as viaturas. Mudanças **só aditivas**; nunca apagar
   tabelas nem dados. Filtros de período com `substr(data, 1, 10) BETWEEN` (datas com hora contam no último dia).
-- Matrículas normalizadas para `00-AA-00` (`normalizar_matricula`); comparação solta com `chave_matricula` (só A-Z0-9).
+- Matrículas normalizadas para `00-AA-00` (`normalizar_matricula`, v6.11): `12rz06`, `12 RZ 06`, `12.rz.06` → `12-RZ-06`
+  (3 pares só de letras ou só de algarismos, com os dois tipos); GERAL, reboques e estrangeiras só em maiúsculas.
+  Registos e CSV de gasóleo usam `resolver_matricula` (se não existir tal e qual, procura a viatura pela chave);
+  comparação solta com `chave_matricula` (só A-Z0-9). `migrar()` corrige viaturas sem hífenes (`_corrigir_matriculas`,
+  ON UPDATE CASCADE; se a canónica já existir, os registos passam para ela e a variante fica inativa, nunca apagada).
   `GERAL` = custos/faturas sem viatura: só em Outros Gastos e Faturação; conta nos totais, IVA e IRC, sem €/km.
 
 ## Regras de negócio e fiscais
@@ -155,9 +159,13 @@ cabeçalho. Separador guardado em `localStorage` (`kaventra.tab`); id desconheci
   → 400; salto > `SALTO_MAXIMO` 25.000 → 400 «Salto suspeito…»; > 3.500.000 → 400 «Quilometragem irrealista…». Resposta com
   `km_suspeito: true`, `km`, `anterior`; `forcar_km=true` grava com `km_confirmado = 1`. UI: «Último registo conhecido»,
   diferença em direto e caixa «Confirmar mesmo esta quilometragem» (`KM_SALTO_MAXIMO` em `app.js`).
-- **Km da descrição** (`km_do_texto`): sem km no registo, lê «Km: 1.704.500», «Odómetro 1704500», «1704500 kms»
-  (1.000–3.500.000) de `descricao`/`documento_ref`; só aplica se for superior e não suspeito, sem bloquear.
-- **Importações** (`FiltroImportacao`): km > 3.500.000 ou salto > 25.000 → km vazio, linha importada com `aviso_km`
+- **Km formatados** (`calculos.parse_km`, `lerKm` em `app.js`; v6.11): `"1.712.450"`, `"1 712 450 km"`, `"1,712,450"` e
+  `"150.000"` → inteiro (grupos de 3 algarismos são sempre milhares). Usado nos registos, PATCH km, extratos e CSV.
+- **Km da descrição** (`km_do_texto`): sem km no registo, lê «Km: 1.704.500», «Odómetro 1704500», «1704500 kms»,
+  «Quilómetros: …» (1.000–3.500.000) de `descricao`/`documento_ref`/`fornecedor`; aplica se for superior à anterior
+  (v6.11: mesmo com salto > 25.000), sem validação de salto e sem bloquear. Gasóleo aceita `fornecedor` na API.
+- **Importações** (`FiltroImportacao`): só km > 3.500.000 (números corruptos: NIF, nº de cartão) → km vazio, linha
+  importada com `aviso_km`; v6.11: salto grande já não apaga os km de faturas reais
   (`km_ignorados`/`avisos_km`). `confirmar_extrato` e o CSV de gasóleo devolvem `odometros_atualizados` e «N odómetro(s)
   atualizado(s)»; a UI chama `recarregarTudo()`.
 - **Km percorridos / L/100 km** (`calculos.sequencia_km`): maior cadeia cronológica de leituras sem recuos nem saltos
@@ -242,7 +250,7 @@ node --check static/app.js                      # obrigatório antes de commits 
 
 Instalação: `INSTALAR.bat`. Configuração: `.env` (modelo `.env.example`). Testes em `tests/` (`test_api`,
 `test_base_dados`, `test_calculos`, `test_fiscal`, `test_v2`, `test_v4`, `test_v42`, `test_v5`, `test_v6`, `test_v61` …
-`test_v69`). Nunca escrever `\n` dentro de heredocs do shell para `app.js`; usar o editor. Estado, histórico e
+`test_v69`, `test_v611`). Nunca escrever `\n` dentro de heredocs do shell para `app.js`; usar o editor. Estado, histórico e
 correções em `DIAGNOSTICO_E_AUDITORIA_KAVENTRA.md`.
 
 ## Convenções

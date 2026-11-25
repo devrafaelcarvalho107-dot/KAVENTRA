@@ -1,6 +1,7 @@
 """Regras de negócio: IVA bidirecional, resultados (sempre S/IVA) e consumos."""
 from __future__ import annotations
 
+import re
 from typing import Iterable, Mapping
 
 TAXA_IVA_PADRAO = 23.0
@@ -195,6 +196,33 @@ def parse_numero(valor) -> float | None:
         return _finito(float(s), valor)
     except ValueError:
         raise ValueError(f"Número inválido: {valor}") from None
+
+
+_KM_UNIDADE = re.compile(r"(quil[oó]metros?|kms?)\.?$", re.IGNORECASE)
+_KM_MILHARES = re.compile(r"^\d{1,3}([.,]\d{3})+$")
+
+
+def parse_km(valor) -> int | None:
+    """Leitura do conta-quilómetros como inteiro: 1712450, '1.712.450', '1 712 450 km', '1,712,450', '150.000 kms'.
+
+    Grupos de 3 algarismos separados por ponto, vírgula ou espaço são sempre milhares (um odómetro não tem 3 casas
+    decimais: '150.000' = 150000 km, nunca 150). Vazio -> None; texto inválido -> ValueError (PT).
+    """
+    if valor is None:
+        return None
+    if isinstance(valor, (int, float)):  # bool -> ValueError em parse_numero
+        return int(round(parse_numero(valor)))
+    s = re.sub(r"[\s   ]+", "", str(valor))
+    s = _KM_UNIDADE.sub("", s)
+    if s == "":
+        return None
+    if _KM_MILHARES.match(s):
+        s = s.replace(".", "").replace(",", "")
+    try:
+        km = parse_numero(s)
+    except ValueError:
+        raise ValueError(f"Quilometragem inválida: {valor}") from None
+    return int(round(km)) if km is not None else None
 
 
 def _finito(numero: float, original) -> float:

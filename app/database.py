@@ -1,6 +1,7 @@
 """Base de dados SQLite do KAVENTRA: esquema, ligação e backups."""
 from __future__ import annotations
 
+import logging
 import os
 import re
 import sqlite3
@@ -45,7 +46,10 @@ CATEGORIA_PORTAGENS = "Portagens / Via Verde"
 ESTADOS_PAGAMENTO = ("Pendente", "Paga")
 PRAZO_PAGAMENTO_PADRAO = 30
 ESTADOS_OUTROS = ("Confirmada e-Fatura", "Pedir 2ª Via", "Isento IVA")
+log = logging.getLogger("kaventra")
+
 TABELAS_REGISTOS = ("gasoleo", "oficina", "faturacao", "outros_gastos")
+TABELAS_COM_MATRICULA = TABELAS_REGISTOS + ("iuc_registos", "custos_fixos", "manutencao_planos")
 PRAZOS_VIATURA = {
     "validade_seguro": "Seguro",
     "validade_ipo": "Inspeção (IPO)",
@@ -435,16 +439,70 @@ def migrar(con: sqlite3.Connection) -> None:
         "data_vencimento = date(data, '+' || COALESCE(prazo_dias, ?) || ' days') WHERE data_vencimento IS NULL",
         (PRAZO_PAGAMENTO_PADRAO, PRAZO_PAGAMENTO_PADRAO),
     )
+    # v6.11: matrículas sem hífenes passam ao formato canónico antes de recalcular os km
+    _corrigir_matriculas(con)
     # v6.8: km atual de cada viatura = maior leitura válida (gasóleo, oficina, leitura manual)
     from . import odometro
     odometro.recalcular_todas(con)
 
 
+# v6.11: matrícula portuguesa = 3 pares, cada um só de algarismos ou só de letras (00-AA-00, AA-00-00, 00-00-AA,
+# AA-00-AA), com ou sem hífenes, espaços ou pontos entre os pares
+_MATRICULA_PT = re.compile(r"^([A-Z0-9]{2})[\s.\-]*([A-Z0-9]{2})[\s.\-]*([A-Z0-9]{2})$")
+
+
 def normalizar_matricula(valor: str | None) -> str:
-    """'  00-aa-00 ' -> '00-AA-00'. Espaços internos múltiplos são reduzidos a um."""
+    """Formato canónico: '12rz06', '12 RZ 06', '12.rz.06' e ' 12-rz-06 ' -> '12-RZ-06'.
+
+    Só as matrículas portuguesas (3 pares homogéneos com letras e algarismos) ganham hífenes; GERAL, reboques e
+    matrículas estrangeiras ficam como estão (maiúsculas, espaços internos reduzidos a um).
+    """
     if valor is None:
         return ""
-    return re.sub(r"\s+", " ", str(valor)).strip().upper()
+    texto = re.sub(r"\s+", " ", str(valor)).strip().upper()
+    pt = _MATRICULA_PT.match(texto)
+    if pt:
+        pares = pt.groups()
+        if (all(p.isdigit() or p.isalpha() for p in pares) and any(p.isdigit() for p in pares)
+                and any(p.isalpha() for p in pares)):
+            return "-".join(pares)
+    return texto
+
+
+def resolver_matricula(con: sqlite3.Connection, valor: str | None) -> str:
+    """Matrícula canónica e, se não existir tal e qual, a viatura da frota com a mesma chave ('12RZ06' = '12-RZ-06')."""
+    m = normalizar_matricula(valor)
+    if not m or con.execute("SELECT 1 FROM viaturas WHERE matricula = ?", (m,)).fetchone():
+        return m
+    chave = chave_matricula(m)
+    for r in con.execute("SELECT matricula FROM viaturas"):
+        if chave_matricula(r[0]) == chave:
+            return r[0]
+    return m
+
+
+def _corrigir_matriculas(con: sqlite3.Connection) -> None:
+    """v6.11: viaturas gravadas sem hífenes ('12RZ06') passam a '12-RZ-06'. Os registos seguem pela chave estrangeira
+    (ON UPDATE CASCADE). Se a forma canónica já existir, os registos passam para ela e a variante fica inativa (nunca
+    se apaga). Um conflito de unicidade deixa essa viatura como estava e fica no log."""
+    for (m,) in con.execute("SELECT matricula FROM viaturas").fetchall():
+        canon = normalizar_matricula(m)
+        if canon == m:
+            continue
+        con.execute("SAVEPOINT corrigir_matricula")
+        try:
+            if con.execute("SELECT 1 FROM viaturas WHERE matricula = ?", (canon,)).fetchone():
+                for t in TABELAS_COM_MATRICULA:
+                    con.execute(f"UPDATE {t} SET matricula = ? WHERE matricula = ?", (canon, m))
+                con.execute("UPDATE viaturas SET ativa = 0 WHERE matricula = ?", (m,))
+            else:
+                con.execute("UPDATE viaturas SET matricula = ? WHERE matricula = ?", (canon, m))
+            con.execute("RELEASE corrigir_matricula")
+            log.info("Matrícula %s corrigida para %s", m, canon)
+        except sqlite3.IntegrityError as exc:
+            con.execute("ROLLBACK TO corrigir_matricula")
+            con.execute("RELEASE corrigir_matricula")
+            log.warning("Matrícula %s não foi corrigida para %s: %s", m, canon, exc)
 
 
 def chave_matricula(valor: str | None) -> str:

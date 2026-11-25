@@ -54,9 +54,10 @@ def test_km_da_descricao_so_conta_se_for_superior(cliente):
     r = oficina(cliente, descricao="Odómetro 1690000")
     assert r.status_code == 201, r.text
     assert r.json().get("km") in (None, 0)
-    # salto suspeito (+50.000): também é ignorado em silêncio
-    assert oficina(cliente, descricao="Odómetro 1750000").status_code == 201
     assert km_viatura()["km_atual"] == 1_700_000
+    # v6.11: um salto grande (+50.000) já não é descartado; só números corruptos (> 3.500.000)
+    assert oficina(cliente, descricao="Odómetro 1750000").status_code == 201
+    assert km_viatura()["km_atual"] == 1_750_000
 
 
 def test_km_explicito_tem_prioridade_sobre_a_descricao(cliente):

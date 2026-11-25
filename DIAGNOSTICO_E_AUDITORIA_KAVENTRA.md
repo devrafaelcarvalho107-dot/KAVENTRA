@@ -94,7 +94,8 @@ Revogação instantânea por `token_version`. Bloqueio após 8 falhas em 15 min.
 | 23/11/2026 | 6.7 | Importação CSV/XLSX completa com destino, categoria e matrícula por linha. |
 | 23–24/11/2026 | 6.8 | e-Fatura sem duplicados, conta-quilómetros blindado, km percorridos e L/100 km por cadeia coerente. |
 | 24/11/2026 | 6.9 | Auditoria: km atual automático, km lidos da descrição, resumo da Faturação filtrado e correções de datas. |
-| 24/11/2026 | **6.10** | Limpeza técnica sem alterar funcionalidades nem dados: leitura CSV/XLSX unificada (`leitura.py`), índices SQL, consultas N+1 removidas, cache de frescura no frontend (ver secção 6). |
+| 24/11/2026 | 6.10 | Limpeza técnica sem alterar funcionalidades nem dados: leitura CSV/XLSX unificada (`leitura.py`), índices SQL, consultas N+1 removidas, cache de frescura no frontend (ver secção 6). |
+| 25/11/2026 | **6.11** | Km atual sempre sincronizado: matrículas sem hífenes, km com separadores de milhares, km no fornecedor e sem falsos bloqueios de salto nas importações (ver secção 7). |
 
 ---
 
@@ -163,3 +164,25 @@ autónoma e manutenção devolvem JSON **idêntico** antes e depois.
 | N+1 | Dashboard: abastecimentos de todas as viaturas numa consulta. Frota/Manutenção: km de todas as viaturas numa consulta (`odometro.maior_por_viatura`) e janela `MAX() OVER`. Impostos: tributação autónoma numa consulta agregada. |
 | Frontend | Cache de frescura de 30 s por separador, invalidada por qualquer gravação; pesquisa com debounce de 250 ms; expressões repetidas passadas para métodos; cache da PWA `kaventra-v6-10`. |
 
+---
+
+## 7. Km atual da Frota e matrículas sem hífenes v6.11 (25/11/2026)
+
+**Diagnóstico (base real, só leitura):** a 12-RZ-06 tinha `km_atual` 1.730.000 (Oficina, 23/11/2026, registo «3 pneus»),
+igual na BD, na API e no cartão da Frota; todas as matrículas já tinham hífenes. As falhas encontradas numa base de
+teste foram de entrada de dados:
+
+| Falha | Antes | v6.11 |
+|---|---|---|
+| Matrícula `12rz06` / `12 RZ 06` num registo | 400 «A matrícula … não existe» | Gravada como `12-RZ-06` (`normalizar_matricula` + `resolver_matricula`) |
+| Viatura antiga gravada sem hífenes | Ficava como estava | `migrar()` corrige no arranque; os registos seguem por ON UPDATE CASCADE |
+| Km `"1.712.450"` / `"1 712 450 km"` | 400 «Número inválido»; `"150.000"` era lido como 150 | `parse_km` → 1712450 (servidor) e `lerKm` (aviso em direto) |
+| Km escrito no fornecedor | Ignorado | Lido como a descrição e o nº do documento |
+| Importação com salto > 25.000 km | Km apagado (`aviso_km`), km atual não subia | Aceite; só > 3.500.000 é ignorado |
+| Km da descrição com salto > 25.000 | Ignorado em silêncio | Aceite se for superior à leitura anterior |
+| Sincronização offline com o formulário aberto | Frota ficava com o km antigo | Recarrega as viaturas |
+
+Mantém-se a confirmação «Confirmar mesmo esta quilometragem» quando o km é **escrito à mão** com salto > 25.000
+(não impede a gravação). Migração testada numa cópia da base real: nenhuma matrícula nem contagem alterada.
+Anomalias já assinaladas na secção 4.4 (leituras da 12-RZ-06 na AA-35-PB, leitura 7.014.061) continuam por rever pelo
+utilizador. Cache da PWA `kaventra-v6-11`.

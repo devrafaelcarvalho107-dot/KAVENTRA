@@ -171,20 +171,20 @@ def test_importacao_ignora_numeros_que_nao_sao_do_conta_quilometros(cliente):
         "Cliente;Matrícula;Transação Firme;Posto;Produto;Quantidade;Valor;Valor Final;Iva;Id Transação;Condutor;Km\n"
         f"1;{M1};2026-03-01 10:00;PRIO X;Gasóleo;100,00;250,00;246,00;46,00;T1;Zé;1702500\n"   # normal
         f"1;{M1};2026-03-02 10:00;PRIO X;Gasóleo;100,00;250,00;246,00;46,00;T2;Zé;17025000\n"  # zero a mais
-        f"1;{M1};2026-03-03 10:00;PRIO X;Gasóleo;100,00;250,00;246,00;46,00;T3;Zé;1760000\n"   # +57.500
+        f"1;{M1};2026-03-03 10:00;PRIO X;Gasóleo;100,00;250,00;246,00;46,00;T3;Zé;1760000\n"   # +57.500 (v6.11: aceite)
         f"1;{M2};2026-03-04 10:00;PRIO Y;Gasóleo;50,00;130,00;123,00;23,00;T4;Zé;4500000\n"    # > 3.500.000
         f"1;{M2};2026-03-05 10:00;PRIO Y;Gasóleo;50,00;130,00;123,00;23,00;T5;Zé;90000\n"      # 1.ª leitura, normal
     )
     prev = analisar(cliente, "cartao_frota", csv)
     lin = por_linha(prev)
-    assert prev["km_ignorados"] == 3
-    assert [bool(lin[n].get("aviso_km")) for n in (2, 3, 4, 5, 6)] == [False, True, True, True, False]
+    assert prev["km_ignorados"] == 2
+    assert [bool(lin[n].get("aviso_km")) for n in (2, 3, 4, 5, 6)] == [False, True, False, True, False]
     assert lin[2]["km"] == 1_702_500 and lin[3]["km"] is None
     r = confirmar(cliente, "cartao_frota", csv, prev)
-    assert r["importados"] == 5 and r["km_ignorados"] == 3
+    assert r["importados"] == 5 and r["km_ignorados"] == 2
     kms = sorted((x["km"] or 0) for x in linhas("SELECT km FROM gasoleo"))
-    assert kms == [0, 0, 0, 90_000, 1_701_000, 1_702_500]
-    assert km_viatura(M1)["km_atual"] == 1_702_500 and km_viatura(M2)["km_atual"] == 90_000
+    assert kms == [0, 0, 90_000, 1_701_000, 1_702_500, 1_760_000]
+    assert km_viatura(M1)["km_atual"] == 1_760_000 and km_viatura(M2)["km_atual"] == 90_000
 
 
 def test_rota_patch_atualiza_km_com_validacao_e_auditoria(cliente):

@@ -258,4 +258,4 @@ def test_duplicar_nao_copia_documento_nem_comprovativo():
 
 
 def test_cache_do_service_worker_v6_5():
-    assert 'CACHE = "kaventra-v6-10"' in (RAIZ / "static" / "sw.js").read_text(encoding="utf-8")
+    assert 'CACHE = "kaventra-v6-11"' in (RAIZ / "static" / "sw.js").read_text(encoding="utf-8")

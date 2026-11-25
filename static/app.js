@@ -256,6 +256,17 @@ function lerNumero(v) {
   return Number.isFinite(n) ? n : NaN;
 }
 
+/** Km do conta-quilómetros (igual a calculos.parse_km): "1.712.450", "1 712 450 km" e "150.000" → inteiro */
+function lerKm(v) {
+  if (v === null || v === undefined) return null;
+  if (typeof v === "number") return Math.round(v);
+  let s = String(v).replace(/[\s   ]+/g, "").replace(/(quil[oó]metros?|kms?)\.?$/i, "");
+  if (!s) return null;
+  if (/^\d{1,3}([.,]\d{3})+$/.test(s)) s = s.replace(/[.,]/g, "");
+  const n = lerNumero(s);
+  return n === null || Number.isNaN(n) ? n : Math.round(n);
+}
+
 function arred(v, casas = 2) {
   const f = 10 ** casas;
   return Math.round((v + (v >= 0 ? 1e-9 : -1e-9)) * f) / f;
@@ -409,7 +420,7 @@ const kmPontos = (n) => String(Math.round(Number(n))).replace(/\B(?=(\d{3})+(?!\
 
 /** Diferença face à leitura anterior e motivo de suspeita (mesmas regras de app/odometro.py). */
 function avisoKm(valor, ref) {
-  const km = lerNumero(valor);
+  const km = lerKm(valor);
   if (km === null || Number.isNaN(km) || km <= 0) return null;
   const delta = ref ? Math.round(km - ref.km) : null;
   let msg = "";
@@ -1231,7 +1242,7 @@ window.kaventra = function () {
       if (fm.modo === "final") dados.valor_final = v; else dados.valor_sem_iva = v;
       if (fm.qr && TIPOS_QR.includes(fm.tabela)) dados.qr_at = fm.qr;
       if (fm.tabela === "oficina" && fm.planosSel.length) {
-        if (lerNumero(fm.f.km) === null) return this.avisar("Indique os km para atualizar o plano de manutenção", true);
+        if (lerKm(fm.f.km) === null) return this.avisar("Indique os km para atualizar o plano de manutenção", true);
         dados.atualizar_planos = [...fm.planosSel];
       }
       const aviso = this.kmAviso();
@@ -1332,6 +1343,7 @@ window.kaventra = function () {
       }
       if (res.enviados) {
         if (!this.form.aberto) await this.recarregarTudo().catch(() => {});
+        else { invalidarDados(); await this.carregarViaturas().catch(() => {}); } // km atual da Frota já sincronizado
         if (res.enviados > 1) this.avisar(`${res.enviados} registos sincronizados com o PC`);
       }
       return res;

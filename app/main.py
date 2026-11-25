@@ -39,6 +39,7 @@ from .calculos import (
     TAXA_IVA_PADRAO,
     completar_valores,
     parse_data,
+    parse_km,
     parse_numero,
 )
 from .rede import ip_local
@@ -77,7 +78,7 @@ async def lifespan(_app: FastAPI):
         tarefa.cancel()
 
 
-app = FastAPI(title="KAVENTRA", version="6.10.0", lifespan=lifespan)
+app = FastAPI(title="KAVENTRA", version="6.11.0", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -499,8 +500,8 @@ def km_da_viatura(matricula: str, request: Request, data: str | None = None, tab
 @app.patch("/api/viaturas/{matricula}/km")
 def atualizar_km(matricula: str, request: Request, dados: dict = Body(...)):
     """Botão «Atualizar Km» da Frota: leitura manual do conta-quilómetros (mesma validação anti-erro)."""
-    km = parse_numero(dados.get("km"))
-    if km is None or km <= 0 or km != int(km):
+    km = parse_km(dados.get("km"))
+    if km is None or km <= 0:
         raise ValueError("Indique os km do conta-quilómetros (número inteiro positivo)")
     forcar = _forcar_km(dados)
     with conexao() as con:
@@ -538,7 +539,7 @@ def preparar_registo(con: sqlite3.Connection, tabela: str, dados: dict, atual: d
         if "descricao" in reg and qr["referencia"] and qr["referencia"] not in (reg.get("descricao") or ""):
             reg["descricao"] = " · ".join(p for p in (_texto(reg.get("descricao")), qr["referencia"]) if p)
 
-    m = db.normalizar_matricula(reg.get("matricula"))
+    m = db.resolver_matricula(con, reg.get("matricula"))  # v6.11: '12rz06' = '12-RZ-06'
     if not m:
         raise ValueError("Indique a matrícula")
     if not con.execute("SELECT 1 FROM viaturas WHERE matricula = ?", (m,)).fetchone():
@@ -553,11 +554,9 @@ def preparar_registo(con: sqlite3.Connection, tabela: str, dados: dict, atual: d
             reg[c] = parse_numero(reg[c])
     reg["valor_iva"] = None  # é sempre recalculado
     if "km" in reg:
-        km = parse_numero(reg["km"])
-        if km is not None:
-            if km < 0:
-                raise ValueError("Os km não podem ser negativos")
-            km = int(round(km))
+        km = parse_km(reg["km"])  # v6.11: aceita '1.712.450' e '1 712 450 km'
+        if km is not None and km < 0:
+            raise ValueError("Os km não podem ser negativos")
         reg["km"] = km
     if reg.get("quantidade") is not None and reg["quantidade"] < 0:
         raise ValueError("A quantidade não pode ser negativa")
@@ -702,12 +701,16 @@ def _validar_km(con: sqlite3.Connection, tabela: str, reg: dict, dados: dict, at
         return
     excluir = (tabela, id_) if id_ is not None else None
     if not reg.get("km") and not (atual or {}).get("km"):
-        # v6.9: sem km no formulário, aproveita uma leitura escrita na descrição («Km: 1.704.500»), só se for
-        # maior do que a anterior e não for suspeita (nunca bloqueia o registo por causa disso)
-        km_txt = odometro.km_do_texto(" ".join(str(reg.get(c) or "") for c in ("descricao", "documento_ref")))
+        # v6.9: sem km no formulário, aproveita uma leitura escrita na descrição, nº do documento ou fornecedor
+        # («Km: 1.704.500»), só se for maior do que a anterior. v6.11: um salto grande já não a descarta (só
+        # > KM_MAXIMO, que km_do_texto já exclui) e nunca bloqueia o registo
+        texto = " ".join(str(reg.get(c) or "") for c in ("descricao", "documento_ref", "fornecedor"))
+        km_txt = odometro.km_do_texto(texto)
         ref = odometro.anterior(con, reg["matricula"], reg["data"], excluir) if km_txt else None
-        if km_txt and (ref is None or km_txt > ref["km"]) and not odometro.motivo_suspeito(km_txt, ref):
+        if km_txt and (ref is None or km_txt > ref["km"]):
             reg["km"] = km_txt
+            reg["km_confirmado"] = 0
+            return
     mudou = atual is None or any(reg.get(c) != atual.get(c) for c in ("km", "data", "matricula"))
     if not mudou:
         return
