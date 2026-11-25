@@ -13,6 +13,7 @@ import sqlite3
 from datetime import date, datetime
 
 from . import database as db
+from . import periodos
 from .calculos import arred, completar_valores, parse_data, parse_numero
 
 # Por categoria: IVA por omissão, matrícula sugerida ("GERAL" ou "viatura") e exemplo da descrição.
@@ -213,6 +214,8 @@ def _lancar(con: sqlite3.Connection, c, ano: int, mes: int, agora: str) -> bool:
     ref = _periodo_ref(ano, mes)
     if con.execute("SELECT 1 FROM outros_gastos WHERE custo_fixo_id = ? AND periodo_ref = ?",
                    (c["id"], ref)).fetchone():
+        return False
+    if periodos.esta_fechado(con, ref + "-01"):  # v6.12: mês fechado para contabilidade -> não lança
         return False
     valores = {
         "matricula": c["matricula"],

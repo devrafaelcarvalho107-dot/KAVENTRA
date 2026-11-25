@@ -28,6 +28,9 @@ const TABELAS = {
       { campo: "descricao", titulo: "Descrição" },
       { campo: "km", titulo: "Km (conta-quilómetros)", tipo: "int" },
       { campo: "estado_efatura", titulo: "Estado e-Fatura", opcoes: "estados_oficina" },
+      { campo: "estado_pagamento", titulo: "Pagamento ao fornecedor", opcoes: "estados_pagamento_despesa", gestao: true },
+      { campo: "data_vencimento", titulo: "Data de vencimento (vazio = data + 30 dias)", tipo: "date", gestao: true },
+      { campo: "data_pagamento", titulo: "Data de pagamento (se Pago; vazio = hoje)", tipo: "date", gestao: true },
     ],
     colunas: [
       { campo: "data", titulo: "Data", tipo: "data" }, { campo: "matricula", titulo: "Matrícula" },
@@ -62,6 +65,9 @@ const TABELAS = {
       { campo: "categoria", titulo: "Categoria", opcoes: "categorias_outros" },
       { campo: "descricao", titulo: "Descrição" },
       { campo: "estado_efatura", titulo: "Estado e-Fatura", opcoes: "estados_outros" },
+      { campo: "estado_pagamento", titulo: "Pagamento ao fornecedor", opcoes: "estados_pagamento_despesa", gestao: true },
+      { campo: "data_vencimento", titulo: "Data de vencimento (vazio = data + 30 dias)", tipo: "date", gestao: true },
+      { campo: "data_pagamento", titulo: "Data de pagamento (se Pago; vazio = hoje)", tipo: "date", gestao: true },
     ],
     colunas: [
       { campo: "data", titulo: "Data", tipo: "data" }, { campo: "matricula", titulo: "Matrícula" },
@@ -75,7 +81,7 @@ const TABELAS = {
 const TIPOS_MOTORISTA = ["gasoleo", "oficina", "outros_gastos"];
 const TIPOS_QR = ["gasoleo", "oficina", "outros_gastos"];
 const FILTROS_COBRANCA = [
-  { v: "", n: "Todas" }, { v: "Pendentes", n: "Pendentes" }, { v: "Vencidas", n: "Vencidas" }, { v: "Pagas", n: "Pagas" },
+  { v: "", n: "Todas" }, { v: "Recebidas", n: "Recebidas" }, { v: "A Vencer", n: "A Vencer" }, { v: "Vencidas", n: "Vencidas" },
 ];
 const JSQR_URL = "/static/vendor/jsQR.js";
 const TABS_MOTORISTA = [{ id: "meus", nome: "Os meus registos" }];
@@ -451,6 +457,8 @@ window.kaventra = function () {
     aSincronizar: false,
     aguardaLogin: false,
     meus: [],
+    painelMot: { viaturas: [], carregado: false },   // v6.12: Modo Motorista (viaturas, documentos, manutenção)
+    fechados: [],   // v6.12: meses fechados para contabilidade [{periodo, fechado_em, fechado_por, nota}]
     acesso: null,
     viaturaForm: null,
     kmEdit: { matricula: null, km: "", forcar: false, ref: null, aGuardar: false },
@@ -481,7 +489,7 @@ window.kaventra = function () {
     alertasAberto: true,
     extrato: novoExtrato(),
     qr: { aberto: false, estado: "", erro: "", camara: false },
-    impostos: { modo: "trimestral", trimestre: null, iva: null, irc: null, iuc: null, cfg: null, docs: null, docsAberto: false },
+    impostos: { modo: "trimestral", trimestre: null, iva: null, irc: null, iuc: null, cfg: null, docs: null, docsAberto: false, isp: null, ispTrimestre: null },
     aviso: { texto: "", erro: false },
     _avisoTimer: null,
 
@@ -537,7 +545,7 @@ window.kaventra = function () {
       try {
         this.config = await api("/api/config");
         gravarLocal("kaventra.config", this.config);
-        await this.carregarViaturas();
+        await Promise.all([this.carregarViaturas(), this.carregarFechados()]);
         if (this.ehGestao()) {
           this.anos = await api("/api/anos");
           await Promise.all([this.ehAdmin() ? this.carregarDemoEstado() : null, this.carregarPendentes()]);
@@ -676,9 +684,11 @@ window.kaventra = function () {
       this.iuc = { itens: [], resumo: {} };
       this.custos = { itens: [], total_mensal_sem_iva: 0, total_mensal_final: 0 };
       this.manut = { itens: [], limiar_aviso_km: 2500 };
-      this.impostos = { modo: "trimestral", trimestre: null, iva: null, irc: null, iuc: null, cfg: null, docs: null, docsAberto: false };
+      this.impostos = { modo: "trimestral", trimestre: null, iva: null, irc: null, iuc: null, cfg: null, docs: null, docsAberto: false, isp: null, ispTrimestre: null };
       this.filtros = { matricula: "", q: "", estado: "" };
       this.meus = [];
+      this.painelMot = { viaturas: [], carregado: false };
+      this.fechados = [];
       this.viaturas = [];
       this.config = {};
       this.acesso = null;
@@ -722,12 +732,35 @@ window.kaventra = function () {
     },
     celula(r, c) {
       if (c.campo === "estado_pagamento") {
-        if (r.vencida) return `Vencida · ${r.dias_atraso} d`;
-        if (r.estado_pagamento === "Paga") return "Paga" + (r.data_recebimento ? " " + this.dataPT(r.data_recebimento) : "");
-        return r.estado_pagamento || "Pendente";
+        if (r.vencida) return `Vencida · ${this.diasAtraso(r.dias_atraso)}`;
+        if (r.estado_pagamento === "Paga") return "Recebida" + (r.data_recebimento ? " " + this.dataPT(r.data_recebimento) : "");
+        return "A vencer" + (r.data_vencimento ? " " + this.dataPT(r.data_vencimento) : "");
       }
       return this.formatar(r[c.campo], c.tipo);
     },
+    diasAtraso(n) { return `${n} dia${n === 1 ? "" : "s"} em atraso`; },
+    // v6.12: pagamento de uma despesa a fornecedor (oficina / outros gastos)
+    temPagamento(r) { return ["oficina", "outros_gastos"].includes(r._tabela) && !!r.estado_pagamento_atual; },
+    textoPagamento(r) {
+      if (r.estado_pagamento_atual === "Vencido") return "Vencido · " + this.diasAtraso(r.dias_atraso);
+      if (r.estado_pagamento_atual === "Pendente") return "Por pagar" + (r.data_vencimento ? " até " + this.dataPT(r.data_vencimento) : "");
+      return "Pago" + (r.data_pagamento ? " " + this.dataPT(r.data_pagamento) : "");
+    },
+    classePagamento(r) {
+      if (r.estado_pagamento_atual === "Vencido") return "bg-red-600 text-white font-bold";
+      if (r.estado_pagamento_atual === "Pendente") return "bg-amber-100 text-amber-900";
+      return "bg-slate-100 text-slate-600";
+    },
+    async marcarDespesaPaga(r) {
+      return this.comEstado("pagd" + r._tabela + r.id, async () => {
+        try {
+          await api(`/api/registos/${r._tabela}/${r.id}/pagar`, json("POST", { data_pagamento: hojeISO() }));
+          this.avisar(`Despesa marcada como paga (${this.dataPT(hojeISO())})`);
+          await this.carregarDespesas();
+        } catch (e) { this.erro(e); }
+      });
+    },
+    fluxo() { return this.dash.fluxo_caixa || {}; },
     classeEstado(campo, v, r) {
       if (campo === "estado_pagamento") {
         if (r && r.vencida) return "inline-block rounded-full px-2 py-0.5 text-xs font-bold bg-red-600 text-white whitespace-nowrap";
@@ -774,20 +807,20 @@ window.kaventra = function () {
         } else if (id === "definicoes") {
           await Promise.all([seDesatualizado("viaturas", () => this.carregarViaturas()),
             seDesatualizado("demo", () => this.carregarDemoEstado())]);
-        } else if (id === "meus") await this.carregarMeus();
+        } else if (id === "meus") await Promise.all([this.carregarMeus(), this.carregarPainelMotorista()]);
         else if (id === "impostos") await seDesatualizado("impostos:" + this.paramsPeriodo(), () => this.carregarImpostos());
       } catch (e) { this.erro(e); }
     },
 
-    async periodoMudou() { this.impostos.trimestre = null; invalidarDados(); await this.abrirTab(this.tab); },
+    async periodoMudou() { this.impostos.trimestre = null; this.impostos.ispTrimestre = null; invalidarDados(); await this.abrirTab(this.tab); },
 
     async recarregarTudo() {
       invalidarDados();
       if (!this.ehGestao()) {
-        await Promise.all([this.carregarViaturas(), this.carregarMeus()]);
+        await Promise.all([this.carregarViaturas(), this.carregarMeus(), this.carregarFechados(), this.carregarPainelMotorista()]);
         return;
       }
-      await Promise.all([this.carregarViaturas(), this.carregarPendentes(), this.ehAdmin() ? this.carregarDemoEstado() : null,
+      await Promise.all([this.carregarViaturas(), this.carregarPendentes(), this.carregarFechados(), this.ehAdmin() ? this.carregarDemoEstado() : null,
         api("/api/anos").then((a) => (this.anos = a))]);
       await this.abrirTab(this.tab);
     },
@@ -796,7 +829,64 @@ window.kaventra = function () {
       this.viaturas = await api("/api/viaturas");
       gravarLocal("kaventra.viaturas", this.viaturas.map(({ matricula, descricao, ativa, geral }) => ({ matricula, descricao, ativa, geral })));
     },
-    async carregarMeus() { this.meus = await api("/api/meus-registos?limite=40"); },
+    async carregarMeus() { this.meus = await api("/api/meus-registos?limite=10"); },   // v6.12: os últimos 10
+    // ------------------------------------------------ v6.12: Modo Motorista
+    async carregarPainelMotorista() {
+      try { this.painelMot = { ...(await api("/api/motorista/painel")), carregado: true }; }
+      catch (e) { if (!(e instanceof ErroRede)) throw e; }   // offline: mantém o último painel
+    },
+    abrirKmMotorista(m) {
+      const v = this.painelMot.viaturas.find((x) => x.matricula === m) || this.painelMot.viaturas[0];
+      if (!v) return this.avisar("Não tem viaturas atribuídas. Fale com o administrador.", true);
+      this.abrirKmEdit(v);
+      this.kmEdit.motorista = true;
+    },
+    mudarViaturaKm(m) { this.abrirKmMotorista(m); },
+    classeEstadoViatura(v) {
+      return { alerta: "border-red-500 bg-red-50", aviso: "border-amber-400 bg-amber-50" }[v.estado] || "border-emerald-400 bg-white";
+    },
+    textoEstadoViatura(v) { return { alerta: "⛔ Atenção", aviso: "⚠ Em breve" }[v.estado] || "✓ Tudo em dia"; },
+    classeDocumento(d) {
+      return { caducado: "bg-red-600 text-white", a_expirar: "bg-amber-200 text-amber-900", em_dia: "bg-emerald-100 text-emerald-800" }[d.estado]
+        || "bg-slate-100 text-slate-500";
+    },
+    textoManutencao(p) {
+      if (p.km_restantes == null) return "sem leitura de km";
+      return p.km_restantes <= 0 ? `em atraso ${this.kmFmt(-p.km_restantes)}` : `faltam ${this.kmFmt(p.km_restantes)}`;
+    },
+    // ------------------------------------------------ v6.12: meses fechados para contabilidade
+    async carregarFechados() {
+      try { this.fechados = await api("/api/periodos-fechados"); }
+      catch (e) { if (!(e instanceof ErroRede)) throw e; }   // offline: mantém a lista anterior
+    },
+    periodoDe(ano, mes) { return `${ano}-${String(mes).padStart(2, "0")}`; },
+    periodoCabecalho() { return this.mes ? this.periodoDe(this.ano, this.mes) : null; },
+    mesFechado(p) { return !!p && this.fechados.some((f) => f.periodo === p); },
+    infoFechado(p) { return this.fechados.find((f) => f.periodo === p) || null; },
+    periodoFecho() { return this.periodoDe(this.ano, this.mesBaseIva()); },
+    textoPeriodo(p) { return p ? `${MESES[Number(p.slice(5, 7)) - 1]} ${p.slice(0, 4)}` : ""; },
+    async fecharMes() {
+      const p = this.periodoFecho();
+      if (!confirm(`Fechar ${this.textoPeriodo(p)} para contabilidade?\n\nDepois de fechado, ninguém pode criar, editar, apagar nem importar registos com data nesse mês até ser reaberto.`)) return;
+      return this.comEstado("fecho", async () => {
+        try {
+          await api("/api/periodos-fechados", json("POST", { periodo: p }));
+          await this.carregarFechados();
+          this.avisar(`🔒 ${this.textoPeriodo(p)} fechado para contabilidade`);
+        } catch (e) { this.erro(e); }
+      });
+    },
+    async reabrirMes() {
+      const p = this.periodoFecho();
+      if (!confirm(`Reabrir ${this.textoPeriodo(p)}? Os registos desse mês voltam a poder ser alterados.`)) return;
+      return this.comEstado("fecho", async () => {
+        try {
+          await api(`/api/periodos-fechados/${p}`, { method: "DELETE" });
+          await this.carregarFechados();
+          this.avisar(`${this.textoPeriodo(p)} reaberto`);
+        } catch (e) { this.erro(e); }
+      });
+    },
     async carregarDemoEstado() { this.demo = await api("/api/demo"); },
 
     async carregarDashboard() {
@@ -899,7 +989,7 @@ window.kaventra = function () {
       return this.comEstado("paga" + r.id, async () => {
         try {
           await api(`/api/faturacao/${r.id}/pagar`, json("POST", { data_recebimento: hojeISO() }));
-          this.avisar(`Fatura ${r.num_fatura || ""} marcada como paga (${this.dataPT(hojeISO())})`);
+          this.avisar(`Fatura ${r.num_fatura || ""} marcada como recebida (${this.dataPT(hojeISO())})`);
           await this.carregarLista();
         } catch (e) { this.erro(e); }
       });
@@ -1019,7 +1109,7 @@ window.kaventra = function () {
           json("PATCH", { km: aviso.km, forcar_km: !!k.forcar }));
         this.avisar(`Km atualizados: ${k.matricula} · ${this.kmFmt(r.km_atual)}`);
         this.fecharKmEdit();
-        await this.carregarViaturas();
+        await Promise.all([this.carregarViaturas(), this.tab === "meus" ? this.carregarPainelMotorista() : null]);
       } catch (e) {
         if (e.corpo && e.corpo.km_suspeito) k.ref = e.corpo.anterior;
         this.erro(e);
@@ -1182,6 +1272,7 @@ window.kaventra = function () {
         f.data_recebimento = "";
         f.estado_pagamento = (this.config.estados_pagamento || ["Pendente"])[0];
       }
+      if ("data_pagamento" in f) { f.data_vencimento = ""; f.data_pagamento = ""; }
       this.form.f = f;
       this.form.valor = String(r.valor_sem_iva).replace(".", ",");
       const taxa = Number(r.taxa_iva);
@@ -1486,10 +1577,10 @@ window.kaventra = function () {
     prazosViatura(v) {
       return this.PRAZOS.map((p) => {
         const val = v[p.campo];
-        if (!val) return { ...p, texto: "—", classe: "bg-slate-100 text-slate-500" };
+        if (!val) return { ...p, texto: "—", estado: "Sem data", classe: "bg-slate-100 text-slate-500" };
         const dias = Math.round((new Date(val) - new Date(hojeISO())) / 86400000);
         const classe = dias < 0 ? "bg-red-100 text-red-800" : dias <= 30 ? "bg-amber-100 text-amber-900" : "bg-green-50 text-green-800";
-        return { ...p, texto: this.dataPT(val), classe };
+        return { ...p, texto: this.dataPT(val), estado: this.textoAlerta({ dias }), classe };
       });
     },
     iucDaViatura(m) { return (this.iuc.itens || []).filter((i) => i.matricula === m); },
@@ -1507,11 +1598,14 @@ window.kaventra = function () {
     PRAZOS: [
       { campo: "validade_seguro", nome: "Seguro" }, { campo: "validade_ipo", nome: "Inspeção (IPO)" },
       { campo: "validade_iuc", nome: "IUC" }, { campo: "validade_tacografo", nome: "Tacógrafo" },
+      { campo: "validade_licenca", nome: "Licença / Alvará" },
     ],
+    // v6.12: o mesmo texto no cartão da Frota, nos alertas e no Modo Motorista
     textoAlerta(a) {
-      if (a.dias < 0) return `expirou há ${-a.dias} dia(s)`;
-      if (a.dias === 0) return "expira hoje";
-      return `expira em ${a.dias} dia(s)`;
+      if (a.dias < 0) return `Caducado há ${-a.dias} dia(s)`;
+      if (a.dias === 0) return "Expira hoje";
+      if (a.dias <= 30) return `Expira em ${a.dias} dia(s)`;
+      return "Em dia";
     },
     kmFmt(v) { return v === null || v === undefined ? "—" : kmPontos(v) + " km"; },
     eurKm(v) { return v === null || v === undefined ? "—" : fmt4.format(v) + " €/km"; },
@@ -1818,21 +1912,34 @@ window.kaventra = function () {
       this.impostos.modo = cfg.regime_iva === "mensal" ? "mensal" : "trimestral";
       const p = new URLSearchParams({ ano: this.ano });
       p.set(this.ivaMensal() ? "mes" : "trimestre", this.ivaMensal() ? this.mesBaseIva() : this.trimestreIva());
-      const [iva, irc, iuc] = await Promise.all([
+      const [iva, irc, iuc, isp] = await Promise.all([
         api("/api/impostos/iva?" + p), api(`/api/impostos/irc?ano=${this.ano}`), api(`/api/iuc?ano=${this.ano}`),
+        api(`/api/relatorios/isp-trimestral?ano=${this.ano}&trimestre=${this.trimestreIsp()}`),
       ]);
       if (seq !== this._impSeq) return;   // resposta de um pedido antigo (o período já mudou)
       this.impostos.iva = iva;
       this.impostos.irc = irc;
       this.impostos.iuc = iuc;
+      this.impostos.isp = isp;
       const f = (v) => String(v ?? "").replace(".", ",");
       this.impostos.cfg = {
         taxa_irc_pme: f(cfg.taxa_irc_pme), taxa_irc_normal: f(cfg.taxa_irc_normal),
         derrama: f(cfg.derrama), taxa_tributacao_autonoma: f(cfg.taxa_tributacao_autonoma),
+        taxa_reembolso_isp: f(cfg.taxa_reembolso_isp),
       };
       if (this.impostos.docsAberto) await this.carregarDocumentosIva(p);
       else this.impostos.docs = null;
     },
+
+    // ------------------------------------------------ v6.12: mapa trimestral ISP (gasóleo profissional)
+    trimestreIsp() { return this.impostos.ispTrimestre || Math.ceil(this.mesBaseIva() / 3); },
+    async escolherTrimestreIsp(t) {
+      this.impostos.ispTrimestre = t;
+      try { this.impostos.isp = await api(`/api/relatorios/isp-trimestral?ano=${this.ano}&trimestre=${t}`); }
+      catch (e) { this.erro(e); }
+    },
+    urlIsp(formato) { return `/api/relatorios/isp-trimestral?ano=${this.ano}&trimestre=${this.trimestreIsp()}&formato=${formato}`; },
+    litros(v) { return Number(v || 0).toLocaleString("pt-PT", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " L"; },
 
     async alternarDocumentosIva() {
       this.impostos.docsAberto = !this.impostos.docsAberto;
@@ -2404,7 +2511,9 @@ window.kaventra = function () {
       this.backups.a_trabalhar = true;
       try {
         const r = await api("/api/backups/zip", { method: "POST" });
-        this.avisar("Backup criado: " + r.ficheiro);
+        const ext = r.externa || {};
+        if (ext.erro) this.erro(new Error("Backup local criado (" + r.ficheiro + "), mas a cópia externa falhou: " + ext.erro));
+        else this.avisar("Backup criado: " + r.ficheiro + (ext.copiado ? " · base de dados copiada para a pasta externa" : ""));
         await this.carregarBackups();
       } catch (e) { this.erro(e); }
       this.backups.a_trabalhar = false;

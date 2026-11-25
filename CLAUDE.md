@@ -19,11 +19,12 @@ e telemóvel (PWA). Interface, mensagens de erro e commits em **português europ
   - `odometro.py` conta-quilómetros · `qr_at.py` QR Code AT · `auth.py` perfis e sessões · `auditoria.py`
   - `backup_zip.py` backup/restauro · `zerar.py` limpeza total · `contabilidade.py` ZIP do contabilista · `excel.py`
   - `vigilante.py` watchdog, log e backup diário · `tunel.py`/`rede.py` acesso externo · `arranque.py` autostart
+  - `isp.py` mapa trimestral do reembolso de ISP (v6.12) · `periodos.py` meses fechados para contabilidade (v6.12)
   - `demo.py` · `config.py`
 - **Frontend** (`static/`): PWA mobile-first sem build (Alpine.js 3, Tailwind, Chart.js, jsQR) em `index.html`, `app.js`,
   `sw.js`. Bibliotecas **locais** em `static/vendor/` (só `alpine.min.js`, `tailwindcss.js`, `chart.umd.min.js`, `jsQR.js`):
   nenhum pedido externo, funciona offline. Ao mudar ficheiros estáticos subir a cache em `sw.js` (`kaventra-vX-Y`, atual
-  **`kaventra-v6-11`**; os testes verificam o valor). `index.html`/`app.js`/navegações em network-first (`no-store`).
+  **`kaventra-v6-12`**; os testes verificam o valor). `index.html`/`app.js`/navegações em network-first (`no-store`).
 - **Cache de frescura (`app.js`):** `seDesatualizado(chave, carregar)` evita repetir pedidos ao trocar de separador
   (dashboard por período, frota, definições, impostos) durante `FRESCO_MS` (30 s). Qualquer pedido não-GET bem-sucedido
   em `api()` incrementa `versaoDados` e invalida tudo; `invalidarDados()` corre em `periodoMudou`, `recarregarTudo` e
@@ -33,32 +34,43 @@ e telemóvel (PWA). Interface, mensagens de erro e commits em **português europ
 ## Separadores e interface
 
 Administrador: **exatamente 5** separadores (barra superior no PC, inferior no telemóvel). Seletor Ano/Mês global no
-cabeçalho. Separador guardado em `localStorage` (`kaventra.tab`); id desconhecido abre o primeiro.
+cabeçalho, com o selo **🔒 Mês Fechado** (`#badge-mes-fechado`) quando o mês escolhido está fechado. Separador guardado
+em `localStorage` (`kaventra.tab`); id desconhecido abre o primeiro.
 
 1. **Resultados** (`dashboard`): alertas unificados recolhíveis (prazos legais, manutenção por km, faturas vencidas,
    custos fixos/contratos a terminar), 4 KPIs S/IVA, tesouraria, tabela por matrícula (L/100 km, €/km), gráficos
-   (incluindo «Evolução mensal» `#grafico-evolucao`), Exportar Excel e **📦 Pacote Contabilidade (.zip)**.
+   (incluindo «Evolução mensal» `#grafico-evolucao`), Exportar Excel e **📦 Pacote Contabilidade (.zip)**. Cartão
+   **Tesouraria real** (`#fluxo-caixa`, `fluxo_caixa` do dashboard, C/IVA): recebido/pago no período, por receber e por
+   pagar (A Vencer | Vencido), saldo do período e previsto, lado a lado com o resultado económico S/IVA.
 2. **Despesas** (`despesas`): pills Todas | Gasóleo/AdBlue | Oficina | Portagens & Outros | Custos Fixos Mensais |
    Faturas em Falta (e-Fatura); filtro de matrícula, pesquisa, importação de extratos. Junção no frontend de
    `/api/registos/{gasoleo|oficina|outros_gastos}`. Cada linha mostra «Registado por»; gasóleo de pesados de mercadorias
-   sem km ou fatura mostra **⚠ Faltam dados ISP**.
-3. **Faturação** (`faturacao`): filtros Pendentes/Vencidas/Pagas; cartões de resumo de `GET /api/faturacao/resumo`
+   sem km ou fatura mostra **⚠ Faltam dados ISP**. Oficina e Outros Gastos têm pagamento ao fornecedor (Pago |
+   Pendente, vencimento, «Marcar Paga»; «Vencido» é só vista).
+3. **Faturação** (`faturacao`): filtros Todas | Recebidas | A Vencer | Vencidas (a API aceita também Pendentes/Pagas); cartões de resumo de `GET /api/faturacao/resumo`
    (com filtro de matrícula, sem recarregar o Dashboard); «Marcar como Paga»; **✔ Confirmar Todos os Pagamentos**;
    **Importar SAF-T (XML)** com pré-visualização (matrícula editável; sem matrícula = GERAL) e «Marcar todas como Pagas».
 4. **Frota** (`frota`): cartão por matrícula com km atual e origem («1.701.000 km · via Gasóleo em 20/11/2026»), botão
-   **Atualizar Km** (admin), prazos (Seguro/IPO/IUC/Tacógrafo), IUC do ano (Marcar Pago + comprovativo), barras dos
-   planos de manutenção.
-5. **Impostos** (`impostos`): parâmetros fiscais (regime IVA Mensal|Trimestral, Derrama %, Tributação Autónoma %, IRC
-   PME/normal em «avançado»; só admin grava). Período do IVA segue o cabeçalho (`mesBaseIva`; sem mês: mês atual no ano
+   **Atualizar Km** (admin), prazos (Seguro/IPO/IUC/Tacógrafo/Licença-Alvará) com estado Em dia | Expira em X dias
+   (≤ 30) | Caducado há X dias (`validades`), IUC do ano (Marcar Pago + comprovativo), barras dos planos de manutenção.
+5. **Impostos** (`impostos`): no topo o cartão **Fecho do mês** (`#cartao-fecho`: 🔒 Fechar Mês / 🔓 Reabrir Mês, só
+   admin; período = Ano + `mesBaseIva`). Parâmetros fiscais (regime IVA Mensal|Trimestral, Derrama %, Tributação
+   Autónoma %, taxa de reembolso ISP €/L, IRC PME/normal em «avançado»; só admin grava). Período do IVA segue o cabeçalho (`mesBaseIva`; sem mês: mês atual no ano
    corrente, dezembro em anos passados); trimestral mostra 4 botões sincronizados (mudar o cabeçalho repõe
    `impostos.trimestre = null`). Cartão **IVA** (banner a pagar/crédito, liquidado, dedutível confirmado, saldo, prazo,
    dedutível por origem, alerta de IVA retido com «Resolver Faturas em Falta →», acordeão de faturas incluídas). Cartão
    **IRC e Tributação Autónoma** sempre acumulado anual (média mensal = reserva ÷ meses decorridos). Cartão **IUC**.
+   Cartão **Mapa ISP trimestral** (`#cartao-isp`): litros elegíveis/bloqueados por pesado, valor a recuperar, motivos de
+   bloqueio e exportação CSV/XLSX.
 
 - **Definições** (⚙ no cabeçalho, só admin): Utilizadores e perfis (criar, credencial, viaturas permitidas, desativar,
   «Terminar Sessões»), Registo de auditoria, Cópias de segurança (criar ZIP, restaurar, pasta externa) e no fim a
   **Zona de Perigo — Limpar Dados** (password de limpeza + escrever ZERAR).
-- **Contabilidade:** os 5 separadores em consulta, sem Definições. **Motorista:** só o separador `meus`.
+- **Contabilidade:** os 5 separadores em consulta, sem Definições. **Motorista:** só o separador `meus` em **Modo
+  Motorista** (`#modo-motorista`, v6.12): botões grandes ⛽ Registar Abastecimento (QR/foto), 🔧 Reportar Oficina /
+  Anomalia, 🛣️ Atualizar Quilómetros (folha com «Último registo conhecido» e a validação de saltos) e 🧾 Outros Gastos;
+  cartões «As minhas viaturas» (`#motorista-viaturas`: documentos e manutenção de `GET /api/motorista/painel`) e «Os
+  meus últimos 10 registos» (`/api/meus-registos?limite=10`).
 - Modal único **+ Novo Registo** (Gasóleo | Oficina | Outros Gastos | Faturação; motorista sem Faturação) com «Ler QR Code
   da Fatura (AT)» em destaque. Botão **Duplicar** em Despesas, Faturação e «meus registos» (mesmos dados, data de hoje,
   sem nº de documento nem comprovativo; faturação volta a Pendente).
@@ -79,7 +91,8 @@ cabeçalho. Separador guardado em `localStorage` (`kaventra.tab`); id desconheci
   auditoria `EDITAR` com antes/depois). `GET /api/viaturas` só devolve `km_atual/km_atualizado_em/km_origem` ao admin.
 - **Registos** (`gasoleo|oficina|outros_gastos|faturacao`): `GET|POST /api/registos/{tabela}`, `PUT|DELETE
   /api/registos/{tabela}/{id}`, `POST|DELETE .../{id}/comprovativo`, `GET /api/comprovativos/{nome}`,
-  `POST|DELETE .../{id}/confirmar` (POST admin/contabilidade grava `confirmado_por`; DELETE só admin).
+  `POST|DELETE .../{id}/confirmar` (POST admin/contabilidade grava `confirmado_por`; DELETE só admin),
+  `POST /api/registos/{oficina|outros_gastos}/{id}/pagar` (`{data_pagamento?}`; v6.12; auditoria).
 - **Faturação:** `POST /api/faturacao/{id}/pagar`, `POST /api/faturacao/pagar-todas` (`{ano, mes?, matricula?}`; admin e
   contabilidade; Pendente/Vencida → Paga com `data_recebimento` = hoje; auditoria), `GET /api/faturacao/resumo?ano=&mes=&matricula=`
   (= `relatorios.tesouraria` filtrada), `POST /api/faturacao/saft/analisar|importar` (`marcar_pagas`).
@@ -89,7 +102,11 @@ cabeçalho. Separador guardado em `localStorage` (`kaventra.tab`); id desconheci
   `GET /api/impostos/iva/documentos?ano=&mes=|trimestre=` (mesma fonte `_documentos_iva` dos totais),
   `GET /api/impostos/irc` (`periodo: "acumulado_anual"`, `meses_decorridos`, `reserva_mensal_media`, `tributacao_autonoma`),
   `GET|PUT /api/impostos/config` (PUT só admin; valida tudo antes de gravar; `regime_iva` `mensal|trimestral`, omissão
-  trimestral, linha `regime_iva` em `configuracoes`), `GET|PUT /api/configuracoes` (só as 4 taxas numéricas).
+  trimestral, linha `regime_iva` em `configuracoes`), `GET|PUT /api/configuracoes` (só as 4 taxas numéricas), `GET /api/relatorios/isp-trimestral?ano=&trimestre=&formato=json|csv|xlsx`.
+- **Meses fechados (v6.12):** `GET /api/periodos-fechados` (todos os perfis), `POST /api/periodos-fechados`
+  `{periodo: "AAAA-MM", nota?}` e `DELETE /api/periodos-fechados/{periodo}` (só admin; auditoria `FECHAR_MES`/`REABRIR_MES`).
+- **Motorista:** `GET /api/motorista/painel` (viaturas permitidas, ativas, sem GERAL: `km_atual`, `documentos` com estado,
+  `manutencao`, `estado` ok|aviso|alerta).
 - **IUC:** `GET|POST /api/iuc`, `POST /api/iuc/gerar`, `PUT|DELETE /api/iuc/{id}`, `POST|DELETE /api/iuc/{id}/comprovativo`.
 - **Custos fixos e manutenção:** `GET|POST /api/custos-fixos`, `POST /api/custos-fixos/gerar`, `POST
   /api/custos-fixos/{id}/gerar-em-falta` (só admin), `PUT|DELETE /api/custos-fixos/{id}`, `GET|POST /api/manutencao`,
@@ -117,7 +134,10 @@ cabeçalho. Separador guardado em `localStorage` (`kaventra.tab`); id desconheci
   `custos_fixos.data_inicio/data_fim` · `COLUNAS_V67` `gasoleo.fornecedor` e categorias `Escritório`, `Comunicações`,
   `Impostos / Taxas` (`_alargar_categorias` reconstrói `outros_gastos`) · `COLUNAS_V68` `viaturas.km_atual`,
   `km_atualizado_em`, `km_origem`, `km_manual`, `km_manual_em`, `km_manual_confirmado` e `km_confirmado` em
-  `gasoleo`/`oficina`.
+  `gasoleo`/`oficina` · `COLUNAS_V612` `data_vencimento`, `estado_pagamento` (Pago|Pendente; NULL = Pago),
+  `data_pagamento` em `oficina`/`outros_gastos` e `viaturas.validade_licenca`.
+- **`periodos_fechados` (v6.12):** `periodo` TEXT PK (AAAA-MM), `fechado_em`, `fechado_por`, `nota`. Reabrir apaga a linha
+  (fica a auditoria).
 - **Índices (`INDICES_CONSULTA`, v6.10, `CREATE INDEX IF NOT EXISTS` em `migrar()`):** por tabela de registos `ix_{t}_data`,
   `ix_{t}_dia` (expressão `substr(data,1,10)`, usada pelos filtros de período) e `ix_{t}_registado_por`;
   `ix_{oficina,outros_gastos}_estado_efatura`, `ix_faturacao_estado_pagamento`, `ix_outros_periodo_ref`. A matrícula já
@@ -147,6 +167,19 @@ cabeçalho. Separador guardado em `localStorage` (`kaventra.tab`); id desconheci
   custos fora de vigência e devolve `criados/existentes/fora_vigencia`; `gerar-em-falta` lança os meses em falta sem
   duplicar; listagem com `estado_vigencia` e `meses_em_falta`. Contratos a ≤ 30 dias do fim ou terminados há ≤ 15 dias
   aparecem nos alertas. **IUC** Pago gera despesa isenta e remove-a se voltar a Agendado.
+- **Meses fechados (`periodos.py`):** registo com data num mês fechado → 403 `{detail, periodo, periodo_fechado: true}`
+  «O mês AAAA-MM está fechado para contabilidade. Reabra o período na aba Impostos se precisar de efetuar alterações.» ao
+  criar, editar (data antiga ou nova), apagar, importar (CSV de gasóleo, extratos, e-Fatura, SAF-T: rollback do ficheiro
+  inteiro) e no IUC Pago. `PeriodoFechado` não é `ValueError` (as importações apanham `ValueError` por linha). Custos fixos
+  de um mês fechado não são lançados. Comprovativos, confirmar, pagar, zerar, demo e restauro não são verificados. A fila
+  offline mantém o item com o motivo (403 com sessão válida).
+- **Reembolso ISP (`isp.py`):** só Pesados de Mercadorias e produto `Gasóleo`; elegível com litros, km, fatura (anexo ou
+  nº), NIF do emitente válido (se preenchido; módulo 11) e confirmação e-Fatura (`confirmado_por` ou importado); valor =
+  litros elegíveis × `taxa_reembolso_isp` (0,15 €/L por omissão, 0–1).
+- **Tesouraria real (`relatorios.fluxo_caixa`, C/IVA):** recebido = faturas Pagas por `data_recebimento`; pago = gasóleo
+  (na data) + despesas Pagas por `data_pagamento`; em aberto separa A Vencer/Vencido (vencimento das despesas = data do
+  documento + 30 dias se Pendente sem data).
+- **Validades documentais:** `estado_validade` → `em_dia`, `a_expirar` (≤ 30 dias) ou `caducado`.
 - **Manutenção:** km restantes = (última revisão + intervalo) − km atual; alerta com ≤ 2 500 km ou em atraso. `listar`
   usa `odometro.maior_por_viatura` (uma consulta para a frota toda) e uma janela `MAX(...) OVER (PARTITION BY matricula)`.
 
@@ -210,6 +243,10 @@ cabeçalho. Separador guardado em `localStorage` (`kaventra.tab`); id desconheci
 - **Backup/restauro (`backup_zip.py`):** base copiada com `sqlite3.Connection.backup()` (nunca `-wal`/`-shm`); ZIP com a
   base, `comprovativos/` e `segredo.key`. Restaurar cria `dados/backups/pre_restore_AAAA-MM-DD_HHMMSS.db`, valida, restaura
   com `backup()`, preserva `utilizadores`/`auditoria_log` em uso e **não substitui** o `segredo.key`.
+- **Cópia externa da BD (v6.12):** `copiar_bd_externa` grava `KAVENTRA_db_AAAA-MM-DD.db` (manual: `_HHMMSS`) via
+  `Connection.backup()` e ficheiro `.part` em `KAVENTRA_BACKUP_DIR`; pasta ausente (disco desligado) → `erro`, nunca a
+  cria; retenção de 30 dias só em `KAVENTRA_db_*`. Corre no backup diário, em `POST /api/backup`, `/api/backups/zip` e
+  no menu do ícone.
 - **Automático diário:** o vigilante corre `backup_automatico_se_necessario()` no arranque e de 30 em 30 min; cria
   `dados/backups/auto_AAAA-MM-DD.zip` se faltar. `KAVENTRA_BACKUP_DIR` recebe uma cópia extra (falha → `externa: false` +
   `erro`, a local mantém-se). Retenção: apaga só `auto_*.zip` com mais de 30 dias; nunca `KAVENTRA_backup_*`,
@@ -222,7 +259,10 @@ cabeçalho. Separador guardado em `localStorage` (`kaventra.tab`); id desconheci
 ## Servidor e arranque
 
 - `servidor_tray.py`: ícone junto ao relógio (pystray + uvicorn, porta 8000); `INICIAR_KAVENTRA.vbs` lança sem janela
-  (pythonw). Fechar o browser não para o servidor.
+  (pythonw). Fechar o browser não para o servidor. Menu «Impedir suspensão do PC» (`SetThreadExecutionState`, estado em
+  `KAVENTRA_IMPEDIR_SUSPENSAO=1|0` no `.env`).
+- Vigilante (v6.12): verifica de 30 em 30 s; 2 falhas seguidas da API local → reinicia o servidor FastAPI; log em
+  `dados/servidor.log` com rotação.
 - Acesso externo: Tailscale Funnel ou Cloudflare Tunnel (`KAVENTRA_TUNEL` = `auto|tailscale|cloudflare|temporario|nenhum`);
   o vigilante reinicia o túnel após 2 falhas.
 - Arranque com o Windows: tarefa agendada **`KAVENTRA_Servidor`** (`app/arranque.py`; início de sessão, atraso `PT10S`,
@@ -250,7 +290,7 @@ node --check static/app.js                      # obrigatório antes de commits 
 
 Instalação: `INSTALAR.bat`. Configuração: `.env` (modelo `.env.example`). Testes em `tests/` (`test_api`,
 `test_base_dados`, `test_calculos`, `test_fiscal`, `test_v2`, `test_v4`, `test_v42`, `test_v5`, `test_v6`, `test_v61` …
-`test_v69`, `test_v611`). Nunca escrever `\n` dentro de heredocs do shell para `app.js`; usar o editor. Estado, histórico e
+`test_v69`, `test_v611`, `test_v612`). Nunca escrever `\n` dentro de heredocs do shell para `app.js`; usar o editor. Estado, histórico e
 correções em `DIAGNOSTICO_E_AUDITORIA_KAVENTRA.md`.
 
 ## Convenções

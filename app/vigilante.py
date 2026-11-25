@@ -1,6 +1,7 @@
-"""Vigilante do servidor (watchdog): de minuto a minuto confirma que a API local responde e que o
+"""Vigilante do servidor (watchdog): de 30 em 30 segundos confirma que a API local responde e que o
 endereço público do túnel (Tailscale Funnel / Cloudflare) continua acessível. Ao fim de 2 falhas
-seguidas do endereço público reinicia o túnel e regista o ocorrido em dados/servidor.log.
+seguidas da API local reinicia o servidor FastAPI (v6.12); ao fim de 2 falhas do endereço público
+reinicia o túnel. Tudo fica registado em dados/servidor.log (com rotação).
 
 A lógica está separada do ícone (servidor_tray.py) para poder ser testada sem rede.
 """
@@ -15,7 +16,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Callable
 
-INTERVALO_S = 60
+INTERVALO_S = 30  # v6.12: era 60
 TIMEOUT_PUBLICO_S = 10
 FALHAS_PARA_REINICIAR = 2
 INTERVALO_TAREFA_S = 1800  # verifica meia em meia hora se já existe o backup automático do dia
@@ -53,7 +54,8 @@ class Vigilante:
                  verificar: Callable[[str, float], bool] = responde,
                  intervalo: float = INTERVALO_S,
                  tarefa_diaria: Callable[[], object] | None = None,
-                 intervalo_tarefa: float = INTERVALO_TAREFA_S) -> None:
+                 intervalo_tarefa: float = INTERVALO_TAREFA_S,
+                 reiniciar_servidor: Callable[[], object] | None = None) -> None:
         self.url_local = url_local.rstrip("/") + "/api/health"
         self.obter_url_publica = obter_url_publica
         self.reiniciar_tunel = reiniciar_tunel
@@ -61,6 +63,9 @@ class Vigilante:
         self.verificar = verificar
         self.intervalo = intervalo
         self.falhas_publico = 0
+        self.falhas_local = 0
+        self.reiniciar_servidor = reiniciar_servidor
+        self.reinicios_servidor = 0
         self.local_ok = True
         self.reinicios = 0
         self.tarefa_diaria = tarefa_diaria
@@ -94,15 +99,28 @@ class Vigilante:
         return True
 
     def verificar_uma_vez(self) -> str:
-        """Uma ronda. Devolve 'ok', 'local_falhou', 'publico_falhou', 'tunel_reiniciado' ou 'sem_tunel'."""
+        """Uma ronda. Devolve 'ok', 'local_falhou', 'servidor_reiniciado', 'publico_falhou', 'tunel_reiniciado'
+        ou 'sem_tunel'."""
         if not self.verificar(self.url_local, 5):
             if self.local_ok:
                 self.log.error("A API local não responde (%s)", self.url_local)
             self.local_ok = False
-            return "local_falhou"  # sem servidor local não adianta mexer no túnel
+            self.falhas_local += 1
+            if self.reiniciar_servidor is None or self.falhas_local < FALHAS_PARA_REINICIAR:
+                return "local_falhou"  # sem servidor local não adianta mexer no túnel
+            self.log.warning("A reiniciar o servidor após %d falhas seguidas da API local", self.falhas_local)
+            self.falhas_local = 0
+            try:
+                self.reiniciar_servidor()
+                self.reinicios_servidor += 1
+                self.log.info("Servidor reiniciado pelo vigilante")
+            except Exception:  # noqa: BLE001 - o vigilante nunca pode morrer
+                self.log.exception("Erro ao reiniciar o servidor")
+            return "servidor_reiniciado"
         if not self.local_ok:
             self.log.info("A API local voltou a responder")
         self.local_ok = True
+        self.falhas_local = 0
 
         url = (self.obter_url_publica() or "").rstrip("/")
         if not url:

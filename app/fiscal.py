@@ -10,6 +10,7 @@ from calendar import monthrange
 from datetime import date, datetime
 
 from . import database as db
+from . import periodos
 from .calculos import arred, parse_data, parse_numero
 
 LIMITE_IRC_PME = 50_000.0
@@ -23,6 +24,9 @@ DIAS_AVISO_IVA = 15     # a menos de 15 dias do prazo o aviso passa a "próximo"
 REGIME_CHAVE = "regime_iva"
 REGIMES_IVA = ("mensal", "trimestral")
 REGIME_IVA_PADRAO = "trimestral"
+CHAVE_TAXA_ISP = "taxa_reembolso_isp"  # v6.12: €/L do reembolso parcial de ISP (gasóleo profissional)
+TAXA_ISP_PADRAO = 0.15
+TAXA_ISP_MAXIMA = 1.0
 
 
 # ---------------------------------------------------------------- configurações
@@ -42,8 +46,14 @@ def ler_regime_iva(con: sqlite3.Connection) -> str:
 
 
 def config_fiscal(con: sqlite3.Connection) -> dict:
-    """Taxas fiscais (números) e regime de IVA (texto) numa só resposta."""
-    return {**ler_configuracoes(con), REGIME_CHAVE: ler_regime_iva(con)}
+    """Taxas fiscais (números), regime de IVA (texto) e taxa de reembolso do ISP (€/L) numa só resposta."""
+    return {**ler_configuracoes(con), REGIME_CHAVE: ler_regime_iva(con), CHAVE_TAXA_ISP: ler_taxa_isp(con)}
+
+
+def ler_taxa_isp(con: sqlite3.Connection) -> float:
+    row = con.execute("SELECT valor FROM configuracoes WHERE chave = ?", (CHAVE_TAXA_ISP,)).fetchone()
+    n = parse_numero(row["valor"]) if row else None
+    return TAXA_ISP_PADRAO if n is None or n < 0 else float(n)
 
 
 def guardar_config_fiscal(con: sqlite3.Connection, dados: dict) -> dict:
@@ -53,6 +63,11 @@ def guardar_config_fiscal(con: sqlite3.Connection, dados: dict) -> dict:
         regime = str(dados[REGIME_CHAVE] or "").strip().lower()
         if regime not in REGIMES_IVA:
             raise ValueError("Regime de IVA inválido (mensal ou trimestral)")
+    taxa_isp = None
+    if CHAVE_TAXA_ISP in dados:
+        taxa_isp = parse_numero(dados[CHAVE_TAXA_ISP])
+        if taxa_isp is None or not 0 <= taxa_isp <= TAXA_ISP_MAXIMA:
+            raise ValueError("A taxa de reembolso do ISP tem de estar entre 0 e 1 €/L")
     taxas = {k: v for k, v in dados.items() if k in db.CONFIG_PADRAO}
     if taxas:
         guardar_configuracoes(con, taxas)
@@ -60,6 +75,11 @@ def guardar_config_fiscal(con: sqlite3.Connection, dados: dict) -> dict:
         con.execute(
             "INSERT INTO configuracoes (chave, valor) VALUES (?, ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor",
             (REGIME_CHAVE, regime),
+        )
+    if taxa_isp is not None:
+        con.execute(
+            "INSERT INTO configuracoes (chave, valor) VALUES (?, ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor",
+            (CHAVE_TAXA_ISP, str(taxa_isp)),
         )
     return config_fiscal(con)
 
@@ -503,8 +523,10 @@ def sincronizar_outro_gasto(con: sqlite3.Connection, id_: int) -> dict:
     if ligado and not con.execute("SELECT 1 FROM outros_gastos WHERE id = ?", (ligado,)).fetchone():
         ligado = None
 
+    atual = con.execute("SELECT * FROM outros_gastos WHERE id = ?", (ligado,)).fetchone() if ligado else None
     if reg["estado"] != "Pago":
         if ligado:
+            periodos.verificar(con, atual["data"])  # v6.12: a despesa está num mês fechado
             con.execute("UPDATE iuc_registos SET outro_gasto_id = NULL WHERE id = ?", (id_,))
             con.execute("DELETE FROM outros_gastos WHERE id = ?", (ligado,))
         return obter_iuc(con, id_)
@@ -521,11 +543,14 @@ def sincronizar_outro_gasto(con: sqlite3.Connection, id_: int) -> dict:
         "estado_efatura": "Isento IVA",
     }
     if ligado:
+        if any(atual[c] != v for c, v in valores.items()):  # só uma alteração real esbarra num mês fechado
+            periodos.verificar(con, atual["data"], valores["data"])
         con.execute(
             "UPDATE outros_gastos SET " + ", ".join(f"{c} = ?" for c in valores) + ", demo = 0 WHERE id = ?",
             (*valores.values(), ligado),
         )
     else:
+        periodos.verificar(con, valores["data"])
         valores.update(criado_por="admin", criado_em=datetime.now().isoformat(timespec="seconds"))
         cur = con.execute(
             f"INSERT INTO outros_gastos ({', '.join(valores)}) VALUES ({', '.join('?' for _ in valores)})",

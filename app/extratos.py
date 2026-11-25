@@ -30,6 +30,7 @@ from datetime import datetime
 
 from . import database as db
 from . import odometro
+from . import periodos
 from .calculos import arred, completar_valores, parse_data, parse_km, parse_numero
 from .calculos import produto_combustivel, taxa_deduzida
 from .leitura import chave as _chave, ler_tabela, sem_acentos as _sem_acentos
@@ -522,6 +523,7 @@ def processar(con: sqlite3.Connection, conteudo: bytes, nome_ficheiro: str, tipo
                     reg.update(categoria=cat, descricao=descricao,
                                estado_efatura=_estado_efatura(dest, tipo, val["taxa_iva"], doc, cat))
                 if gravar:
+                    periodos.verificar(con, data)  # v6.12: mês fechado -> 403 e rollback da importação
                     cur = con.execute(
                         f"INSERT OR IGNORE INTO {dest} ({', '.join(reg)}) VALUES ({', '.join('?' for _ in reg)})",
                         list(reg.values()))

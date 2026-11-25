@@ -20,6 +20,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime
 
 from . import database as db
+from . import periodos
 from . import relatorios as rel
 from .calculos import arred, parse_data, parse_numero
 
@@ -195,6 +196,7 @@ def gravar(con: sqlite3.Connection, faturas: list[dict], utilizador: str = "Admi
                 "import_hash": h, "nif_cliente": (str(f.get("nif_cliente") or "").strip() or None),
                 "criado_por": "admin", "criado_em": agora, "registado_por": utilizador,
             }
+            periodos.verificar(con, data)  # v6.12: mês fechado -> 403 e rollback
             cur = con.execute(
                 f"INSERT OR IGNORE INTO faturacao ({', '.join(reg)}) VALUES ({', '.join('?' for _ in reg)})",
                 list(reg.values()),

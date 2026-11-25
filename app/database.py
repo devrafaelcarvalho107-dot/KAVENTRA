@@ -44,6 +44,9 @@ CATEGORIAS_OUTROS = (
 CATEGORIAS_OUTROS_BD = (*CATEGORIAS_OUTROS, *CATEGORIAS_FIXOS_ANTIGAS)
 CATEGORIA_PORTAGENS = "Portagens / Via Verde"
 ESTADOS_PAGAMENTO = ("Pendente", "Paga")
+# v6.12: pagamento das despesas a fornecedores (oficina / outros gastos). «Vencido» é derivado (Pendente + vencimento passado)
+ESTADOS_PAGAMENTO_DESPESA = ("Pago", "Pendente")
+PRAZO_PAGAMENTO_DESPESA = 30
 PRAZO_PAGAMENTO_PADRAO = 30
 ESTADOS_OUTROS = ("Confirmada e-Fatura", "Pedir 2ª Via", "Isento IVA")
 log = logging.getLogger("kaventra")
@@ -55,6 +58,7 @@ PRAZOS_VIATURA = {
     "validade_ipo": "Inspeção (IPO)",
     "validade_iuc": "IUC",
     "validade_tacografo": "Tacógrafo",
+    "validade_licenca": "Licença / Alvará",  # v6.12: licença comunitária / alvará de transporte
 }
 
 # Tipo de viatura -> % do IVA do gasóleo que é dedutível (CIVA art. 21.º)
@@ -125,7 +129,12 @@ COLUNAS_V68 = {
     "gasoleo": {"km_confirmado": "INTEGER DEFAULT 0"},
     "oficina": {"km_confirmado": "INTEGER DEFAULT 0"},
 }
-for _d in (COLUNAS_V4, COLUNAS_V5, COLUNAS_V6, COLUNAS_V63, COLUNAS_V67, COLUNAS_V68):
+# v6.12: tesouraria real — vencimento e pagamento das despesas a fornecedores (registos antigos ficam «Pago»)
+COLUNAS_V612 = {
+    t: {"data_vencimento": "DATE", "estado_pagamento": "TEXT DEFAULT 'Pago'", "data_pagamento": "DATE"}
+    for t in ("oficina", "outros_gastos")
+}
+for _d in (COLUNAS_V4, COLUNAS_V5, COLUNAS_V6, COLUNAS_V63, COLUNAS_V67, COLUNAS_V68, COLUNAS_V612):
     for _t, _cols in _d.items():
         COLUNAS_NOVAS.setdefault(_t, {}).update(_cols)
 
@@ -287,6 +296,14 @@ CREATE INDEX IF NOT EXISTS ix_gasoleo_mat_data   ON gasoleo(matricula, data);
 CREATE INDEX IF NOT EXISTS ix_oficina_mat_data   ON oficina(matricula, data);
 CREATE INDEX IF NOT EXISTS ix_faturacao_mat_data ON faturacao(matricula, data);
 CREATE INDEX IF NOT EXISTS ix_outros_mat_data    ON outros_gastos(matricula, data);
+
+-- v6.12: meses fechados para contabilidade (AAAA-MM); bloqueiam criar/editar/apagar/importar nesse mês
+CREATE TABLE IF NOT EXISTS periodos_fechados (
+    periodo     TEXT PRIMARY KEY,
+    fechado_em  TEXT,
+    fechado_por TEXT,
+    nota        TEXT
+);
 """
 
 

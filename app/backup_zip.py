@@ -27,6 +27,8 @@ PREFIXO_ZIP = "KAVENTRA_backup_"
 PREFIXO_AUTO = "auto_"
 DIAS_RETENCAO_AUTO = 30
 RE_NOME_AUTO = re.compile(r"^auto_(\d{4}-\d{2}-\d{2})\.zip$")
+PREFIXO_BD_EXTERNA = "KAVENTRA_db_"
+RE_NOME_BD_EXTERNA = re.compile(r"^KAVENTRA_db_(\d{4}-\d{2}-\d{2})(?:_\d{6})?\.db$")
 RE_NOME_ZIP = re.compile(r"^(?:KAVENTRA_backup_[\w.\-]+|auto_\d{4}-\d{2}-\d{2})\.zip$")
 ENTRADA_BD = "dados/transportes.db"
 ENTRADA_CHAVE = "dados/segredo.key"
@@ -135,6 +137,55 @@ def _pasta_externa_distinta() -> Path | None:
     return ext
 
 
+def copiar_bd_externa(hoje: date | None = None, manual: bool = False) -> dict:
+    """v6.12: cópia da base de dados (.db, via Connection.backup()) para a pasta externa (OneDrive, Google Drive,
+    disco USB), com retenção de 30 dias. Automático: `KAVENTRA_db_AAAA-MM-DD.db` (uma por dia); manual:
+    `KAVENTRA_db_AAAA-MM-DD_HHMMSS.db`. A pasta tem de existir (disco desligado = offline): nunca é criada aqui
+    para não gravar no disco errado. Nunca levanta exceções: devolve {ficheiro, copiado, removidos, erro}."""
+    hoje = hoje or date.today()
+    resultado: dict = {"ficheiro": None, "copiado": False, "removidos": [], "erro": None}
+    ext = _pasta_externa_distinta()
+    if ext is None or not db.db_path().exists():
+        return resultado
+    nome = f"{PREFIXO_BD_EXTERNA}{hoje.isoformat()}" + (f"_{datetime.now():%H%M%S}" if manual else "") + ".db"
+    resultado["ficheiro"] = nome
+    try:
+        if not ext.is_dir():
+            raise OSError(f"a pasta {ext} não está disponível (disco desligado ou sincronização em pausa?)")
+        destino = ext / nome
+        if manual or not destino.is_file():
+            parcial = ext / (nome + ".part")
+            parcial.unlink(missing_ok=True)
+            copiar_bd_consistente(parcial)
+            parcial.replace(destino)
+            resultado["copiado"] = True
+        resultado["removidos"] = limpar_bd_externa_antiga(ext, hoje)
+    except (OSError, sqlite3.Error) as e:
+        resultado["erro"] = f"Cópia externa da base de dados falhou: {e}"
+    return resultado
+
+
+def limpar_bd_externa_antiga(pasta: Path, hoje: date | None = None, dias: int = DIAS_RETENCAO_AUTO) -> list[str]:
+    """Apaga só `KAVENTRA_db_AAAA-MM-DD*.db` com mais de `dias` dias (pela data do nome)."""
+    limite = (hoje or date.today()) - timedelta(days=dias)
+    removidos: list[str] = []
+    try:
+        candidatos = list(pasta.glob(f"{PREFIXO_BD_EXTERNA}*.db"))
+    except OSError:
+        return removidos
+    for f in candidatos:
+        m = RE_NOME_BD_EXTERNA.match(f.name)
+        if not m or not f.is_file():
+            continue
+        try:
+            if date.fromisoformat(m.group(1)) < limite:
+                f.unlink()
+                removidos.append(f.name)
+        except (ValueError, OSError):
+            continue
+    return removidos
+
+
 def backup_automatico_se_necessario(hoje: date | None = None) -> dict:
     """Garante o `auto_AAAA-MM-DD.zip` de hoje em dados/backups/ e, se configurada, a cópia na pasta externa;
     depois aplica a retenção de 30 dias. Idempotente: chamar várias vezes no mesmo dia não repete o trabalho.
@@ -167,6 +218,12 @@ def backup_automatico_se_necessario(hoje: date | None = None) -> dict:
             resultado["erro"] = f"Cópia externa falhou: {e}"
     for pasta in [db.backups_dir()] + ([ext] if ext is not None else []):
         resultado["removidos"] += limpar_auto_antigos(pasta, hoje)
+    if ext is not None:  # v6.12: também a base de dados solta (.db), abrível sem descompactar
+        bd = copiar_bd_externa(hoje)
+        resultado["bd_externa"] = bd["ficheiro"] if bd["copiado"] or not bd["erro"] else None
+        resultado["removidos"] += bd["removidos"]
+        if bd["erro"]:
+            resultado["erro"] = "; ".join(e for e in (resultado["erro"], bd["erro"]) if e)
     return resultado
 
 

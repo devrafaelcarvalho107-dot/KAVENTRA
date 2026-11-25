@@ -9,6 +9,7 @@ import sqlite3
 
 from . import database as db
 from . import odometro
+from . import periodos
 from .calculos import completar_valores, parse_data, parse_km, parse_numero, produto_combustivel, taxa_deduzida
 from .leitura import chave, ler_tabela
 
@@ -85,6 +86,7 @@ def importar_gasoleo_csv(con: sqlite3.Connection, conteudo: bytes, nome_ficheiro
                 resultado["duplicados"] += 1
                 continue
 
+            periodos.verificar(con, data)  # v6.12: mês fechado -> 403 e rollback do ficheiro inteiro
             if not con.execute("SELECT 1 FROM viaturas WHERE matricula = ?", (m,)).fetchone():
                 con.execute("INSERT INTO viaturas (matricula, descricao, ativa) VALUES (?, NULL, 1)", (m,))
                 resultado["viaturas_criadas"].append(m)

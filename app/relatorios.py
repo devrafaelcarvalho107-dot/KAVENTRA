@@ -19,7 +19,8 @@ TABELAS: dict[str, dict] = {
     },
     "oficina": {
         "campos": ["matricula", "data", "fornecedor", "descricao", "km", "valor_sem_iva", "taxa_iva",
-                   "valor_iva", "valor_final", "estado_efatura", "nif_emitente", "documento_ref"],
+                   "valor_iva", "valor_final", "estado_efatura", "nif_emitente", "documento_ref",
+                   "data_vencimento", "estado_pagamento", "data_pagamento"],
         "texto": ["fornecedor", "descricao", "estado_efatura", "nif_emitente", "documento_ref"],
         "comprovativo": True,
     },
@@ -32,16 +33,21 @@ TABELAS: dict[str, dict] = {
     },
     "outros_gastos": {
         "campos": ["matricula", "data", "categoria", "descricao", "valor_sem_iva", "taxa_iva",
-                   "valor_iva", "valor_final", "estado_efatura", "nif_emitente", "documento_ref"],
+                   "valor_iva", "valor_final", "estado_efatura", "nif_emitente", "documento_ref",
+                   "data_vencimento", "estado_pagamento", "data_pagamento"],
         "texto": ["categoria", "descricao", "estado_efatura", "nif_emitente", "documento_ref"],
         "comprovativo": True,
     },
 }
 
 ESTADOS_PENDENTES = ("Pedir 2ª Via", "Sem Fatura")
-FILTROS_COBRANCA = ("Pendentes", "Vencidas", "Pagas")
+# v6.12: «Recebidas» = «Pagas» e «A Vencer» = por receber dentro do prazo (os nomes antigos continuam válidos)
+FILTROS_COBRANCA = ("Pendentes", "Vencidas", "Pagas", "Recebidas", "A Vencer")
 # vencimento efetivo de uma fatura (as linhas antigas/demonstração podem não ter data_vencimento)
 SQL_VENCIMENTO = "COALESCE(data_vencimento, date(data, '+' || COALESCE(prazo_dias, 30) || ' days'))"
+# v6.12: vencimento de uma despesa a fornecedor (sem data = vence no próprio dia do documento)
+SQL_VENCIMENTO_DESPESA = "COALESCE(data_vencimento, substr(data, 1, 10))"
+SQL_TOTAL_CIVA = "COALESCE(valor_final, valor_sem_iva + COALESCE(valor_iva, 0), 0)"
 
 
 def vencimento(data: str, prazo_dias) -> str:
@@ -52,8 +58,21 @@ def _cobranca(item: dict, hoje: date) -> dict:
     """Acrescenta vencida / dias_atraso a uma fatura emitida."""
     venc = item.get("data_vencimento") or vencimento(item["data"], item.get("prazo_dias") or db.PRAZO_PAGAMENTO_PADRAO)
     atraso = (hoje - date.fromisoformat(venc[:10])).days
-    vencida = item.get("estado_pagamento", "Pendente") != "Paga" and atraso > 0
-    return {**item, "data_vencimento": venc, "vencida": vencida, "dias_atraso": atraso if vencida else 0}
+    paga = item.get("estado_pagamento", "Pendente") == "Paga"
+    vencida = not paga and atraso > 0
+    return {**item, "data_vencimento": venc, "vencida": vencida, "dias_atraso": atraso if vencida else 0,
+            "estado_recebimento": "Recebida" if paga else ("Vencida" if vencida else "Pendente")}
+
+
+def _pagamento(item: dict, hoje: date) -> dict:
+    """v6.12: estado de pagamento de uma despesa a fornecedor — Pago / Pendente / Vencido (+ dias em atraso)."""
+    estado = item.get("estado_pagamento") or "Pago"
+    venc = item.get("data_vencimento") or str(item.get("data") or "")[:10]
+    atraso = (hoje - date.fromisoformat(venc[:10])).days if estado != "Pago" and venc else 0
+    vencido = estado != "Pago" and atraso > 0
+    item["estado_pagamento_atual"] = "Vencido" if vencido else estado
+    item["dias_atraso"] = atraso if vencido else 0
+    return item
 
 
 def periodo(ano: int, mes: int | None) -> tuple[str, str]:
@@ -96,13 +115,16 @@ def listar(
         args.append(estado)
     if estado and tabela == "faturacao":
         if estado not in FILTROS_COBRANCA:
-            raise ValueError("Filtro inválido (Pendentes, Vencidas ou Pagas)")
-        if estado == "Pagas":
+            raise ValueError("Filtro inválido (Recebidas, A Vencer, Vencidas ou Pendentes)")
+        if estado in ("Pagas", "Recebidas"):
             where.append("estado_pagamento = 'Paga'")
         else:
             where.append("estado_pagamento != 'Paga'")
             if estado == "Vencidas":
                 where.append(f"{SQL_VENCIMENTO} < ?")
+                args.append(hoje.isoformat())
+            elif estado == "A Vencer":
+                where.append(f"{SQL_VENCIMENTO} >= ?")
                 args.append(hoje.isoformat())
     if q:
         campos = ["matricula", *cfg["texto"]]
@@ -115,6 +137,8 @@ def listar(
     itens = [dict(r) for r in con.execute(sql, args)]
     if tabela == "faturacao":
         itens = [_cobranca(i, hoje) for i in itens]
+    elif tabela in ("oficina", "outros_gastos"):
+        itens = [_pagamento(i, hoje) for i in itens]
     elif tabela == "gasoleo":
         _auditoria_isp(con, itens)
     return itens
@@ -172,6 +196,61 @@ def tesouraria(con: sqlite3.Connection, ini: str, fim: str, hoje: date | None = 
     }
 
 
+def fluxo_caixa(con: sqlite3.Connection, ini: str, fim: str, hoje: date | None = None,
+                resultado_economico: float | None = None) -> dict:
+    """v6.12: Tesouraria real (fluxo de caixa, valores C/IVA — é dinheiro que entra e sai).
+
+    - Recebido / Pago: movimentos dentro do período pela data do recebimento/pagamento (o gasóleo conta como pago na
+      data do abastecimento; despesas antigas sem estado contam como pagas na data do documento).
+    - Por receber / Por pagar: o que está em aberto hoje (todas as datas), separado em A Vencer e Vencido.
+    - `resultado_economico` (S/IVA, do Dashboard) fica lado a lado para comparar lucro com dinheiro real."""
+    hoje_s = (hoje or date.today()).isoformat()
+    p = {"ini": ini, "fim": fim, "h": hoje_s}
+    recebido = con.execute(
+        f"SELECT COUNT(*) AS n, COALESCE(SUM({SQL_TOTAL_CIVA}), 0) AS v FROM faturacao WHERE estado_pagamento = 'Paga' "
+        "AND substr(COALESCE(data_recebimento, data), 1, 10) BETWEEN :ini AND :fim", p).fetchone()
+    receber = {bool(r["vencido"]): r for r in con.execute(
+        f"SELECT {SQL_VENCIMENTO} < :h AS vencido, COUNT(*) AS n, COALESCE(SUM({SQL_TOTAL_CIVA}), 0) AS v "
+        "FROM faturacao WHERE estado_pagamento != 'Paga' GROUP BY 1", p)}
+    pago = con.execute(
+        f"SELECT COUNT(*) AS n, COALESCE(SUM({SQL_TOTAL_CIVA}), 0) AS v FROM gasoleo "
+        "WHERE substr(data, 1, 10) BETWEEN :ini AND :fim", p).fetchone()
+    pago_n, pago_v = pago["n"], pago["v"]
+    pagar: dict[bool, list[float]] = {False: [0, 0.0], True: [0, 0.0]}
+    for t in ("oficina", "outros_gastos"):
+        r = con.execute(
+            f"SELECT COUNT(*) AS n, COALESCE(SUM({SQL_TOTAL_CIVA}), 0) AS v FROM {t} "
+            "WHERE COALESCE(estado_pagamento, 'Pago') = 'Pago' "
+            "AND substr(COALESCE(data_pagamento, data), 1, 10) BETWEEN :ini AND :fim", p).fetchone()
+        pago_n, pago_v = pago_n + r["n"], pago_v + r["v"]
+        for r in con.execute(
+                f"SELECT {SQL_VENCIMENTO_DESPESA} < :h AS vencido, COUNT(*) AS n, "
+                f"COALESCE(SUM({SQL_TOTAL_CIVA}), 0) AS v FROM {t} "
+                "WHERE COALESCE(estado_pagamento, 'Pago') != 'Pago' GROUP BY 1", p):
+            pagar[bool(r["vencido"])][0] += r["n"]
+            pagar[bool(r["vencido"])][1] += r["v"]
+
+    def g(d, chave, campo):
+        r = d.get(chave)
+        return (r[campo] or 0) if r else 0
+
+    rec_av, rec_venc = arred(g(receber, False, "v")), arred(g(receber, True, "v"))
+    pag_av, pag_venc = arred(pagar[False][1]), arred(pagar[True][1])
+    return {
+        "resultado_economico": arred(resultado_economico) if resultado_economico is not None else None,
+        "recebido": arred(recebido["v"]), "n_recebido": recebido["n"],
+        "por_receber_a_vencer": rec_av, "n_por_receber_a_vencer": g(receber, False, "n"),
+        "por_receber_vencido": rec_venc, "n_por_receber_vencido": g(receber, True, "n"),
+        "por_receber": arred(rec_av + rec_venc),
+        "pago": arred(pago_v), "n_pago": pago_n,
+        "por_pagar_a_vencer": pag_av, "n_por_pagar_a_vencer": pagar[False][0],
+        "por_pagar_vencido": pag_venc, "n_por_pagar_vencido": pagar[True][0],
+        "por_pagar": arred(pag_av + pag_venc),
+        "saldo_periodo": arred(recebido["v"] - pago_v),
+        "saldo_previsto": arred(recebido["v"] - pago_v + rec_av + rec_venc - pag_av - pag_venc),
+    }
+
+
 def _somas(con: sqlite3.Connection, tabela: str, ini: str, fim: str) -> dict[str, float]:
     rows = con.execute(
         f"SELECT matricula, SUM(valor_sem_iva) AS total FROM {tabela} "
@@ -193,8 +272,29 @@ def _abastecimentos_por_viatura(con: sqlite3.Connection, ini: str, fim: str) -> 
     return por_mat
 
 
+DIAS_AVISO_VALIDADE = 30
+
+
+def estado_validade(valor, hoje: date | None = None, dias_aviso: int = DIAS_AVISO_VALIDADE) -> dict | None:
+    """v6.12: estado de um documento da viatura. «Em dia» (verde), «Expira em X dias» (âmbar, ≤ 30 dias) ou
+    «Caducado há X dias» (vermelho). None se não houver data (ou se a data for inválida)."""
+    if not valor:
+        return None
+    try:
+        validade = date.fromisoformat(str(valor)[:10])
+    except ValueError:
+        return None
+    dias = (validade - (hoje or date.today())).days
+    if dias < 0:
+        return {"estado": "caducado", "dias": dias, "texto": f"Caducado há {-dias} dia(s)"}
+    if dias <= dias_aviso:
+        texto = "Expira hoje" if dias == 0 else f"Expira em {dias} dia(s)"
+        return {"estado": "a_expirar", "dias": dias, "texto": texto}
+    return {"estado": "em_dia", "dias": dias, "texto": "Em dia"}
+
+
 def alertas_prazos(con: sqlite3.Connection, hoje: date | None = None, dias: int = 30) -> list[dict]:
-    """Prazos legais (seguro, IPO, IUC, tacógrafo) expirados ou a vencer nos próximos `dias`."""
+    """Prazos legais (seguro, IPO, IUC, tacógrafo, licença) expirados ou a vencer nos próximos `dias`."""
     hoje = hoje or date.today()
     alertas = []
     rows = con.execute(
@@ -219,6 +319,7 @@ def alertas_prazos(con: sqlite3.Connection, hoje: date | None = None, dias: int 
                     "validade": validade.isoformat(),
                     "dias": faltam,
                     "estado": "expirado" if faltam < 0 else "a_vencer",
+                    "texto": estado_validade(validade, hoje, dias)["texto"],
                 })
     alertas.sort(key=lambda a: (a["dias"], a["matricula"]))
     return alertas
@@ -330,6 +431,7 @@ def dashboard(con: sqlite3.Connection, ano: int, mes: int | None) -> dict:
         "linhas": linhas,
         "alertas": alertas_prazos(con),
         "tesouraria": tesouraria(con, ini, fim),
+        "fluxo_caixa": fluxo_caixa(con, ini, fim, resultado_economico=tot["resultado"]),
         "alertas_manutencao": manutencao.alertas(con),
         "alertas_contratos": alertas_contratos(con),
         "evolucao": evolucao_mensal(con, ano),

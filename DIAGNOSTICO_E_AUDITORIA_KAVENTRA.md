@@ -10,11 +10,11 @@ Data da auditoria: 24/11/2026 · Versão auditada: 6.8 → **6.9** · Regra: nen
 |---|---|---|
 | Servidor | FastAPI + uvicorn na porta 8000, lançado por `servidor_tray.py` (ícone junto ao relógio) | Sem janela (`INICIAR_KAVENTRA.vbs` → `pythonw`). Fechar o browser não para o servidor. |
 | Base de dados | SQLite `dados/transportes.db`, `journal_mode = wal` (confirmado) | 4 viaturas, 43 gasóleos, 1 oficina, 344 outros gastos, 5 faturas, 1 custo fixo, 1 plano de manutenção, 2 utilizadores, 535 linhas de auditoria. |
-| PWA offline | `static/sw.js` com cache `kaventra-v6-9`; `index.html`/`app.js` em *network-first* | Bibliotecas locais em `static/vendor/` (sem pedidos externos). Fila offline em IndexedDB com `client_uuid` (sem duplicados). |
+| PWA offline | `static/sw.js` com cache `kaventra-v6-12`; `index.html`/`app.js` em *network-first* | Bibliotecas locais em `static/vendor/` (sem pedidos externos). Fila offline em IndexedDB com `client_uuid` (sem duplicados). |
 | Acesso externo | `tunel.py`, modo escolhido por `KAVENTRA_TUNEL` no `.env` (definido) | Tailscale Funnel ou Cloudflare Tunnel; o vigilante reinicia o túnel após 2 falhas. |
 | Arranque com o Windows | Tarefa agendada `KAVENTRA_Servidor` no estado **Ready** | Início de sessão, atraso de 10 s, `pythonw.exe` do `venv`. |
-| Backups | Diários automáticos (`auto_AAAA-MM-DD.zip`, retenção de 30 dias) + cópia externa opcional | Backup de hoje presente (`auto_2026-11-24.zip`). Também existe `pre_v68_…db` da última migração. |
-| Testes | 270 testes `pytest` (base temporária, `.env` isolado) | 100 % a passar após a v6.9. `node --check static/app.js` sem erros. |
+| Backups | Diários automáticos (`auto_AAAA-MM-DD.zip`, retenção de 30 dias) + cópia externa opcional (ZIP e, desde a v6.12, `KAVENTRA_db_AAAA-MM-DD.db`) | Backup de hoje presente (`auto_2026-11-24.zip`). Também existe `pre_v68_…db` da última migração. |
+| Testes | 334 testes `pytest` (base temporária, `.env` isolado) | 100 % a passar após a v6.12. `node --check static/app.js` sem erros. |
 
 ---
 
@@ -96,6 +96,7 @@ Revogação instantânea por `token_version`. Bloqueio após 8 falhas em 15 min.
 | 24/11/2026 | 6.9 | Auditoria: km atual automático, km lidos da descrição, resumo da Faturação filtrado e correções de datas. |
 | 24/11/2026 | 6.10 | Limpeza técnica sem alterar funcionalidades nem dados: leitura CSV/XLSX unificada (`leitura.py`), índices SQL, consultas N+1 removidas, cache de frescura no frontend (ver secção 6). |
 | 25/11/2026 | **6.11** | Km atual sempre sincronizado: matrículas sem hífenes, km com separadores de milhares, km no fornecedor e sem falsos bloqueios de salto nas importações (ver secção 7). |
+| 25/11/2026 | **6.12** | Resiliência do servidor, validades documentais, mapa ISP trimestral, tesouraria real, meses fechados para contabilidade e Modo Motorista (ver secção 8). |
 
 ---
 
@@ -186,3 +187,23 @@ Mantém-se a confirmação «Confirmar mesmo esta quilometragem» quando o km é
 (não impede a gravação). Migração testada numa cópia da base real: nenhuma matrícula nem contagem alterada.
 Anomalias já assinaladas na secção 4.4 (leituras da 12-RZ-06 na AA-35-PB, leitura 7.014.061) continuam por rever pelo
 utilizador. Cache da PWA `kaventra-v6-11`.
+
+---
+
+## 8. Resiliência, controlo fiscal e Modo Motorista v6.12 (25/11/2026)
+
+Todas as alterações à base de dados são **aditivas** (`periodos_fechados`, `COLUNAS_V612`): nenhum dado existente é
+alterado nem apagado. Registos antigos de Oficina e Outros Gastos ficam como **Pago** (`estado_pagamento` NULL = Pago).
+Testes em `tests/test_v612.py` (22 casos).
+
+| Área | v6.12 |
+|---|---|
+| Resiliência | Vigilante de 30 em 30 s; 2 falhas seguidas da API local reiniciam o servidor FastAPI; log com rotação. Cópia diária da BD (`KAVENTRA_db_AAAA-MM-DD.db`) para `KAVENTRA_BACKUP_DIR` com retenção de 30 dias; pasta ausente não é criada (aviso). Menu do ícone «Impedir suspensão do PC». |
+| Validades documentais | Seguro, IPO, IUC, Tacógrafo e **Licença / Alvará** (`viaturas.validade_licenca`) com estado Em dia / Expira em X dias (≤ 30) / Caducado há X dias; entram nos alertas. |
+| Mapa ISP trimestral | `isp.py` + `GET /api/relatorios/isp-trimestral` (JSON, CSV, XLSX): litros elegíveis e bloqueados por pesado de mercadorias, motivos (sem litros, sem km, sem fatura, NIF inválido, e-Fatura por confirmar) e valor estimado (taxa €/L configurável, 0,15 por omissão). |
+| Tesouraria real | Dashboard com `fluxo_caixa` C/IVA: recebido, pago, por receber/pagar (A Vencer/Vencido) e saldo previsto. Despesas de Oficina/Outros com estado de pagamento, vencimento e «Marcar Paga». Faturação com filtros Recebidas / A Vencer / Vencidas. |
+| Meses fechados | `periodos.py` + `/api/periodos-fechados`: o admin fecha/reabre um mês na aba Impostos (auditoria `FECHAR_MES`/`REABRIR_MES`). Criar, editar, apagar e importar registos nesse mês → 403 com a mensagem «O mês AAAA-MM está fechado para contabilidade…»; importações fazem rollback do ficheiro inteiro. Selo «🔒 Mês Fechado» no cabeçalho. |
+| Modo Motorista | Ecrã próprio com botões grandes (abastecimento, oficina/anomalia, atualizar km, outros gastos), «As minhas viaturas» (documentos e manutenção via `GET /api/motorista/painel`) e os últimos 10 registos. Mantém as permissões por viatura e a validação de saltos de km. |
+| Telemóvel | Modal «+ Novo Registo» corrigido em ecrãs estreitos (bottom-sheet com a largura do ecrã). |
+
+Cache da PWA `kaventra-v6-12`. Versão da API `6.12.0`.

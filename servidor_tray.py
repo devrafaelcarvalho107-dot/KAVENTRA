@@ -74,9 +74,49 @@ ES_SYSTEM_REQUIRED = 0x00000001
 
 
 def impedir_suspensao(ativo: bool) -> None:
-    """Enquanto o servidor corre, o Windows não entra em suspensão (o ecrã pode desligar)."""
+    """Enquanto o servidor corre, o Windows não entra em suspensão (o ecrã pode desligar).
+    SetThreadExecutionState vale para a thread que o chama: usar sempre através de GuardaSuspensao."""
     flags = ES_CONTINUOUS | ES_SYSTEM_REQUIRED if ativo else ES_CONTINUOUS
     ctypes.windll.kernel32.SetThreadExecutionState(flags)
+
+
+class GuardaSuspensao:
+    """Thread de longa duração que mantém o pedido «sistema necessário» ao Windows (v6.12).
+    O estado escolhido no menu do ícone fica no .env (KAVENTRA_IMPEDIR_SUSPENSAO=1|0)."""
+    CHAVE = "KAVENTRA_IMPEDIR_SUSPENSAO"
+
+    def __init__(self) -> None:
+        from app import config
+        self.ativo = config.obter(self.CHAVE, "1").strip() != "0"
+        self._mudou = threading.Event()
+        self._parar = False
+        self._thread = threading.Thread(target=self._correr, name="kaventra-suspensao", daemon=True)
+
+    def _correr(self) -> None:
+        while True:
+            impedir_suspensao(self.ativo and not self._parar)
+            if self._parar:
+                return
+            self._mudou.wait()
+            self._mudou.clear()
+
+    def iniciar(self) -> None:
+        self._thread.start()
+        log(f"Impedir suspensão do PC: {'ativo' if self.ativo else 'desligado'}")
+
+    def alternar(self) -> None:
+        from app import config
+        self.ativo = not self.ativo
+        config.gravar(self.CHAVE, "1" if self.ativo else "0")
+        self._mudou.set()
+        log(f"Impedir suspensão do PC: {'ativo' if self.ativo else 'desligado'}")
+        notificar("O PC já não entra em suspensão enquanto o KAVENTRA estiver ligado." if self.ativo
+                  else "O Windows volta a poder suspender o PC (o servidor fica inacessível durante a suspensão).")
+
+    def parar(self) -> None:
+        self._parar = True
+        self._mudou.set()
+        self._thread.join(timeout=2)
 
 
 def copiar(texto: str) -> None:
@@ -105,14 +145,19 @@ def alternar_arranque() -> None:
 # ---------------------------------------------------------------- servidor
 class Servidor:
     def __init__(self) -> None:
-        import uvicorn
-
         from app import tunel
+
+        self.tunel = tunel.GestorTunel()
+        self._bloqueio = threading.Lock()
+        self._novo_uvicorn()
+
+    def _novo_uvicorn(self) -> None:
+        """Cada arranque precisa de um uvicorn.Server novo (um servidor parado não volta a arrancar)."""
+        import uvicorn
 
         cfg = uvicorn.Config("app.main:app", host="0.0.0.0", port=PORTA, log_level="warning",
                              log_config=None, access_log=False)
         self.uvicorn = uvicorn.Server(cfg)
-        self.tunel = tunel.GestorTunel()
         self._thread = threading.Thread(target=self._correr, name="kaventra-http", daemon=True)
 
     def _correr(self) -> None:
@@ -121,16 +166,39 @@ class Servidor:
         except BaseException:  # noqa: BLE001
             log("Servidor terminou com erro:\n" + traceback.format_exc(), erro=True)
 
-    def iniciar(self) -> bool:
+    def _arrancar_http(self) -> bool:
         self._thread.start()
         for _ in range(100):
             if self.uvicorn.started:
-                self.tunel.iniciar()
                 return True
             if not self._thread.is_alive():
                 return False
             time.sleep(0.1)
         return self.uvicorn.started
+
+    def iniciar(self) -> bool:
+        if not self._arrancar_http():
+            return False
+        self.tunel.iniciar()
+        return True
+
+    def reiniciar(self) -> bool:
+        """Chamado pelo vigilante quando /api/health deixa de responder: para o uvicorn bloqueado e arranca
+        um novo na mesma porta (algumas tentativas, enquanto o Windows liberta a porta). O túnel mantém-se."""
+        with self._bloqueio:
+            self.uvicorn.should_exit = True
+            self._thread.join(timeout=10)
+            if self._thread.is_alive():
+                self.uvicorn.force_exit = True
+                self._thread.join(timeout=5)
+            for tentativa in range(1, 6):
+                self._novo_uvicorn()
+                if self._arrancar_http():
+                    log(f"Servidor HTTP reiniciado (tentativa {tentativa})")
+                    return True
+                time.sleep(2)
+            log("Não foi possível reiniciar o servidor HTTP", erro=True)
+            return False
 
     def parar(self) -> None:
         self.tunel.parar()
@@ -211,6 +279,9 @@ def backup_agora() -> None:
     try:
         zipf = backup_zip.criar_zip()
         log(f"Backup manual criado: {zipf}")
+        externa = backup_zip.copiar_bd_externa()
+        if externa.get("erro"):
+            log(f"Cópia externa da base de dados: {externa['erro']}", erro=True)
         notificar(f"Backup criado: {zipf.name}\n{zipf.parent}")
     except Exception as exc:  # noqa: BLE001
         log("Erro no backup:\n" + traceback.format_exc(), erro=True)
@@ -256,7 +327,8 @@ def main() -> None:
                  f"programa (por exemplo o INICIAR_SERVIDOR.bat).\n\nVeja dados\\servidor.log", icone=0x10)
         log(f"Falha no arranque (porta {PORTA})", erro=True)
         return
-    impedir_suspensao(True)
+    suspensao = GuardaSuspensao()
+    suspensao.iniciar()
     log(f"Servidor iniciado na porta {PORTA}")
     try:  # com a tarefa agendada ativa, o atalho antigo da pasta de arranque lançaria uma 2.ª instância
         from app import arranque
@@ -269,7 +341,8 @@ def main() -> None:
     from app.vigilante import Vigilante
 
     vigilante = Vigilante(URL_LOCAL, lambda: tunel.estado().get("url"), servidor.tunel.reiniciar, _logger,
-                          tarefa_diaria=backup_zip.backup_automatico_se_necessario)
+                          tarefa_diaria=backup_zip.backup_automatico_se_necessario,
+                          reiniciar_servidor=servidor.reiniciar)
     vigilante.iniciar()
 
     if novas:
@@ -291,7 +364,7 @@ def main() -> None:
         icon.visible = False
         vigilante.parar()
         servidor.parar()
-        impedir_suspensao(False)
+        suspensao.parar()
         log("Servidor parado")
         icon.stop()
 
@@ -302,6 +375,8 @@ def main() -> None:
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Iniciar com o Windows", em_fundo(alternar_arranque),
                          checked=lambda _item: arranque_ativo()),
+        pystray.MenuItem(lambda _item: f"Impedir suspensão do PC: {'Ativo' if suspensao.ativo else 'Desligado'}",
+                         em_fundo(suspensao.alternar), checked=lambda _item: suspensao.ativo),
         pystray.MenuItem("Backup Manual Agora", em_fundo(backup_agora)),
         pystray.MenuItem("Escolher Pasta de Backup…", em_fundo(escolher_pasta_backup)),
         pystray.Menu.SEPARATOR,

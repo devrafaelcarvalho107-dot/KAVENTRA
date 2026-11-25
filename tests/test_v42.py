@@ -38,7 +38,7 @@ def test_navegacao_tem_exatamente_5_separadores():
     for tab in ("dashboard", "despesas", "faturacao", "frota", "impostos"):
         assert f"tab === '{tab}'" in html
     assert "verLancamentosFixos" not in html + js
-    assert "kaventra-v6-11" in (RAIZ / "static" / "sw.js").read_text(encoding="utf-8")
+    assert "kaventra-v6-12" in (RAIZ / "static" / "sw.js").read_text(encoding="utf-8")
 
 
 def test_script_de_registo_da_tarefa(tmp_path):

@@ -46,7 +46,8 @@ _trinco = threading.Lock()
 
 ROTAS_PUBLICAS = {"/api/health", "/api/login", "/api/logout", "/api/sessao", "/api/auth/perfis"}
 TABELAS_MOTORISTA = {"gasoleo", "oficina", "outros_gastos"}
-GET_MOTORISTA = {"/api/config", "/api/viaturas", "/api/meus-registos"}
+GET_MOTORISTA = {"/api/config", "/api/viaturas", "/api/meus-registos", "/api/periodos-fechados",
+                 "/api/motorista/painel"}
 
 # Contabilidade: lê tudo menos estas áreas (administração) e só escreve nestas operações
 GET_BLOQUEADO_CONTABILIDADE = ("/api/utilizadores", "/api/auditoria", "/api/backups",
@@ -56,6 +57,7 @@ ESCRITA_CONTABILIDADE = (
     ("POST", re.compile(r"^/api/faturacao/saft/(analisar|importar)$")),
     ("POST", re.compile(r"^/api/faturacao/\d+/pagar$")),
     ("POST", re.compile(r"^/api/faturacao/pagar-todas$")),
+    ("POST", re.compile(r"^/api/registos/(oficina|outros_gastos)/\d+/pagar$")),  # v6.12: pagamento a fornecedor
     ("POST", re.compile(r"^/api/registos/(oficina|outros_gastos)/\d+/comprovativo$")),
     ("POST", re.compile(r"^/api/registos/(gasoleo|oficina|outros_gastos)/\d+/confirmar$")),  # conferir o registo
     ("PUT", re.compile(r"^/api/registos/(oficina|outros_gastos)/\d+$")),  # só o estado e-Fatura (ver main.py)

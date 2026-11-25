@@ -27,9 +27,11 @@ from . import demo
 from . import excel
 from . import extratos
 from . import fiscal
+from . import isp
 from . import importacao
 from . import manutencao
 from . import odometro
+from . import periodos
 from . import qr_at
 from . import relatorios as rel
 from . import saft
@@ -78,7 +80,7 @@ async def lifespan(_app: FastAPI):
         tarefa.cancel()
 
 
-app = FastAPI(title="KAVENTRA", version="6.11.0", lifespan=lifespan)
+app = FastAPI(title="KAVENTRA", version="6.12.0", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -168,6 +170,13 @@ async def _erro_km(_request: Request, exc: odometro.KmSuspeito):
     """Quilometragem suspeita: 400 com a leitura anterior, para o formulário pedir confirmação (forcar_km)."""
     return JSONResponse(status_code=400, content={"detail": str(exc), "km_suspeito": True, "km": exc.km,
                                                   "anterior": exc.anterior})
+
+
+@app.exception_handler(periodos.PeriodoFechado)
+async def _erro_periodo_fechado(_request: Request, exc: periodos.PeriodoFechado):
+    """v6.12: escrita num mês fechado para contabilidade."""
+    return JSONResponse(status_code=403, content={"detail": str(exc), "periodo": exc.periodo,
+                                                  "periodo_fechado": True})
 
 
 @app.exception_handler(RequestValidationError)
@@ -313,6 +322,7 @@ def config():
         "categorias_fixos_antigas": list(db.CATEGORIAS_FIXOS_ANTIGAS),
         "regras_custos_fixos": custos_fixos.REGRAS,
         "estados_pagamento": list(db.ESTADOS_PAGAMENTO),
+        "estados_pagamento_despesa": list(db.ESTADOS_PAGAMENTO_DESPESA),
         "prazo_pagamento_padrao": db.PRAZO_PAGAMENTO_PADRAO,
         "servicos_manutencao": list(manutencao.SERVICOS_SUGERIDOS),
         "tipos_extrato": {k: v["nome"] for k, v in extratos.TIPOS.items()},
@@ -363,6 +373,9 @@ def listar_viaturas(request: Request):
         else:
             d["km_atual"] = d["km_atual"] or None
         d["tipo_viatura"] = d["tipo_viatura"] or db.TIPO_VIATURA_PADRAO
+        # v6.12: estado de cada documento (Em dia / Expira em X dias / Caducado há X dias)
+        d["validades"] = {} if d["geral"] else {
+            c: rel.estado_validade(d[c]) for c in db.PRAZOS_VIATURA if d.get(c)}
         if not admin:  # o motorista não precisa de valores de impostos
             d.pop("valor_iuc_anual", None)
         out.append(d)
@@ -588,6 +601,8 @@ def preparar_registo(con: sqlite3.Connection, tabela: str, dados: dict, atual: d
             reg["taxa_iva"] = 0.0
     elif tabela == "faturacao":
         _preparar_cobranca(reg, atual)
+    if tabela in ("oficina", "outros_gastos"):
+        _preparar_pagamento_despesa(reg)
 
     reg = completar_valores(reg)
     if qr:  # manter os cêntimos exatos do documento (faturas com várias taxas)
@@ -617,6 +632,26 @@ def _preparar_cobranca(reg: dict, atual: dict | None) -> None:
         reg["data_recebimento"] = parse_data(rec) if rec else date.today().isoformat()
     else:
         reg["data_recebimento"] = None
+
+
+def _preparar_pagamento_despesa(reg: dict) -> None:
+    """v6.12: pagamento ao fornecedor. «Pago» (omissão) grava a data de pagamento (hoje se vazia); «Pendente» sem
+    vencimento vence 30 dias após o documento. «Vencido» é só uma vista: grava-se como Pendente."""
+    estado = _texto(reg.get("estado_pagamento")) or "Pago"
+    if estado == "Vencido":
+        estado = "Pendente"
+    if estado not in db.ESTADOS_PAGAMENTO_DESPESA:
+        raise ValueError("Estado de pagamento inválido (Pago ou Pendente)")
+    reg["estado_pagamento"] = estado
+    venc = reg.get("data_vencimento")
+    reg["data_vencimento"] = parse_data(venc) if venc not in (None, "") else None
+    if estado == "Pago":
+        pag = reg.get("data_pagamento")
+        reg["data_pagamento"] = parse_data(pag) if pag not in (None, "") else date.today().isoformat()
+    else:
+        reg["data_pagamento"] = None
+        if not reg["data_vencimento"]:
+            reg["data_vencimento"] = rel.vencimento(reg["data"], db.PRAZO_PAGAMENTO_DESPESA)
 
 
 def _obter(con: sqlite3.Connection, tabela: str, id_: int) -> dict:
@@ -766,6 +801,7 @@ def criar_registo(tabela: str, request: Request, dados: dict = Body(...)):
         if uid and (existente := _por_uuid(con, tabela, uid)):
             return _ja_existe(existente, perfil)
         reg = preparar_registo(con, tabela, dados)
+        periodos.verificar(con, reg.get("data"))  # v6.12: mês fechado -> 403 (também na sincronização offline)
         if perfil == "motorista":
             _confirmar_matricula_motorista(reg["matricula"], _viaturas_do_pedido(request))
         _validar_km(con, tabela, reg, dados)
@@ -813,6 +849,7 @@ def editar_registo(tabela: str, id_: int, request: Request, dados: dict = Body(.
                 raise HTTPException(403, motivo)
             dados = {k: v for k, v in dados.items() if k != "estado_efatura"}  # o estado e-Fatura não é do motorista
         reg = preparar_registo(con, tabela, dados, atual)
+        periodos.verificar(con, atual.get("data"), reg.get("data"))  # nem sair nem entrar num mês fechado
         if perfil == "motorista":
             _confirmar_matricula_motorista(reg["matricula"], _viaturas_do_pedido(request))
         _validar_km(con, tabela, reg, dados, atual, id_)
@@ -897,6 +934,22 @@ def marcar_paga(id_: int, dados: dict | None = Body(None)):
         return rel._cobranca(_obter(con, "faturacao", id_), date.today())
 
 
+@app.post("/api/registos/{tabela}/{id_}/pagar")
+def marcar_despesa_paga(tabela: str, id_: int, request: Request, dados: dict | None = Body(None)):
+    """v6.12: «Marcar Paga» numa despesa a fornecedor pendente (data de pagamento = hoje, salvo indicação)."""
+    if tabela not in ("oficina", "outros_gastos"):
+        raise HTTPException(404, "Só as despesas de Oficina e Outros Gastos têm pagamento a fornecedor")
+    pag = (dados or {}).get("data_pagamento")
+    with conexao() as con:
+        atual = _obter(con, tabela, id_)
+        data_pag = parse_data(pag) if pag else date.today().isoformat()
+        con.execute(f"UPDATE {tabela} SET estado_pagamento = 'Pago', data_pagamento = ? WHERE id = ?", (data_pag, id_))
+        _anotar(request, acao="EDITAR", tabela=tabela, registo_id=id_,
+                detalhes={"pagamento": {"antes": atual.get("estado_pagamento"), "depois": "Pago",
+                                        "data_pagamento": data_pag}})
+        return rel._pagamento(_obter(con, tabela, id_), date.today())
+
+
 @app.post("/api/faturacao/pagar-todas")
 def marcar_todas_pagas(request: Request, dados: dict = Body(...)):
     """Confirmar Todos os Pagamentos: marca como Paga toda a fatura Pendente/Vencida do período (por data de
@@ -936,6 +989,7 @@ def apagar_registo(tabela: str, id_: int, request: Request):
             motivo = _motivo_bloqueio_motorista(atual, _utilizador(request))
             if motivo:
                 raise HTTPException(403, motivo)
+        periodos.verificar(con, atual.get("data"))
         con.execute(f"DELETE FROM {tabela} WHERE id = ?", (id_,))
         _recalcular_km(con, tabela, atual.get("matricula"))
         _anotar(request, detalhes={"apagado": {k: v for k, v in atual.items() if v not in (None, "")}})
@@ -1090,6 +1144,32 @@ def impostos_iva_documentos(ano: int = Query(...), mes: int | None = None, trime
         return fiscal.documentos_iva(con, ano, mes or None, trimestre or None)
 
 
+# ---------------------------------------------------------------- v6.12: meses fechados
+@app.get("/api/periodos-fechados")
+def listar_periodos_fechados():
+    with conexao() as con:
+        return periodos.listar(con)
+
+
+@app.post("/api/periodos-fechados")
+def fechar_periodo(request: Request, dados: dict = Body(...)):
+    """Fecha um mês (AAAA-MM) para contabilidade. Só admin (middleware)."""
+    with conexao() as con:
+        reg = periodos.fechar(con, dados.get("periodo"), _utilizador(request), dados.get("nota"))
+    _anotar(request, acao="FECHAR_MES", tabela="periodos_fechados", detalhes={"periodo": reg["periodo"]})
+    return reg
+
+
+@app.delete("/api/periodos-fechados/{periodo}")
+def reabrir_periodo(request: Request, periodo: str):
+    with conexao() as con:
+        antes = periodos.reabrir(con, periodo)
+    _anotar(request, acao="REABRIR_MES", tabela="periodos_fechados",
+            detalhes={"periodo": antes["periodo"], "fechado_em": antes["fechado_em"],
+                      "fechado_por": antes["fechado_por"]})
+    return {"ok": True, "periodo": antes["periodo"]}
+
+
 @app.get("/api/impostos/config")
 def obter_config_fiscal():
     with conexao() as con:
@@ -1154,6 +1234,47 @@ def meus_registos(request: Request, limite: int = 30):
     return itens
 
 
+# ---------------------------------------------------------------- v6.12: Modo Motorista
+NIVEL_ESTADO = {"ok": 0, "aviso": 1, "alerta": 2}
+
+
+@app.get("/api/motorista/painel")
+def painel_motorista(request: Request):
+    """Viaturas do utilizador (motorista: só as permitidas, ativas, sem GERAL) com km atual, estado de cada
+    documento (Seguro, IPO, IUC, Tacógrafo, Licença) e dos planos de manutenção por km."""
+    permitidas = _viaturas_do_pedido(request)
+    with conexao() as con:
+        rows = con.execute(
+            f"SELECT matricula, descricao, {', '.join(db.PRAZOS_VIATURA)} FROM viaturas "
+            "WHERE ativa = 1 AND matricula != ? ORDER BY matricula", (db.MATRICULA_GERAL,)).fetchall()
+        rows = [r for r in rows if permitidas is None or r["matricula"] in permitidas]
+        leituras = odometro.maior_por_viatura(con)
+        planos = manutencao.listar(con) if rows else []
+    viaturas = []
+    for r in rows:
+        m = r["matricula"]
+        documentos = []
+        nivel = 0
+        for campo, tipo in db.PRAZOS_VIATURA.items():
+            est = rel.estado_validade(r[campo])
+            documentos.append({"campo": campo, "tipo": tipo, "validade": r[campo],
+                               **(est or {"estado": "sem_data", "dias": None, "texto": "Sem data"})})
+            if est and est["estado"] == "caducado":
+                nivel = max(nivel, 2)
+            elif est and est["estado"] == "a_expirar":
+                nivel = max(nivel, 1)
+        manut = []
+        for p in planos:
+            if p["matricula"] != m:
+                continue
+            manut.append({k: p.get(k) for k in ("tipo_servico", "km_proxima", "km_restantes", "alerta")})
+            nivel = max(nivel, {"urgente": 2, "aviso": 1}.get(p["alerta"], 0))
+        viaturas.append({"matricula": m, "descricao": r["descricao"], "km_atual": leituras.get(m),
+                         "documentos": documentos, "manutencao": manut,
+                         "estado": next(k for k, v in NIVEL_ESTADO.items() if v == nivel)})
+    return {"viaturas": viaturas}
+
+
 @app.get("/api/anos")
 def anos():
     with conexao() as con:
@@ -1178,6 +1299,25 @@ def exportar_excel(ano: int = Query(...), mes: int | None = None):
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{nome}"'},
     )
+
+
+@app.get("/api/relatorios/isp-trimestral")
+def relatorio_isp(ano: int = Query(...), trimestre: int | None = None, formato: str = "json"):
+    """v6.12: mapa trimestral do reembolso de ISP por pesado de mercadorias (json, csv ou xlsx)."""
+    formato = (formato or "json").lower()
+    if formato not in ("json", "csv", "xlsx"):
+        raise HTTPException(400, "Formato inválido (json, csv ou xlsx)")
+    with conexao() as con:
+        mapa = isp.mapa_trimestral(con, ano, trimestre or None)
+        if formato == "json":
+            return mapa
+        if formato == "csv":
+            conteudo, tipo = isp.exportar_csv(con, mapa), "text/csv; charset=utf-8"
+        else:
+            conteudo = isp.exportar_xlsx(con, mapa)
+            tipo = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    return Response(content=conteudo, media_type=tipo,
+                    headers={"Content-Disposition": f'attachment; filename="{isp.nome_ficheiro(mapa, formato)}"'})
 
 
 @app.get("/api/exportar/contabilidade")
@@ -1527,7 +1667,8 @@ def backup_agora():
     destino = db.fazer_backup(forcar=True)
     if not destino:
         raise ValueError("Ainda não existe base de dados para copiar")
-    return {"ficheiro": destino.name}
+    externa = backup_zip.copiar_bd_externa(manual=True)
+    return {"ficheiro": destino.name, "externa": externa}
 
 
 @app.get("/api/backups")
@@ -1536,6 +1677,7 @@ def listar_backups():
     from . import config as cfg
     return {"pasta_externa": str(backup_zip.pasta_destino()),
             "pasta_configurada": cfg.obter("KAVENTRA_BACKUP_DIR"),
+            "backup_externo_dir": cfg.obter("KAVENTRA_BACKUP_DIR"),
             "pasta_local": str(db.backups_dir()),
             "retencao_auto_dias": backup_zip.DIAS_RETENCAO_AUTO,
             "backups": backup_zip.listar_zips()}
@@ -1544,7 +1686,7 @@ def listar_backups():
 @app.put("/api/backups/destino")
 def definir_destino_backup(dados: dict = Body(...)):
     """Define (ou limpa, com texto vazio) a pasta externa extra para os backups (KAVENTRA_BACKUP_DIR)."""
-    pasta = backup_zip.definir_pasta_externa(str(dados.get("pasta") or ""))
+    pasta = backup_zip.definir_pasta_externa(str(dados.get("pasta", dados.get("backup_externo_dir")) or ""))
     return {"pasta_configurada": pasta, "pasta_externa": str(backup_zip.pasta_destino())}
 
 
@@ -1558,7 +1700,8 @@ def correr_backup_automatico():
 def criar_backup_zip():
     """Backup completo manual (BD via Connection.backup() + comprovativos + chave)."""
     destino = backup_zip.criar_zip()
-    return {"ficheiro": destino.name, "pasta": str(destino.parent)}
+    externa = backup_zip.copiar_bd_externa(manual=True)
+    return {"ficheiro": destino.name, "pasta": str(destino.parent), "externa": externa}
 
 
 @app.post("/api/backups/restaurar")
