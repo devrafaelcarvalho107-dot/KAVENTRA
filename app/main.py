@@ -24,6 +24,7 @@ from . import contabilidade
 from . import custos_fixos
 from . import database as db
 from . import demo
+from . import empresa
 from . import excel
 from . import extratos
 from . import fiscal
@@ -34,6 +35,7 @@ from . import odometro
 from . import periodos
 from . import qr_at
 from . import relatorios as rel
+from . import rgpd
 from . import saft
 from . import tunel
 from . import zerar
@@ -80,7 +82,7 @@ async def lifespan(_app: FastAPI):
         tarefa.cancel()
 
 
-app = FastAPI(title="KAVENTRA", version="6.12.0", lifespan=lifespan)
+app = FastAPI(title="KAVENTRA", version="6.13.0", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -258,8 +260,11 @@ def sessao(request: Request):
 
 @app.get("/api/auth/perfis")
 def perfis_login():
-    """Público (ecrã de login): só id, nome e perfil dos utilizadores ativos. Nunca credenciais."""
-    return {"auth_ativa": auth.ativa(), "perfis": auth.perfis_publicos()}
+    """Público (ecrã de login): só id, nome e perfil dos utilizadores ativos, e a denominação/NIF da empresa.
+    Nunca credenciais."""
+    with conexao() as con:
+        dados_empresa = empresa.publico(con)
+    return {"auth_ativa": auth.ativa(), "perfis": auth.perfis_publicos(), "empresa": dados_empresa}
 
 
 def _bloqueado(espera: int) -> JSONResponse:
@@ -314,7 +319,10 @@ def acesso():
 # ---------------------------------------------------------------- configuração
 @app.get("/api/config")
 def config():
+    with conexao() as con:
+        dados_empresa = empresa.ler(con)
     return {
+        "empresa": dados_empresa,
         "produtos": list(db.PRODUTOS),
         "estados_oficina": list(db.ESTADOS_OFICINA),
         "categorias_outros": list(db.CATEGORIAS_OUTROS),
@@ -334,6 +342,24 @@ def config():
         "matricula_geral": db.MATRICULA_GERAL,
         "url_rede": f"http://{ip_local()}:8000",
     }
+
+
+# ---------------------------------------------------------------- dados da empresa (v6.13)
+@app.get("/api/empresa")
+def ler_empresa():
+    with conexao() as con:
+        return empresa.ler(con)
+
+
+@app.put("/api/empresa")
+def guardar_empresa(request: Request, dados: dict = Body(...)):
+    """Só admin (a contabilidade e o motorista não escrevem nesta rota). Valida tudo antes de gravar."""
+    with conexao() as con:
+        antes = empresa.ler(con)
+        depois = empresa.guardar(con, dados)
+        mudancas = {c: {"antes": antes[c], "depois": v} for c, v in depois.items() if antes[c] != v}
+        _anotar(request, acao="EDITAR_EMPRESA", tabela="configuracoes", detalhes={"alteracoes": mudancas})
+        return depois
 
 
 # ---------------------------------------------------------------- viaturas
@@ -1503,7 +1529,7 @@ def _utilizadores_listados(con: sqlite3.Connection) -> list[dict]:
     lista += [{"id": None, "nome": n, "perfil": "motorista", "viaturas_permitidas": auth.TODAS_VIATURAS,
                "ativo": True, "origem": "env", "token_version": None, "criado_em": None}
               for n in auth.nomes_motoristas_env()]
-    for r in con.execute("SELECT id, nome, perfil, viaturas_permitidas, ativo, token_version, criado_em "
+    for r in con.execute("SELECT id, nome, perfil, viaturas_permitidas, ativo, token_version, criado_em, anonimizado_em "
                          "FROM utilizadores ORDER BY ativo DESC, perfil, nome COLLATE NOCASE"):
         lista.append({**dict(r), "ativo": bool(r["ativo"]), "origem": "bd"})
     return lista
@@ -1539,6 +1565,8 @@ def criar_utilizador(request: Request, dados: dict = Body(...)):
         raise ValueError("Perfil inválido (admin, contabilidade ou motorista)")
     credencial = _credencial_valida(dados.get("credencial", dados.get("pin")), perfil)
     with conexao() as con:
+        if nome.lower().startswith(rgpd.PREFIXO_ANONIMO.lower()):
+            raise ValueError("Esse nome está reservado para utilizadores anonimizados")
         if nome.lower() in auth.nomes_reservados() or con.execute(
                 "SELECT 1 FROM utilizadores WHERE nome = ? COLLATE NOCASE", (nome,)).fetchone():
             raise ValueError("Já existe um utilizador com esse nome")
@@ -1559,6 +1587,8 @@ def editar_utilizador(id_: int, request: Request, dados: dict = Body(...)):
     """Credencial, viaturas permitidas e estado. O nome e o perfil não mudam (os registos guardam o nome)."""
     with conexao() as con:
         atual = _utilizador_bd(con, id_)
+        if atual.get("anonimizado_em") and (dados.get("ativo") or dados.get("credencial") or dados.get("pin")):
+            raise ValueError("Utilizador anonimizado (RGPD): não pode ser reativado nem receber nova credencial")
         mudancas, acoes = {}, []
         if dados.get("credencial") not in (None, "") or dados.get("pin") not in (None, ""):
             credencial = _credencial_valida(dados.get("credencial", dados.get("pin")), atual["perfil"])
@@ -1606,6 +1636,32 @@ def terminar_sessoes(id_: int, request: Request):
         con.execute("UPDATE utilizadores SET token_version = token_version + 1 WHERE id = ?", (id_,))
         _anotar(request, acao="TERMINAR_SESSOES", tabela="utilizadores", registo_id=id_,
                 detalhes={"nome": atual["nome"]})
+        return _utilizadores_listados(con)
+
+
+@app.get("/api/utilizadores/{id_}/exportar-rgpd")
+def exportar_rgpd(id_: int, request: Request, formato: str = "json"):
+    """v6.13 (só admin): dados do perfil, registos lançados/confirmados e histórico de auditoria. Sem credenciais."""
+    formato = (formato or "json").lower()
+    if formato not in ("json", "csv"):
+        raise HTTPException(400, "Formato inválido (json ou csv)")
+    with conexao() as con:
+        dados = rgpd.exportar(con, _utilizador_bd(con, id_))
+    auditoria.registar(_utilizador(request), _perfil(request), "EXPORTAR_RGPD", "utilizadores", id_,
+                       {"formato": formato, "registos": len(dados["registos"])}, auth.origem_pedido(request))
+    if formato == "json":
+        return JSONResponse(dados, headers={"Content-Disposition": f'attachment; filename="RGPD_utilizador_{id_}.json"'})
+    return Response(content=rgpd.exportar_csv(dados), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="RGPD_utilizador_{id_}.csv"'})
+
+
+@app.post("/api/utilizadores/{id_}/anonimizar")
+def anonimizar_utilizador(id_: int, request: Request):
+    """v6.13 (só admin): só utilizadores desativados. Troca nome e credencial e revoga o acesso; os registos
+    históricos e a auditoria ficam intactos (conservação fiscal obrigatória)."""
+    with conexao() as con:
+        novo = rgpd.anonimizar(con, _utilizador_bd(con, id_))
+        _anotar(request, acao="ANONIMIZAR", tabela="utilizadores", registo_id=id_, detalhes={"novo_nome": novo})
         return _utilizadores_listados(con)
 
 

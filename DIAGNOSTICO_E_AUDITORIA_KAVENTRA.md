@@ -10,11 +10,11 @@ Data da auditoria: 24/11/2026 · Versão auditada: 6.8 → **6.9** · Regra: nen
 |---|---|---|
 | Servidor | FastAPI + uvicorn na porta 8000, lançado por `servidor_tray.py` (ícone junto ao relógio) | Sem janela (`INICIAR_KAVENTRA.vbs` → `pythonw`). Fechar o browser não para o servidor. |
 | Base de dados | SQLite `dados/transportes.db`, `journal_mode = wal` (confirmado) | 4 viaturas, 43 gasóleos, 1 oficina, 344 outros gastos, 5 faturas, 1 custo fixo, 1 plano de manutenção, 2 utilizadores, 535 linhas de auditoria. |
-| PWA offline | `static/sw.js` com cache `kaventra-v6-12`; `index.html`/`app.js` em *network-first* | Bibliotecas locais em `static/vendor/` (sem pedidos externos). Fila offline em IndexedDB com `client_uuid` (sem duplicados). |
+| PWA offline | `static/sw.js` com cache `kaventra-v6-13`; `index.html`/`app.js` em *network-first* | Bibliotecas locais em `static/vendor/` (sem pedidos externos). Fila offline em IndexedDB com `client_uuid` (sem duplicados). |
 | Acesso externo | `tunel.py`, modo escolhido por `KAVENTRA_TUNEL` no `.env` (definido) | Tailscale Funnel ou Cloudflare Tunnel; o vigilante reinicia o túnel após 2 falhas. |
 | Arranque com o Windows | Tarefa agendada `KAVENTRA_Servidor` no estado **Ready** | Início de sessão, atraso de 10 s, `pythonw.exe` do `venv`. |
 | Backups | Diários automáticos (`auto_AAAA-MM-DD.zip`, retenção de 30 dias) + cópia externa opcional (ZIP e, desde a v6.12, `KAVENTRA_db_AAAA-MM-DD.db`) | Backup de hoje presente (`auto_2026-11-24.zip`). Também existe `pre_v68_…db` da última migração. |
-| Testes | 334 testes `pytest` (base temporária, `.env` isolado) | 100 % a passar após a v6.12. `node --check static/app.js` sem erros. |
+| Testes | 344 testes `pytest` (base temporária, `.env` isolado) | 100 % a passar após a v6.13. `node --check static/app.js` sem erros. |
 
 ---
 
@@ -97,6 +97,7 @@ Revogação instantânea por `token_version`. Bloqueio após 8 falhas em 15 min.
 | 24/11/2026 | 6.10 | Limpeza técnica sem alterar funcionalidades nem dados: leitura CSV/XLSX unificada (`leitura.py`), índices SQL, consultas N+1 removidas, cache de frescura no frontend (ver secção 6). |
 | 25/11/2026 | **6.11** | Km atual sempre sincronizado: matrículas sem hífenes, km com separadores de milhares, km no fornecedor e sem falsos bloqueios de salto nas importações (ver secção 7). |
 | 25/11/2026 | **6.12** | Resiliência do servidor, validades documentais, mapa ISP trimestral, tesouraria real, meses fechados para contabilidade e Modo Motorista (ver secção 8). |
+| 25/11/2026 | **6.13** | Acessibilidade (WCAG AA), dados oficiais da empresa nos ecrãs e exportações, e RGPD: nota no login, exportação e anonimização de utilizadores (ver secção 9). |
 
 ---
 
@@ -207,3 +208,21 @@ Testes em `tests/test_v612.py` (22 casos).
 | Telemóvel | Modal «+ Novo Registo» corrigido em ecrãs estreitos (bottom-sheet com a largura do ecrã). |
 
 Cache da PWA `kaventra-v6-12`. Versão da API `6.12.0`.
+
+---
+
+## 9. Acessibilidade, dados da empresa e RGPD v6.13 (25/11/2026)
+
+Sistema continua leve: sem *banners* de cookies, sem rastreio e sem pedidos externos (o único cookie é o de sessão,
+estritamente necessário). Alterações à base de dados **aditivas**: linhas `empresa_*` em `configuracoes`
+(`INSERT OR IGNORE`) e a coluna `utilizadores.anonimizado_em` (`COLUNAS_V613`). Testes em `tests/test_v613.py` (10 casos).
+
+| Área | v6.13 |
+|---|---|
+| Contraste (WCAG AA) | Texto cinzento `slate-500` → `slate-600` (≥ 6,7:1 sobre o fundo); botões laranja/verde/vermelho escurecidos (`orange-700`, `emerald-700`, `green-700`, `red-600`); âmbar com texto `amber-950`. |
+| Rótulos | Todos os `input`/`select`/`textarea` com `<label for>` ou `aria-label` (incluindo campos gerados por modelo, filtros e ficheiros); botões só com ícone com `aria-label`; imagens com `alt`; grupo de matrículas com `aria-pressed`. |
+| Teclado | Modais com `role="dialog" aria-modal="true" data-dialogo`; **Escape** fecha o modal de cima (`fecharTopo`, também volta das Definições ao separador anterior); foco automático no primeiro campo editável (em ecrã tátil foca o diálogo para não abrir o teclado); Tab/Shift+Tab presos no modal (`prenderTab`); o foco volta ao botão que abriu o modal; indicador `:focus-visible` visível. |
+| Dados da empresa | `empresa.py` + `GET/PUT /api/empresa` (só o admin grava; NIF validado com o dígito de controlo; auditoria `EDITAR_EMPRESA`). Cartão «Dados da empresa» nas Definições. Denominação e NIF no ecrã de login e no rodapé; identificação completa (denominação, NIF, morada, alvará) no Excel, no mapa ISP (CSV/XLSX) e no pacote do contabilista (`EMPRESA.txt`). |
+| RGPD | Nota curta no ecrã de login e modal «Privacidade & Auditoria (RGPD)» (dados tratados, finalidade e conservação, direitos). `GET /api/utilizadores/{id}/exportar-rgpd?formato=json|csv` (perfil sem credenciais, registos lançados/confirmados, auditoria). `POST /api/utilizadores/{id}/anonimizar`: só utilizadores desativados; nome «Utilizador Anonimizado #ID», credencial aleatória, sessões revogadas, sem reativação. Os registos (`registado_por`, `confirmado_por`) e o `auditoria_log` ficam intactos por obrigação fiscal (10 anos). |
+
+Cache da PWA `kaventra-v6-13`. Versão da API `6.13.0`.

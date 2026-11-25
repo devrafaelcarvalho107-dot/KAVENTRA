@@ -14,7 +14,8 @@ from . import database as db
 
 LIMITE_DETALHES = 4000
 ACOES = ("CRIAR", "EDITAR", "APAGAR", "RESTAURAR_BACKUP", "CRIAR_BACKUP", "IMPORTAR", "ALTERAR_CREDENCIAL",
-         "ALTERAR_VIATURAS", "ATIVAR", "DESATIVAR", "TERMINAR_SESSOES", "LOGIN", "LOGIN_FALHADO", "ACESSO_NEGADO", "ZERAR_SISTEMA")
+         "ALTERAR_VIATURAS", "ATIVAR", "DESATIVAR", "TERMINAR_SESSOES", "LOGIN", "LOGIN_FALHADO", "ACESSO_NEGADO", "ZERAR_SISTEMA",
+         "FECHAR_MES", "REABRIR_MES", "EDITAR_EMPRESA", "EXPORTAR_RGPD", "ANONIMIZAR")
 
 # Pedidos que apenas analisam/calculam (nada é gravado): não entram no registo
 SEM_REGISTO = re.compile(r"^/api/(importar/extrato/analisar|faturacao/saft/analisar|qr-at/interpretar)$")

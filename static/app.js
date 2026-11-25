@@ -459,6 +459,12 @@ window.kaventra = function () {
     meus: [],
     painelMot: { viaturas: [], carregado: false },   // v6.12: Modo Motorista (viaturas, documentos, manutenção)
     fechados: [],   // v6.12: meses fechados para contabilidade [{periodo, fechado_em, fechado_por, nota}]
+    // v6.13: identificação da empresa (login, cabeçalho, rodapé), formulário de Definições e painel RGPD
+    empresa: lerLocal("kaventra.empresa", { nome: "Rafael Transportes", nif: "" }),
+    empresaForm: { nome: "", nif: "", morada: "", alvara: "", aGuardar: false },
+    rgpdAberto: false,
+    tabAnterior: "dashboard",
+    _focoAntes: null,
     acesso: null,
     viaturaForm: null,
     kmEdit: { matricula: null, km: "", forcar: false, ref: null, aGuardar: false },
@@ -498,6 +504,9 @@ window.kaventra = function () {
       window.addEventListener("kaventra-401", () => this.sessaoTerminou());
       window.addEventListener("online", () => { this.online = true; this.sincronizar(); });
       window.addEventListener("offline", () => { this.online = false; });
+      // v6.13: Tab / Shift+Tab ficam dentro do diálogo aberto; ao abrir, foco no primeiro campo editável
+      window.addEventListener("keydown", (e) => this.prenderTab(e));
+      this.$watch("modalTopo()", (atual, anterior) => this.focarModal(atual, anterior));
       setInterval(() => this.sincronizar(), 30000);
       await this.atualizarFila();
       try {
@@ -527,7 +536,7 @@ window.kaventra = function () {
     // Estado e-Fatura e confirmação da contabilidade (linhas e cartões de Despesas)
     classeEfatura(r) { return ["Pedir 2ª Via", "Sem Fatura"].includes(r.estado_efatura) ? "bg-red-100 text-red-700" : "bg-green-100 text-green-800"; },
     podeConfirmar(r) { return this.ehGestao() && (!r.confirmado_por || this.ehAdmin()); },
-    classeConfirmado(r) { return r.confirmado_por ? "bg-green-100 text-green-800" : "bg-emerald-600 text-white"; },
+    classeConfirmado(r) { return r.confirmado_por ? "bg-green-100 text-green-800" : "bg-emerald-700 text-white"; },
     textoConfirmado(r) { return r.confirmado_por ? "✔ Confirmado" : "Confirmar"; },
     perfilTexto() {
       const nome = this.sessao.nome ? " · " + this.sessao.nome : "";
@@ -545,6 +554,7 @@ window.kaventra = function () {
       try {
         this.config = await api("/api/config");
         gravarLocal("kaventra.config", this.config);
+        this.definirEmpresa(this.config.empresa);
         await Promise.all([this.carregarViaturas(), this.carregarFechados()]);
         if (this.ehGestao()) {
           this.anos = await api("/api/anos");
@@ -565,6 +575,7 @@ window.kaventra = function () {
         const r = await api("/api/auth/perfis");
         perfis = r.perfis || [];
         gravarLocal("kaventra.perfis", perfis);
+        this.definirEmpresa(r.empresa);
       } catch (_) {
         perfis = lerLocal("kaventra.perfis", []); // sem rede: usa a última lista conhecida
       }
@@ -770,7 +781,7 @@ window.kaventra = function () {
       if (campo !== "estado_efatura") return "";
       if (v === "Sem Fatura") return "text-red-700 font-semibold";
       if (v === "Pedir 2ª Via") return "text-amber-700 font-semibold";
-      return "text-slate-500";
+      return "text-slate-600";
     },
     periodoTexto() { return this.mes ? `${MESES[Number(this.mes) - 1]} ${this.ano}` : `Ano Completo ${this.ano}`; },
     urlContabilidade() { return `/api/exportar/contabilidade?ano=${this.ano}` + (this.mes ? `&mes=${this.mes}` : ""); },
@@ -792,6 +803,7 @@ window.kaventra = function () {
     async abrirTab(id) {
       if (!this.abas().some((t) => t.id === id) && !(this.ehAdmin() && id === "definicoes")) id = this.abas()[0].id;
       if (id !== this.tab) this.filtros = { matricula: "", q: "", estado: "" };
+      if (id === "definicoes" && this.tab !== "definicoes") this.tabAnterior = this.tab;
       this.tab = id;
       try { localStorage.setItem("kaventra.tab", id); } catch (_) { /* */ }
       try {
@@ -848,7 +860,7 @@ window.kaventra = function () {
     textoEstadoViatura(v) { return { alerta: "⛔ Atenção", aviso: "⚠ Em breve" }[v.estado] || "✓ Tudo em dia"; },
     classeDocumento(d) {
       return { caducado: "bg-red-600 text-white", a_expirar: "bg-amber-200 text-amber-900", em_dia: "bg-emerald-100 text-emerald-800" }[d.estado]
-        || "bg-slate-100 text-slate-500";
+        || "bg-slate-100 text-slate-600";
     },
     textoManutencao(p) {
       if (p.km_restantes == null) return "sem leitura de km";
@@ -1577,7 +1589,7 @@ window.kaventra = function () {
     prazosViatura(v) {
       return this.PRAZOS.map((p) => {
         const val = v[p.campo];
-        if (!val) return { ...p, texto: "—", estado: "Sem data", classe: "bg-slate-100 text-slate-500" };
+        if (!val) return { ...p, texto: "—", estado: "Sem data", classe: "bg-slate-100 text-slate-600" };
         const dias = Math.round((new Date(val) - new Date(hojeISO())) / 86400000);
         const classe = dias < 0 ? "bg-red-100 text-red-800" : dias <= 30 ? "bg-amber-100 text-amber-900" : "bg-green-50 text-green-800";
         return { ...p, texto: this.dataPT(val), estado: this.textoAlerta({ dias }), classe };
@@ -2402,6 +2414,117 @@ window.kaventra = function () {
         await this.recarregarTudo();
       } catch (e) { this.erro(e); }
       this.saft.a_trabalhar = false;
+    },
+
+    // ------------------------------------------------ v6.13: dados da empresa, RGPD e acessibilidade
+    definirEmpresa(e) {
+      if (!e || !e.nome) return;
+      this.empresa = { nome: e.nome, nif: e.nif || "" };
+      gravarLocal("kaventra.empresa", this.empresa);
+      document.title = "KAVENTRA · " + e.nome;
+    },
+    empresaTexto() { return this.empresa.nome + (this.empresa.nif ? " · NIF " + this.empresa.nif : ""); },
+    async carregarEmpresa() {
+      if (!this.ehAdmin()) return;
+      try { Object.assign(this.empresaForm, await api("/api/empresa")); } catch (e) { this.erro(e); }
+    },
+    async guardarEmpresa() {
+      const f = this.empresaForm;
+      f.aGuardar = true;
+      try {
+        const r = await api("/api/empresa", json("PUT", { nome: f.nome, nif: f.nif, morada: f.morada, alvara: f.alvara }));
+        Object.assign(f, r);
+        this.config.empresa = r;
+        this.definirEmpresa(r);
+        this.avisar("Dados da empresa guardados");
+      } catch (e) { this.erro(e); }
+      f.aGuardar = false;
+    },
+    urlRgpd(u, formato) { return `/api/utilizadores/${u.id}/exportar-rgpd?formato=${formato}`; },
+    async anonimizarUtilizador(u) {
+      if (!confirm(`Anonimizar ${u.nome}?\n\nO nome passa a «Utilizador Anonimizado #${u.id}» e o acesso fica revogado de vez. `
+        + "Os registos históricos e a auditoria mantêm-se (obrigação fiscal). Não se pode desfazer.")) return;
+      try {
+        this.utilizadores.lista = await api(`/api/utilizadores/${u.id}/anonimizar`, { method: "POST" });
+        this.avisar("Utilizador anonimizado");
+      } catch (e) { this.erro(e); }
+    },
+
+    // Diálogo de cima (o mais recente/sobreposto). Escape fecha-o; sem diálogos fecha o painel aberto.
+    modalTopo() {
+      if (this.qr.aberto) return "qr";
+      if (this.viewer) return "viewer";
+      if (this.rgpdAberto) return "rgpd";
+      if (this.kmEdit.motorista && this.kmEdit.matricula) return "kmEdit";
+      for (const k of ["iucForm", "viaturaForm", "manutForm", "custoForm", "acesso"]) if (this[k]) return k;
+      return this.form.aberto ? "form" : "";
+    },
+    fecharTopo() {
+      const m = this.modalTopo();
+      if (m === "qr") return this.fecharQR();
+      if (m === "kmEdit") return this.fecharKmEdit();
+      if (m === "rgpd") { this.rgpdAberto = false; return; }
+      if (m === "form") { this.form.aberto = false; return; }
+      if (m) { this[m] = null; return; }
+      if (!this.sessao.perfil) return;
+      if (this.kmEdit.matricula) return this.fecharKmEdit();
+      if (this.zerarEstado.aberto) { this.zerarEstado.aberto = false; return; }
+      if (this.saft.previsao) { this.saft.previsao = null; return; }
+      if (this.tab === "despesas" && this.desp.importar) { this.desp.importar = false; return; }
+      if (this.tab === "definicoes") this.abrirTab(this.tabAnterior || "dashboard");
+    },
+    _focaveis(raiz) {
+      const sel = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), '
+        + 'textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+      return [...raiz.querySelectorAll(sel)].filter((el) => el.getClientRects().length && getComputedStyle(el).visibility !== "hidden");
+    },
+    focarModal(atual, anterior) {
+      if (atual && !anterior) {
+        const ativo = document.activeElement;
+        this._focoAntes = ativo && !ativo.closest("[data-dialogo]") ? ativo : null;
+      }
+      if (!atual) {
+        const el = this._focoAntes;
+        this._focoAntes = null;
+        // Depois de o Alpine esconder o diálogo: devolve o foco ao botão que o abriu, ou larga-o se ficou lá dentro
+        setTimeout(() => {
+          const ativo = document.activeElement;
+          if (el && el.isConnected && el !== document.body && el.getClientRects().length) el.focus({ preventScroll: true });
+          else if (ativo && ativo !== document.body && (ativo.closest("[data-dialogo]") || !ativo.getClientRects().length)) ativo.blur();
+        }, 0);
+        return;
+      }
+      // O diálogo só fica visível depois de o Alpine aplicar x-show/x-if: tenta até 10 vezes (≈ 0,5 s)
+      const tentar = (restantes) => {
+        if (this.modalTopo() !== atual) return;
+        const raiz = document.querySelector(`[data-dialogo="${atual}"]`);
+        if (!raiz || !raiz.getClientRects().length) {
+          if (restantes > 0) setTimeout(() => tentar(restantes - 1), 50);
+          return;
+        }
+        const ativo = document.activeElement;
+        if (ativo && ativo !== raiz && raiz.contains(ativo) && ativo.getClientRects().length) return;
+        // Ecrã tátil: não abre o teclado virtual sozinho; foca o diálogo (o leitor de ecrã anuncia-o)
+        const editavel = window.matchMedia("(pointer: fine)").matches && this._focaveis(raiz).find((el) =>
+          /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) && !el.readOnly && el.type !== "file" && el.type !== "checkbox");
+        if (!editavel && ativo && ativo !== document.body && !ativo.getClientRects().length) ativo.blur();
+        (editavel || raiz).focus({ preventScroll: !editavel });
+      };
+      setTimeout(() => tentar(10), 30);
+    },
+    prenderTab(e) {
+      if (e.key !== "Tab") return;
+      const m = this.modalTopo();
+      const raiz = m && document.querySelector(`[data-dialogo="${m}"]`);
+      if (!raiz) return;
+      const campos = this._focaveis(raiz);
+      if (!campos.length) return;
+      const primeiro = campos[0];
+      const ultimo = campos[campos.length - 1];
+      const ativo = document.activeElement;
+      if (!raiz.contains(ativo)) { e.preventDefault(); primeiro.focus(); }
+      else if (e.shiftKey && (ativo === primeiro || ativo === raiz)) { e.preventDefault(); ultimo.focus(); }
+      else if (!e.shiftKey && ativo === ultimo) { e.preventDefault(); primeiro.focus(); }
     },
 
     // ------------------------------------------------ utilizadores, perfis e auditoria (só administrador)

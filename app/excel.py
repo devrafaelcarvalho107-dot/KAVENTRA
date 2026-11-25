@@ -10,7 +10,7 @@ from openpyxl.formatting.rule import CellIsRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from . import custos_fixos, fiscal, manutencao, relatorios
+from . import custos_fixos, empresa, fiscal, manutencao, relatorios
 
 MOEDA = '#,##0.00 "€"'
 DATA = "DD/MM/YYYY"
@@ -124,6 +124,13 @@ def _folha_dados(wb: Workbook, nome: str, tabela: str, colunas: list, itens: lis
     return {"folha": nome, "matricula": letra["matricula"], "sem_iva": col_s, "ultima": ultima}
 
 
+def _identificacao(ws, texto: str, ultima_coluna: str) -> None:
+    """Linha 2: Denominação · NIF · Morada · Alvará da empresa (v6.13)."""
+    ws["A2"] = texto
+    ws["A2"].font = Font(italic=True, size=10, color="334155")
+    ws.merge_cells(f"A2:{ultima_coluna}2")
+
+
 def gerar_excel(con: sqlite3.Connection, ano: int, mes: int | None) -> bytes:
     ini, fim = relatorios.periodo(ano, mes)
     dash = relatorios.dashboard(con, ano, mes)
@@ -138,9 +145,12 @@ def gerar_excel(con: sqlite3.Connection, ano: int, mes: int | None) -> bytes:
         refs[tabela] = _folha_dados(wb, nome, tabela, colunas, itens)
 
     periodo_txt = f"{MESES[int(mes) - 1]} {ano}" if mes else f"Ano completo {ano}"
-    ws["A1"] = f"KAVENTRA — Rafael Transportes · Resultados {periodo_txt} (valores S/IVA)"
+    dados_empresa = empresa.ler(con)
+    identificacao = empresa.linha_identificacao(dados_empresa)
+    ws["A1"] = f"KAVENTRA — {dados_empresa['nome']} · Resultados {periodo_txt} (valores S/IVA)"
     ws["A1"].font = Font(bold=True, size=14, color="1E3A8A")
     ws.merge_cells("A1:J1")
+    _identificacao(ws, identificacao, "J")
 
     titulos = ["Matrícula", "Descrição", "Faturação", "Gasóleo/AdBlue", "Oficina", "Outros",
                "Total Gastos", "Resultado", "Margem %", "Consumo Médio (L/100km)"]
@@ -263,6 +273,7 @@ def _folha_impostos(wb: Workbook, con: sqlite3.Connection, ano: int, mes: int | 
     ws["A1"] = f"Resumo fiscal {ano} (estimativa interna de gestão)"
     ws["A1"].font = Font(bold=True, size=14, color="1E3A8A")
     ws.merge_cells("A1:E1")
+    _identificacao(ws, empresa.linha_identificacao(empresa.ler(con)), "E")
 
     # --- IVA do período exportado e por trimestre
     iva = fiscal.apuramento_iva(con, ano, mes)

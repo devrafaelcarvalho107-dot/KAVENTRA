@@ -18,7 +18,7 @@ import unicodedata
 import zipfile
 from pathlib import Path
 
-from . import custos_fixos, excel
+from . import custos_fixos, empresa, excel
 from . import database as db
 
 PASTAS = ("Gasoleo", "Oficina", "Outros_Gastos", "IUC")
@@ -78,6 +78,8 @@ def gerar_zip(con: sqlite3.Connection, ano: int, mes: int | None) -> tuple[bytes
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as z:
         z.writestr(f"{base}.xlsx", excel.gerar_excel(con, ano, mes))
+        z.writestr("EMPRESA.txt", "\r\n".join(f"{r}: {v}" for r, v in empresa.linhas_cabecalho(empresa.ler(con)))
+                   + f"\r\nPeríodo: {sufixo}\r\n")
         for pasta, r in _comprovativos(con, ano, mes):
             origem = db.comprovativos_dir() / Path(r["comprovativo_path"]).name
             if not origem.is_file():

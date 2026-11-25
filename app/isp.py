@@ -156,8 +156,12 @@ def exportar_csv(con: sqlite3.Connection, mapa: dict) -> bytes:
     def fmt(v):
         return f"{v:.2f}".replace(".", ",") if isinstance(v, float) else v
 
+    from . import empresa  # importação tardia: empresa usa nif_valido deste módulo
+
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=";", lineterminator="\r\n")
+    w.writerows(empresa.linhas_cabecalho(empresa.ler(con)))
+    w.writerow([])
     w.writerow([f"Mapa ISP {mapa['ano']} T{mapa['trimestre']} ({mapa['ini']} a {mapa['fim']})",
                 f"Taxa {fmt(float(mapa['taxa']))} €/L"])
     w.writerow(RESUMO)
@@ -172,15 +176,18 @@ def exportar_xlsx(con: sqlite3.Connection, mapa: dict) -> bytes:
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill
 
+    from . import empresa
+
     wb = Workbook()
     negrito, fundo = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="1E3A8A")
     ws = wb.active
     ws.title = "Resumo"
     ws.append([f"Mapa trimestral ISP — {mapa['ano']} T{mapa['trimestre']} ({mapa['ini']} a {mapa['fim']})"])
     ws.append([f"Taxa de reembolso: {mapa['taxa']:.4f} €/L".replace(".", ",")])
+    ws.append([empresa.linha_identificacao(empresa.ler(con))])
     ws.append([])
     ws.append(RESUMO)
-    for c in ws[4]:
+    for c in ws[5]:
         c.font, c.fill = negrito, fundo
     for ln in _resumo(mapa):
         ws.append(ln)
@@ -193,7 +200,7 @@ def exportar_xlsx(con: sqlite3.Connection, mapa: dict) -> bytes:
         det.append(ln)
     for folha in (ws, det):
         for col in folha.columns:
-            largura = max(len(str(c.value or "")) for c in col[3 if folha is ws else 0:]) if col else 10
+            largura = max(len(str(c.value or "")) for c in col[4 if folha is ws else 0:]) if col else 10
             folha.column_dimensions[col[0].column_letter].width = min(max(largura + 2, 10), 50)
     buf = io.BytesIO()
     wb.save(buf)

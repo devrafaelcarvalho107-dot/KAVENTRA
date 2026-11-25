@@ -80,6 +80,13 @@ CONFIG_PADRAO = {
     "derrama": "0.0",           # Derrama municipal (máx. 1,5 %)
     "taxa_tributacao_autonoma": "10.0",  # Tributação autónoma: ligeiros de passageiros (taxa de gestão)
 }
+# v6.13: identificação oficial da empresa (tabela configuracoes; editável pelo admin em Definições)
+EMPRESA_PADRAO = {
+    "empresa_nome": "Rafael Transportes",
+    "empresa_nif": "",
+    "empresa_morada": "",
+    "empresa_alvara": "",
+}
 
 # Colunas acrescentadas depois da 1.ª versão (bases de dados antigas são migradas no arranque)
 COLUNAS_NOVAS = {
@@ -134,7 +141,9 @@ COLUNAS_V612 = {
     t: {"data_vencimento": "DATE", "estado_pagamento": "TEXT DEFAULT 'Pago'", "data_pagamento": "DATE"}
     for t in ("oficina", "outros_gastos")
 }
-for _d in (COLUNAS_V4, COLUNAS_V5, COLUNAS_V6, COLUNAS_V63, COLUNAS_V67, COLUNAS_V68, COLUNAS_V612):
+# v6.13: RGPD — data da anonimização de um utilizador (o nome passa a «Utilizador Anonimizado #ID»)
+COLUNAS_V613 = {"utilizadores": {"anonimizado_em": "TEXT"}}
+for _d in (COLUNAS_V4, COLUNAS_V5, COLUNAS_V6, COLUNAS_V63, COLUNAS_V67, COLUNAS_V68, COLUNAS_V612, COLUNAS_V613):
     for _t, _cols in _d.items():
         COLUNAS_NOVAS.setdefault(_t, {}).update(_cols)
 
@@ -352,6 +361,9 @@ def inicializar() -> None:
         )
         con.executemany(
             "INSERT OR IGNORE INTO configuracoes (chave, valor) VALUES (?, ?)", CONFIG_PADRAO.items()
+        )
+        con.executemany(
+            "INSERT OR IGNORE INTO configuracoes (chave, valor) VALUES (?, ?)", EMPRESA_PADRAO.items()
         )
         con.commit()
     finally:

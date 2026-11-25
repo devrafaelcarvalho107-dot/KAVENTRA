@@ -20,11 +20,13 @@ e telemóvel (PWA). Interface, mensagens de erro e commits em **português europ
   - `backup_zip.py` backup/restauro · `zerar.py` limpeza total · `contabilidade.py` ZIP do contabilista · `excel.py`
   - `vigilante.py` watchdog, log e backup diário · `tunel.py`/`rede.py` acesso externo · `arranque.py` autostart
   - `isp.py` mapa trimestral do reembolso de ISP (v6.12) · `periodos.py` meses fechados para contabilidade (v6.12)
+  - `empresa.py` denominação/NIF/morada/alvará e cabeçalhos das exportações (v6.13) · `rgpd.py` exportação e
+    anonimização de utilizadores (v6.13)
   - `demo.py` · `config.py`
 - **Frontend** (`static/`): PWA mobile-first sem build (Alpine.js 3, Tailwind, Chart.js, jsQR) em `index.html`, `app.js`,
   `sw.js`. Bibliotecas **locais** em `static/vendor/` (só `alpine.min.js`, `tailwindcss.js`, `chart.umd.min.js`, `jsQR.js`):
   nenhum pedido externo, funciona offline. Ao mudar ficheiros estáticos subir a cache em `sw.js` (`kaventra-vX-Y`, atual
-  **`kaventra-v6-12`**; os testes verificam o valor). `index.html`/`app.js`/navegações em network-first (`no-store`).
+  **`kaventra-v6-13`**; os testes verificam o valor). `index.html`/`app.js`/navegações em network-first (`no-store`).
 - **Cache de frescura (`app.js`):** `seDesatualizado(chave, carregar)` evita repetir pedidos ao trocar de separador
   (dashboard por período, frota, definições, impostos) durante `FRESCO_MS` (30 s). Qualquer pedido não-GET bem-sucedido
   em `api()` incrementa `versaoDados` e invalida tudo; `invalidarDados()` corre em `periodoMudou`, `recarregarTudo` e
@@ -77,15 +79,28 @@ em `localStorage` (`kaventra.tab`); id desconhecido abre o primeiro.
 - Tabelas com vista de secretária (`hidden md:table`, `<tfoot>` com totais) e cartões no telemóvel (`md:hidden`, botões
   44 px); modais em *bottom-sheet* abaixo de 640 px. `comprimirImagem` reduz fotos a 1600 px/JPEG 0,78 antes de enviar ou
   guardar na fila offline.
+- **Acessibilidade (v6.13, WCAG AA):** sem `text-slate-500`/`400` em texto (contraste); cada campo com `<label for>` ou
+  `aria-label` (campos dinâmicos com `:id`/`:for`); botões só com ícone com `aria-label`. Todos os modais têm
+  `role="dialog" aria-modal="true" data-dialogo="<chave>" tabindex="-1"`; `modalTopo()` diz qual está por cima,
+  `fecharTopo()` (Escape global no `<body>`) fecha-o ou sai das Definições para `tabAnterior`; `focarModal` foca o
+  primeiro campo editável (ecrã tátil: o diálogo) e devolve o foco ao fechar; `prenderTab` prende Tab/Shift+Tab.
+  Novo modal: acrescentar a chave em `modalTopo`/`fecharTopo` e o atributo `data-dialogo`. Sem cookies além da sessão
+  e sem rastreio (logo sem *banner* de cookies).
+- **Empresa e RGPD (v6.13):** login com denominação/NIF (`#login-empresa`) e nota RGPD (`#nota-rgpd-login`); rodapé
+  `#rodape` (`empresaTexto()`); modal «Privacidade & Auditoria (RGPD)» (`rgpdAberto`); cartão `#cartao-empresa` nas
+  Definições (`carregarEmpresa`/`guardarEmpresa`; `empresa` em cache em `kaventra.empresa`). Na lista de utilizadores:
+  RGPD JSON/CSV e «Anonimizar (RGPD)» (só desativados).
 - **Login:** cartão central; escolher utilizador ou alternar Motorista (PIN) / Admin-Contabilidade (password); último
   utilizador em `kaventra.ultimoUtilizador`; «Sair» chama `limparEstado()`. **Fila offline (IndexedDB):** nunca descarta
   em 401/403, faixa com o número em espera, sincroniza após novo login; `client_uuid` (índice único) evita duplicados.
 
 ## API (rotas em `main.py`)
 
-- **Sessão:** `GET /api/health`, `/api/sessao`, `/api/auth/perfis` (**público**: `{auth_ativa, perfis:[{id,nome,perfil}]}`
-  só de ativos, nunca hashes nem `.env`), `POST /api/login` (`{password, utilizador_id?}`; sem id aceita qualquer
-  credencial, p. ex. o admin do `.env`, que não aparece na lista), `POST /api/logout`, `GET /api/acesso`, `GET /api/config`.
+- **Sessão:** `GET /api/health`, `/api/sessao`, `/api/auth/perfis` (**público**: `{auth_ativa, perfis:[{id,nome,perfil}],
+  empresa:{nome,nif}}` só de ativos, nunca hashes nem `.env`), `POST /api/login` (`{password, utilizador_id?}`; sem id aceita qualquer
+  credencial, p. ex. o admin do `.env`, que não aparece na lista), `POST /api/logout`, `GET /api/acesso`, `GET /api/config` (inclui `empresa`).
+- **Empresa (v6.13):** `GET /api/empresa`, `PUT /api/empresa` `{nome, nif, morada, alvara}` (só admin; nome obrigatório,
+  NIF com dígito de controlo, limites 120/9/250/60; auditoria `EDITAR_EMPRESA`).
 - **Viaturas:** `GET|POST /api/viaturas`, `PUT|DELETE /api/viaturas/{matricula}`, `GET /api/viaturas/{matricula}/km?data=&tabela=&id=`
   e `PATCH /api/viaturas/{matricula}/km` `{km, forcar_km}` (admin e motorista nas suas viaturas; contabilidade não; GERAL → 400;
   auditoria `EDITAR` com antes/depois). `GET /api/viaturas` só devolve `km_atual/km_atualizado_em/km_origem` ao admin.
@@ -114,7 +129,9 @@ em `localStorage` (`kaventra.tab`); id desconhecido abre o primeiro.
 - **Importação/exportação:** `POST /api/importar/extrato/analisar|confirmar` (`atribuicoes` por linha), `POST
   /api/importar/gasoleo-csv` (CSV **ou XLSX**), `GET /api/exportar/excel`, `GET /api/exportar/contabilidade?ano=&mes=`.
 - **Administração (só admin):** `GET|POST /api/utilizadores`, `PUT|DELETE /api/utilizadores/{id}` (DELETE = desativar),
-  `POST /api/utilizadores/{id}/terminar-sessoes`, `GET /api/auditoria`, `/api/demo` (GET/POST/DELETE), `GET /api/backup`,
+  `POST /api/utilizadores/{id}/terminar-sessoes`, `GET /api/utilizadores/{id}/exportar-rgpd?formato=json|csv`
+  (auditoria `EXPORTAR_RGPD`), `POST /api/utilizadores/{id}/anonimizar` (só desativados; auditoria `ANONIMIZAR`),
+  `GET /api/auditoria`, `/api/demo` (GET/POST/DELETE), `GET /api/backup`,
   `GET /api/backups`, `PUT /api/backups/destino` `{pasta}`, `POST /api/backups/automatico|zip|restaurar|restaurar-ficheiro`,
   `POST /api/sistema/zerar` (`{password, confirmacao: "ZERAR"}`).
 - Removidos na limpeza v6.10: a rota `/api/calcular-iva` (sem uso; o cálculo é feito no frontend) e a referência
@@ -135,7 +152,10 @@ em `localStorage` (`kaventra.tab`); id desconhecido abre o primeiro.
   `Impostos / Taxas` (`_alargar_categorias` reconstrói `outros_gastos`) · `COLUNAS_V68` `viaturas.km_atual`,
   `km_atualizado_em`, `km_origem`, `km_manual`, `km_manual_em`, `km_manual_confirmado` e `km_confirmado` em
   `gasoleo`/`oficina` · `COLUNAS_V612` `data_vencimento`, `estado_pagamento` (Pago|Pendente; NULL = Pago),
-  `data_pagamento` em `oficina`/`outros_gastos` e `viaturas.validade_licenca`.
+  `data_pagamento` em `oficina`/`outros_gastos` e `viaturas.validade_licenca` · `COLUNAS_V613`
+  `utilizadores.anonimizado_em`.
+- **Empresa (v6.13):** linhas `empresa_nome` (omissão «Rafael Transportes»), `empresa_nif`, `empresa_morada`,
+  `empresa_alvara` em `configuracoes` (`EMPRESA_PADRAO`, `INSERT OR IGNORE` no arranque).
 - **`periodos_fechados` (v6.12):** `periodo` TEXT PK (AAAA-MM), `fechado_em`, `fechado_por`, `nota`. Reabrir apaga a linha
   (fica a auditoria).
 - **Índices (`INDICES_CONSULTA`, v6.10, `CREATE INDEX IF NOT EXISTS` em `migrar()`):** por tabela de registos `ix_{t}_data`,
@@ -254,7 +274,11 @@ em `localStorage` (`kaventra.tab`); id desconhecido abre o primeiro.
 - **Zerar (`zerar.py`):** só admin, exige `KAVENTRA_RESET_PASSWORD` no `.env` (vazia → 403; `hmac.compare_digest`) e
   `ZERAR`. Cria `pre_zerar_*.db`, apaga registos, IUC, custos fixos, planos, viaturas e `comprovativos/`; preserva
   `utilizadores`, `configuracoes` e `auditoria_log`; repõe `GERAL`. Auditoria `ZERAR_SISTEMA`/`ACESSO_NEGADO`.
-- **Pacote do contabilista:** `KAVENTRA_AAAA-MM.xlsx` + `Comprovativos/{Gasoleo|Oficina|Outros_Gastos|IUC}/AAAA-MM-DD_MATRICULA_Categoria_ValorSemIVA_EUR.ext`.
+- **RGPD (`rgpd.py`, v6.13):** exportação JSON/CSV (perfil sem credenciais, registos lançados/confirmados, auditoria).
+  Anonimizar só desativados: nome `Utilizador Anonimizado #ID` (prefixo reservado), credencial aleatória,
+  `token_version + 1`, `anonimizado_em`; não volta a ser ativado nem recebe credencial. **Nunca** altera `registado_por`,
+  `confirmado_por` nem `auditoria_log` (conservação fiscal de 10 anos; art. 17.º, n.º 3, al. b) do RGPD).
+- **Pacote do contabilista:** `EMPRESA.txt` (identificação da empresa), `KAVENTRA_AAAA-MM.xlsx` + `Comprovativos/{Gasoleo|Oficina|Outros_Gastos|IUC}/AAAA-MM-DD_MATRICULA_Categoria_ValorSemIVA_EUR.ext`.
 
 ## Servidor e arranque
 
@@ -290,7 +314,7 @@ node --check static/app.js                      # obrigatório antes de commits 
 
 Instalação: `INSTALAR.bat`. Configuração: `.env` (modelo `.env.example`). Testes em `tests/` (`test_api`,
 `test_base_dados`, `test_calculos`, `test_fiscal`, `test_v2`, `test_v4`, `test_v42`, `test_v5`, `test_v6`, `test_v61` …
-`test_v69`, `test_v611`, `test_v612`). Nunca escrever `\n` dentro de heredocs do shell para `app.js`; usar o editor. Estado, histórico e
+`test_v69`, `test_v611`, `test_v612`, `test_v613`). Nunca escrever `\n` dentro de heredocs do shell para `app.js`; usar o editor. Estado, histórico e
 correções em `DIAGNOSTICO_E_AUDITORIA_KAVENTRA.md`.
 
 ## Convenções
