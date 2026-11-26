@@ -196,4 +196,4 @@ def test_categorias_novas_existem_e_aceitam_gravacao(cliente):
 def test_service_worker_na_versao_6_8():
     from pathlib import Path
     sw = (Path(__file__).resolve().parent.parent / "static" / "sw.js").read_text(encoding="utf-8")
-    assert 'CACHE = "kaventra-v6-16"' in sw
+    assert 'CACHE = "kaventra-v6-17"' in sw

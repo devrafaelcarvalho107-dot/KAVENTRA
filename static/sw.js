@@ -1,5 +1,5 @@
 /* Service worker do KAVENTRA: rede primeiro, cache como reserva. A API nunca é guardada em cache. */
-const CACHE = "kaventra-v6-16";
+const CACHE = "kaventra-v6-17";
 const ESSENCIAIS = [
   "/", "/index.html", "/app.js", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png",
   // v6.15: CSS pré-compilado (sem Tailwind em tempo de execução) e módulos da aplicação

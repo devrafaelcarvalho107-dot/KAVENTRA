@@ -10,11 +10,11 @@ Data da auditoria: 24/11/2026 · Versão auditada: 6.8 → **6.9** · Regra: nen
 |---|---|---|
 | Servidor | FastAPI + uvicorn na porta 8000, lançado por `servidor_tray.py` (ícone junto ao relógio) | Sem janela (`INICIAR_KAVENTRA.vbs` → `pythonw`). Fechar o browser não para o servidor. |
 | Base de dados | SQLite `dados/transportes.db`, `journal_mode = wal` (confirmado) | 4 viaturas, 43 gasóleos, 1 oficina, 344 outros gastos, 5 faturas, 1 custo fixo, 1 plano de manutenção, 2 utilizadores, 535 linhas de auditoria. |
-| PWA offline | `static/sw.js` com cache `kaventra-v6-16`; `index.html`/`app.js` em *network-first* | Bibliotecas locais em `static/vendor/` (sem pedidos externos). Fila offline em IndexedDB com `client_uuid` (sem duplicados). |
+| PWA offline | `static/sw.js` com cache `kaventra-v6-17`; `index.html`/`app.js` em *network-first* | Bibliotecas locais em `static/vendor/` (sem pedidos externos). Fila offline em IndexedDB com `client_uuid` (sem duplicados). |
 | Acesso externo | `tunel.py`, modo escolhido por `KAVENTRA_TUNEL` no `.env` (definido) | Tailscale Funnel ou Cloudflare Tunnel; o vigilante reinicia o túnel após 2 falhas. |
 | Arranque com o Windows | Tarefa agendada `KAVENTRA_Servidor` no estado **Ready** | Início de sessão, atraso de 10 s, `pythonw.exe` do `venv`. |
 | Backups | Diários automáticos (`auto_AAAA-MM-DD.zip`, retenção de 30 dias) + cópia externa opcional (ZIP e, desde a v6.12, `KAVENTRA_db_AAAA-MM-DD.db`) | Backup de hoje presente (`auto_2026-11-24.zip`). Também existe `pre_v68_…db` da última migração. |
-| Testes | 398 testes `pytest` (base temporária, `.env` isolado) | 100 % a passar após a v6.16; também no GitHub Actions (`.github/workflows/ci.yml`, com `gerar_css.py --check`). `node --check` sem erros em todo o JS de `static/`. |
+| Testes | 451 testes `pytest` (base temporária, `.env` isolado) | 100 % a passar após a v6.17 (inclui a bancada de um ano fiscal completo); também no GitHub Actions (`.github/workflows/ci.yml`, com `gerar_css.py --check`). `node --check` sem erros em todo o JS de `static/`. |
 
 ---
 
@@ -101,6 +101,7 @@ Revogação instantânea por `token_version`. Bloqueio após 8 falhas em 15 min.
 | 25/11/2026 | **6.14** | Interface simplificada para uso diário: modo «Dia a Dia» / «Avançado» por utilizador, Saldo Operacional do Mês, atalhos rápidos, Últimos Movimentos, registo guiado em 3 passos com resumo e listas com «Ver detalhes» (ver secção 10). |
 | 26/11/2026 | **6.15** | Regras fiscais (ISP ≥ 35 t e teto de 35 000 L, tributação autónoma por escalões e +10 pp, IVA 0 % em despesas de ligeiros de passageiros, IVA de caixa, pagamentos por conta), CSS pré-compilado e JS em módulos, 4 separadores no Dia a Dia, Desfazer, QR no topo, cópia mensal permanente e CI (ver secção 11). |
 | 26/11/2026 | **6.16** | Escalões da TA de 2025, IVA estrangeiro (UE) e faturação intracomunitária, retenções na fonte nos pagamentos por conta, cópias externas cifradas (`.zip.enc`), faixa da fila offline, viatura habitual, rentabilidade por cliente e rota, `gerar_css --check` no CI e testes de ponta a ponta (ver secção 12). |
+| 26/11/2026 | **6.17** | Versão estável de produção: limpeza total só na rede local, ISP bloqueado para abastecimentos na UE, notas legais (mínimos do IVA UE e prazo da Declaração Recapitulativa), aviso para guardar o `.env` fora do PC e bancada de testes de um ano fiscal completo (ver secção 13). |
 
 ---
 
@@ -284,3 +285,18 @@ Alteração à base de dados **aditiva**: `COLUNAS_V616` (`ambito_iva` TEXT DEFA
 | Qualidade | `ferramentas/gerar_css.py --check` no CI (falha se faltar CSS para alguma classe); testes de ponta a ponta (motorista + Desfazer, IVA UE, fechar/reabrir mês, backup cifrado + restauro com migração). |
 
 Notas: **guardar o `KAVENTRA_BACKUP_KEY` fora do PC** (gestor de passwords) — sem ele as cópias externas não se restauram. Os escalões da tributação autónoma (incluindo a aplicação dos mesmos limites aos híbridos plug-in) são estimativas de gestão; confirmar com o contabilista. Cache da PWA `kaventra-v6-16`. Versão da API `6.16.0`. 398 testes a passar.
+
+## 13. Versão estável de produção v6.17 (26/11/2026)
+
+Sem alterações à base de dados nem ecrãs novos. Todos os testes correm numa base SQLite temporária (`tmp_path`); a base real `dados/transportes.db`, os backups e os comprovativos reais não foram tocados.
+
+| Área | v6.17 |
+|---|---|
+| Limpeza total | `POST /api/sistema/zerar` só aceita pedidos do PC servidor (127.0.0.1/::1) ou da rede local (192.168.*, 10.*). Pedidos pelo túnel (cabeçalhos Cloudflare/Tailscale Funnel ou `X-Forwarded-For` externo) → 403, mesmo para o admin, com auditoria `ACESSO_NEGADO` (`auth.pedido_rede_local`). |
+| Reembolso ISP | Gasóleo com `ambito_iva = ue_estrangeiro` fica bloqueado (`MOTIVO_UE`): não pagou ISP português. A auditoria ISP das listagens também o ignora. |
+| IVA | Nota dos mínimos do pedido de reembolso do IVA estrangeiro (400 € trimestral / 50 € anual, até 30 de setembro) e prazo da Declaração Recapitulativa (dia 20 do mês seguinte). |
+| Cópias de segurança | Aviso destacado e sempre visível para guardar uma cópia do `.env` (ou da `KAVENTRA_BACKUP_KEY`) fora do PC. |
+| Bancada de testes | `tests/test_bancada_completa.py` (34 casos): ano de 2025 completo com 4 viaturas e GERAL; IVA trimestral, mensal, anual e de caixa ao cêntimo; IVA UE e intracomunitário; IRC 2024/2025 com derrama, escalões da TA de 2025, agravamento e pagamentos por conta com retenções; mapa ISP T1–T4 (UE, km, NIF, teto de 35 000 L, cartão frota, peso); dashboard (€/km, L/100 km, km formatados), rentabilidade e tesouraria; custos fixos com vigência; IUC revertido; Desfazer; mês fechado; backup cifrado adulterado, chave errada e restauro. `tests/test_v617.py` (21 casos). |
+| Qualidade | `gerar_css.py --check` e `node --check` sem erros. Playwright não está instalado neste PC (não corrido). |
+
+Notas: cache da PWA `kaventra-v6-17`. Versão da API `6.17.0`. 451 testes a passar.

@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import ipaddress
 import re
 import secrets
 import sqlite3
@@ -411,6 +412,39 @@ def origem_pedido(request) -> str:
         if valor:
             return valor.split(",")[0].strip()
     return request.client.host if request.client else "desconhecido"
+
+
+# v6.17: cabeçalhos que só aparecem em pedidos vindos do túnel (Cloudflare/Tailscale Funnel)
+CABECALHOS_TUNEL = ("cf-connecting-ip", "cf-ray", "cf-visitor", "tailscale-funnel-request", "tailscale-user-login")
+CABECALHOS_ENCAMINHAMENTO = ("x-forwarded-for", "x-real-ip")
+
+
+def ip_rede_local(ip: str | None) -> bool:
+    """127.0.0.1/::1 (o próprio PC) ou rede local 192.168.* / 10.*."""
+    try:
+        endereco = ipaddress.ip_address((ip or "").strip())
+    except ValueError:
+        return False
+    if getattr(endereco, "ipv4_mapped", None):
+        endereco = endereco.ipv4_mapped
+    if endereco.is_loopback:
+        return True
+    return endereco.version == 4 and (endereco in ipaddress.ip_network("192.168.0.0/16")
+                                      or endereco in ipaddress.ip_network("10.0.0.0/8"))
+
+
+def pedido_rede_local(request) -> bool:
+    """True só se o pedido vem do PC servidor ou da rede local, nunca através do túnel externo.
+    Os túneis ligam-se ao servidor a partir de 127.0.0.1, por isso os cabeçalhos do túnel decidem."""
+    if any(request.headers.get(cab) for cab in CABECALHOS_TUNEL):
+        return False
+    if not ip_rede_local(request.client.host if request.client else None):
+        return False
+    for cab in CABECALHOS_ENCAMINHAMENTO:
+        valor = request.headers.get(cab)
+        if valor and not all(ip_rede_local(parte) for parte in valor.split(",")):
+            return False
+    return True
 
 
 def pedido_https(request) -> bool:

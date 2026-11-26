@@ -35,7 +35,7 @@ def cliente(tmp_path):
     from app.main import app
 
     db.configurar(tmp_path / "dados")
-    with TestClient(app) as c:
+    with TestClient(app, client=("127.0.0.1", 50000)) as c:  # v6.17: como o browser no próprio PC servidor
         yield c
 
 

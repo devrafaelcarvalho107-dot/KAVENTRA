@@ -1646,9 +1646,12 @@
             <div class="flex justify-between gap-3 p-2"><span>Oficina</span><b x-text="eur(impostos.iva.ue ? impostos.iva.ue.por_origem.oficina : 0)"></b></div>
             <div class="flex justify-between gap-3 p-2"><span>Portagens &amp; Outros</span><b x-text="eur(impostos.iva.ue ? impostos.iva.ue.por_origem.outros_gastos : 0)"></b></div>
           </div>
+          <p id="nota-minimos-iva-ue" class="text-xs text-slate-700 rounded-lg bg-indigo-50 border border-indigo-200 p-2 mb-2">
+            ⚖ Mínimos legais do pedido no Portal das Finanças: <b>400 €</b> de IVA num pedido trimestral ou <b>50 €</b> no
+            pedido anual. Prazo: até <b>30 de setembro</b> do ano seguinte ao da despesa.</p>
         </div>
         <p class="text-xs text-slate-700 rounded-lg bg-slate-50 border p-2" x-show="impostos.iva.intracomunitario && impostos.iva.intracomunitario.documentos"
-           x-text="'Faturação intracomunitária isenta (art. 6.º CIVA, autoliquidação pelo cliente): ' + impostos.iva.intracomunitario.documentos + ' fatura(s), ' + eur(impostos.iva.intracomunitario.base) + ' S/IVA. Declarar na Declaração Recapitulativa.'"></p>
+           x-text="'Faturação intracomunitária isenta (art. 6.º CIVA, autoliquidação pelo cliente): ' + impostos.iva.intracomunitario.documentos + ' fatura(s), ' + eur(impostos.iva.intracomunitario.base) + ' S/IVA. Declarar na Declaração Recapitulativa até ao dia 20 do mês seguinte.'"></p>
       </div>
     </template>
 
@@ -2100,9 +2103,10 @@
             <span x-text="backups.ultima_externa ? new Date(backups.ultima_externa.data).toLocaleString('pt-PT') + ' · ' + backups.ultima_externa.estado : 'ainda não houve'"></span>
             <span :class="backups.ultima_externa && backups.ultima_externa.erro ? 'block' : 'hidden'" class="font-normal break-all" x-text="backups.ultima_externa && backups.ultima_externa.erro"></span>
           </p>
-          <p id="aviso-chave-backup" x-show="backups.pasta_configurada" class="text-xs mb-2 rounded border border-indigo-300 bg-indigo-50 text-indigo-950 p-2">
-            🔐 As cópias externas são cifradas (<code>.zip.enc</code> / <code>.db.enc</code>) com a chave <code>KAVENTRA_BACKUP_KEY</code> do ficheiro <code>.env</code>.
-            Guarde essa chave num local seguro fora deste PC (ex.: gestor de passwords): sem ela não é possível restaurar as cópias externas.</p>
+          <p id="aviso-chave-backup" class="text-xs mb-2 rounded border-2 border-amber-400 bg-amber-50 text-amber-950 p-2">
+            🔐 <b>Importante:</b> as cópias externas são cifradas (<code>.zip.enc</code> / <code>.db.enc</code>) com a chave <code>KAVENTRA_BACKUP_KEY</code>, guardada no ficheiro <code>.env</code> do PC do escritório.
+            <b>Guarde uma cópia do ficheiro <code>.env</code> (ou pelo menos dessa chave) fora deste PC</b> — gestor de passwords, pen USB guardada noutro local.
+            Se o PC avariar ou for roubado, sem essa chave não é possível restaurar as cópias externas <code>.zip.enc</code>.</p>
           <label class="block text-xs text-slate-600 mb-1" for="pasta_backup_extra">Cópia extra numa pasta externa (OneDrive, Google Drive, disco USB…) — ZIP diário + base de dados, cifrados, guardados 30 dias. Deixe vazio para desativar</label>
           <div class="flex flex-wrap gap-2">
             <input id="pasta_backup_extra" type="text" x-model="backups.pasta_edit" placeholder="C:\Users\...\OneDrive\KAVENTRA" class="flex-1 min-w-0 border rounded px-2 py-1.5 text-sm">
@@ -2147,7 +2151,8 @@
         <h2 class="font-bold mb-1 text-red-700">Zona de Perigo — Limpar Dados</h2>
         <p class="text-sm text-slate-600 mb-2">Apaga todas as viaturas, despesas, faturas, IUC, custos fixos, planos de manutenção e comprovativos
           para recomeçar com dados reais. Mantém utilizadores, configurações e o registo de auditoria. É feita antes uma cópia
-          automática <code>pre_zerar_*.db</code> em <code>dados/backups</code>.</p>
+          automática <code>pre_zerar_*.db</code> em <code>dados/backups</code>.
+          <b>Só funciona no PC do escritório ou na rede local da empresa</b> (nunca pelo acesso externo).</p>
         <button @click="zerarAbrir()" class="bg-red-600 text-white text-sm px-3 py-1.5 rounded">🗑 Apagar Todos os Dados (Zerar)</button>
         <div x-show="zerarEstado.aberto" x-cloak class="mt-3 border border-red-300 rounded p-3 bg-red-50 text-sm">
           <p class="font-semibold text-red-700 mb-2">Ação irreversível pela aplicação (só se recupera pelo backup criado).</p>

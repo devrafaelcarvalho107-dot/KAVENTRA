@@ -82,7 +82,7 @@ async def lifespan(_app: FastAPI):
         tarefa.cancel()
 
 
-app = FastAPI(title="KAVENTRA", version="6.16.0", lifespan=lifespan)
+app = FastAPI(title="KAVENTRA", version="6.17.0", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -1929,7 +1929,14 @@ async def restaurar_backup_ficheiro(ficheiro: UploadFile = File(...)):
 @app.post("/api/sistema/zerar")
 def zerar_sistema(request: Request, dados: dict = Body(...)):
     """Apaga todos os dados operacionais (só administrador). Exige a password de limpeza (.env) e a palavra
-    ZERAR; faz antes um backup `pre_zerar_*.db`. Mantém utilizadores, configurações e auditoria."""
+    ZERAR; faz antes um backup `pre_zerar_*.db`. Mantém utilizadores, configurações e auditoria.
+    v6.17: só a partir do PC servidor ou da rede local; pelo túnel externo → 403, mesmo para o admin."""
+    if not auth.pedido_rede_local(request):
+        auditoria.registar(_utilizador(request), getattr(request.state, "perfil", None), "ACESSO_NEGADO",
+                           detalhes={"zerar_sistema": "pedido fora da rede local"},
+                           ip=auth.origem_pedido(request))
+        raise HTTPException(403, "A limpeza total só pode ser feita no PC do escritório ou na rede local da empresa, "
+                                 "nunca através do acesso externo.")
     if not zerar.password_valida(str(dados.get("password") or "")):
         auditoria.registar(_utilizador(request), getattr(request.state, "perfil", None), "ACESSO_NEGADO",
                            detalhes={"zerar_sistema": "password de limpeza inválida ou não configurada"},

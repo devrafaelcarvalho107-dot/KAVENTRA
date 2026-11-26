@@ -149,7 +149,7 @@ TIPO_PESADO = "Pesado de Mercadorias"
 
 def motivos_isp(registo: dict, tipo_viatura: str | None) -> list[str]:
     """Auditoria ISP (gasóleo profissional): só para pesados de mercadorias. Devolve os dados em falta."""
-    if tipo_viatura != TIPO_PESADO:
+    if tipo_viatura != TIPO_PESADO or registo.get("ambito_iva") == "ue_estrangeiro":  # v6.17: UE sem ISP PT
         return []
     motivos = []
     if not registo.get("km"):

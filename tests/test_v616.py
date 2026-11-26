@@ -262,4 +262,4 @@ def test_frontend_v616():
         assert marca in html, marca
     assert "não limpe os dados do navegador até sincronizar" in js
     assert "textoFilaOffline" in js and "matricula_habitual" in js and "retencoes_fonte_anterior" in js
-    assert "kaventra-v6-16" in (RAIZ / "static" / "sw.js").read_text(encoding="utf-8")
+    assert "kaventra-v6-17" in (RAIZ / "static" / "sw.js").read_text(encoding="utf-8")

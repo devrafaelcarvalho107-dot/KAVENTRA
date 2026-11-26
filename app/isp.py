@@ -10,6 +10,8 @@ Valor a recuperar = litros elegíveis × `taxa_reembolso_isp` (€/L, 0,15 por o
 v6.15: só pesados com peso bruto ≥ 35 t (`viaturas.peso_bruto_kg`, 40 000 kg por omissão) e teto anual de
 35 000 L reembolsáveis por viatura (os litros elegíveis acumulam desde 1 de janeiro; o abastecimento que passa
 o teto é repartido e o excedente fica bloqueado). Viaturas sem cartão frota (`cartao_frota_ativo = 0`) têm aviso.
+v6.17: abastecimentos feitos noutro Estado-membro (`ambito_iva = ue_estrangeiro`) ficam bloqueados: não
+pagaram ISP português, logo não há nada a reembolsar em Portugal.
 É uma estimativa de gestão: o pedido oficial continua a ser feito pela empresa/contabilista no portal da AT.
 """
 from __future__ import annotations
@@ -32,6 +34,7 @@ MOTIVO_NIF = "NIF do emitente inválido"
 MOTIVO_EFATURA = "e-Fatura por confirmar"
 MOTIVO_PESO = "Peso bruto inferior a 35 t"
 MOTIVO_TETO = "Excedente teto anual 35.000 L"
+MOTIVO_UE = "Abastecimento fora de Portugal (UE)"
 PESO_MINIMO_KG = 35_000
 PESO_PADRAO_KG = 40_000
 TETO_ANUAL_LITROS = 35_000.0
@@ -55,6 +58,8 @@ def trimestre_atual(hoje: date | None = None) -> int:
 def motivos_bloqueio(reg: dict) -> list[str]:
     """Motivos (por ordem) que impedem o abastecimento de entrar no pedido de reembolso. [] = elegível."""
     motivos = []
+    if reg.get("ambito_iva") == "ue_estrangeiro":  # v6.17: sem ISP português pago
+        motivos.append(MOTIVO_UE)
     if not (parse_numero(reg.get("quantidade")) or 0) > 0:
         motivos.append(MOTIVO_LITROS)
     if not reg.get("km"):
@@ -95,7 +100,7 @@ def mapa_trimestral(con: sqlite3.Connection, ano: int, trimestre: int | None = N
         # desde 1 de janeiro: os litros elegíveis dos trimestres anteriores contam para o teto anual
         for r in con.execute(
             "SELECT id, matricula, data, quantidade, km, comprovativo_path, documento_ref, nif_emitente, "
-            "fornecedor, confirmado_por, import_hash FROM gasoleo "
+            "fornecedor, confirmado_por, import_hash, ambito_iva FROM gasoleo "
             f"WHERE produto = 'Gasóleo' AND substr(data, 1, 10) BETWEEN ? AND ? AND matricula IN ({marcas}) "
             "ORDER BY data, id", (inicio_ano, fim, *viaturas)):
             reg = dict(r)

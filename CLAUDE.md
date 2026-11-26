@@ -32,7 +32,7 @@ e telemóvel (PWA). Interface, mensagens de erro e commits em **português europ
   carregado pela página nem guardado na cache. Bibliotecas **locais** em `static/vendor/` (`alpine.min.js`,
   `chart.umd.min.js`, `jsQR.js`):
   nenhum pedido externo, funciona offline. Ao mudar ficheiros estáticos subir a cache em `sw.js` (`kaventra-vX-Y`, atual
-  **`kaventra-v6-16`**; os testes verificam o valor). `index.html`/`app.js`/navegações em network-first (`no-store`).
+  **`kaventra-v6-17`**; os testes verificam o valor). `index.html`/`app.js`/navegações em network-first (`no-store`).
 - **Cache de frescura (`app.js`):** `seDesatualizado(chave, carregar)` evita repetir pedidos ao trocar de separador
   (dashboard por período, frota, definições, impostos) durante `FRESCO_MS` (30 s). Qualquer pedido não-GET bem-sucedido
   em `api()` incrementa `versaoDados` e invalida tudo; `invalidarDados()` corre em `periodoMudou`, `recarregarTudo` e
@@ -88,7 +88,7 @@ em `localStorage` (`kaventra.tab`); id desconhecido abre o primeiro.
 - **Definições** (⚙ no cabeçalho, só admin): Utilizadores e perfis (criar, credencial, viaturas permitidas, desativar,
   «Terminar Sessões», v6.16 **Viatura habitual** por utilizador com `viaturasHabitual`/`mudarHabitual`), Registo de
   auditoria, Cópias de segurança (criar ZIP, restaurar `.zip` ou `.zip.enc`, pasta externa; selo «🔐 cifrado» e aviso
-  `#aviso-chave-backup` para guardar o `KAVENTRA_BACKUP_KEY` fora do PC) e no fim a
+  `#aviso-chave-backup`, v6.17 sempre visível, para guardar uma cópia do `.env`/`KAVENTRA_BACKUP_KEY` fora do PC) e no fim a
   **Zona de Perigo — Limpar Dados** (password de limpeza + escrever ZERAR).
 - **Contabilidade:** os 5 separadores em consulta, sem Definições. **Motorista:** só o separador `meus` em **Modo
   Motorista** (`#modo-motorista`, v6.12): botões grandes ⛽ Registar Abastecimento (QR/foto), 🔧 Reportar Oficina /
@@ -180,7 +180,8 @@ em `localStorage` (`kaventra.tab`); id desconhecido abre o primeiro.
   (auditoria `EXPORTAR_RGPD`), `POST /api/utilizadores/{id}/anonimizar` (só desativados; auditoria `ANONIMIZAR`),
   `GET /api/auditoria`, `/api/demo` (GET/POST/DELETE), `GET /api/backup`,
   `GET /api/backups` (v6.15: `pasta_mensal`, `ultima_copia_externa`), `PUT /api/backups/destino` `{pasta}`, `POST /api/backups/automatico|zip|restaurar|restaurar-ficheiro` (v6.16: aceita `.zip` e `.zip.enc`; lista com `cifrado`),
-  `POST /api/sistema/zerar` (`{password, confirmacao: "ZERAR"}`).
+  `POST /api/sistema/zerar` (`{password, confirmacao: "ZERAR"}`; v6.17: só do PC servidor ou da rede local,
+  `auth.pedido_rede_local`; pelo túnel → 403 mesmo para o admin).
 - Removidos na limpeza v6.10: a rota `/api/calcular-iva` (sem uso; o cálculo é feito no frontend) e a referência
   legada a `/api/motoristas` em `auth.py` (substituída por `/api/utilizadores` desde a v5).
 - **Validações:** negativos, `NaN`/`inf`, IVA fora de 0–100 e anos fora de 2000–2100 → 400; erros do FastAPI em PT (422);
@@ -239,7 +240,8 @@ em `localStorage` (`kaventra.tab`); id desconhecido abre o primeiro.
   do dedutível português (`ue: true`, `iva_ue`) e soma em `iva_estrangeiro_ue` (cartão «IVA Estrangeiro a Recuperar
   (UE)» `#cartao-iva-ue`; pedido no Portal das Finanças até 30/09 do ano seguinte). **Faturação intracomunitária**
   (`isento_intracomunitario`, art. 6.º CIVA): taxa 0, sem IVA liquidado, em `intracomunitario` (Declaração
-  Recapitulativa). Registos antigos (NULL) contam como nacionais.
+  Recapitulativa, até ao dia 20 do mês seguinte). v6.17: nota `#nota-minimos-iva-ue` (mínimos 400 € trimestral /
+  50 € anual, até 30/09). Registos antigos (NULL) contam como nacionais.
 - **Prazo do IVA:** dia 20 do 2.º mês após o fim do período (`DIA_PRAZO_IVA`); sem prazo para o ano completo.
 - **IRC** (estimativa): PME 15 % até 50 000 €, 19 % acima, mais derrama, mais **tributação autónoma** sobre as despesas
   S/IVA de Ligeiros de Passageiros (devida mesmo sem lucro). v6.15: taxa por viatura (`taxa_ta_viatura`, `TA_ESCALOES`)
@@ -267,7 +269,8 @@ em `localStorage` (`kaventra.tab`); id desconhecido abre o primeiro.
   litros elegíveis × `taxa_reembolso_isp` (0,15 €/L por omissão, 0–1). v6.15: só com `peso_bruto_kg` ≥ 35 000
   (`MOTIVO_PESO`); **teto anual de 35 000 L por viatura** (`TETO_ANUAL_LITROS`, conta desde 1 de janeiro; o
   abastecimento que passa o teto é dividido e o excedente fica `MOTIVO_TETO`, `litros_excedente_teto`,
-  `teto_restante`); `cartao_frota_ativo = 0` → aviso `AVISO_CARTAO_FROTA` (não bloqueia).
+  `teto_restante`); `cartao_frota_ativo = 0` → aviso `AVISO_CARTAO_FROTA` (não bloqueia). v6.17: gasóleo
+  `ue_estrangeiro` → `MOTIVO_UE` (sem ISP português pago; também fora de `relatorios.motivos_isp`).
 - **Tesouraria real (`relatorios.fluxo_caixa`, C/IVA):** recebido = faturas Pagas por `data_recebimento`; pago = gasóleo
   (na data) + despesas Pagas por `data_pagamento`; em aberto separa A Vencer/Vencido (vencimento das despesas = data do
   documento + 30 dias se Pendente sem data).
@@ -355,7 +358,8 @@ em `localStorage` (`kaventra.tab`); id desconhecido abre o primeiro.
 - **Última cópia externa (v6.15):** `registar_copia_externa` grava `dados/backups/ultima_copia_externa.json`
   (`data`, `estado` OK|Erro, `ficheiro`, `erro`); painel de backups `#estado-copia-externa`.
 - **Zerar (`zerar.py`):** só admin, exige `KAVENTRA_RESET_PASSWORD` no `.env` (vazia → 403; `hmac.compare_digest`) e
-  `ZERAR`. Cria `pre_zerar_*.db`, apaga registos, IUC, custos fixos, planos, viaturas e `comprovativos/`; preserva
+  `ZERAR`; v6.17: só a partir de 127.0.0.1/::1 ou da rede local 192.168.*/10.* (cabeçalhos do túnel Cloudflare/Tailscale
+  ou `X-Forwarded-For` externo → 403 e `ACESSO_NEGADO`). Cria `pre_zerar_*.db`, apaga registos, IUC, custos fixos, planos, viaturas e `comprovativos/`; preserva
   `utilizadores`, `configuracoes` e `auditoria_log`; repõe `GERAL`. Auditoria `ZERAR_SISTEMA`/`ACESSO_NEGADO`.
 - **RGPD (`rgpd.py`, v6.13):** exportação JSON/CSV (perfil sem credenciais, registos lançados/confirmados, auditoria).
   Anonimizar só desativados: nome `Utilizador Anonimizado #ID` (prefixo reservado), credencial aleatória,
@@ -399,7 +403,9 @@ node --check static/app.js                      # obrigatório antes de commits 
 
 Instalação: `INSTALAR.bat`. Configuração: `.env` (modelo `.env.example`). Testes em `tests/` (`test_api`,
 `test_base_dados`, `test_calculos`, `test_fiscal`, `test_v2`, `test_v4`, `test_v42`, `test_v5`, `test_v6`, `test_v61` …
-`test_v69`, `test_v611`, `test_v612`, `test_v613`, `test_v614`, `test_v615`, `test_v616`) e fluxos de ponta a ponta em
+`test_v69`, `test_v611`, `test_v612`, `test_v613`, `test_v614`, `test_v615`, `test_v616`, `test_v617`), a bancada de um ano fiscal completo
+`test_bancada_completa` (v6.17: 2025 jan–dez ao cêntimo — IVA trimestral/mensal/caixa, IRC/PPC/TA, ISP, €/km, IUC,
+Desfazer, mês fechado, backup cifrado; só em `tmp_path`) e fluxos de ponta a ponta em
 `test_e2e_fluxos` (v6.16: motorista + Desfazer, IVA UE, fechar/reabrir mês, backup cifrado + restauro com migração).
 **CI (v6.15):** `.github/workflows/ci.yml` corre `pytest`, `gerar_css.py --check` (v6.16) e `node --check` em todo o
 JS de `static/` a cada push e pull request
