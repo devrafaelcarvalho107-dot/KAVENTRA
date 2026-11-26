@@ -27,6 +27,23 @@ REGIME_IVA_PADRAO = "trimestral"
 CHAVE_TAXA_ISP = "taxa_reembolso_isp"  # v6.12: €/L do reembolso parcial de ISP (gasóleo profissional)
 TAXA_ISP_PADRAO = 0.15
 TAXA_ISP_MAXIMA = 1.0
+# v6.15: opções sim/não (0/1) na tabela configuracoes
+CHAVE_PRIMEIROS_ANOS = "primeiros_dois_anos_atividade"  # isenta do agravamento de 10 pp da TA em prejuízo
+CHAVE_IVA_CAIXA = "regime_iva_caixa"  # IVA só do que foi efetivamente recebido/pago no período
+OPCOES_FISCAIS = (CHAVE_PRIMEIROS_ANOS, CHAVE_IVA_CAIXA)
+# v6.15: tributação autónoma por viatura ligeira de passageiros (art. 88.º CIRC), por custo de aquisição
+MOTORIZACOES = db.MOTORIZACOES
+TA_ESCALOES = {
+    "combustao": ((27_500.0, 8.0), (35_000.0, 25.0), (None, 32.0)),
+    "hibrido_plug_in": ((27_500.0, 2.5), (35_000.0, 7.5), (None, 15.0)),
+}
+TA_LIMITE_ELETRICO = 62_500.0  # elétricos: 0 % até este custo, 10 % acima
+TA_TAXA_ELETRICO_ACIMA = 10.0
+TA_AGRAVAMENTO = 10.0  # pontos percentuais quando há prejuízo fiscal (exceto nos 2 primeiros anos de atividade)
+# v6.15: pagamentos por conta do IRC (art. 104.º-105.º CIRC)
+PPC_LIMITE_VOLUME = 500_000.0
+PPC_MINIMO_COLETA = 200.0
+PPC_PRAZOS = ((7, 31, "julho"), (9, 30, "setembro"), (12, 15, "dezembro"))
 
 
 # ---------------------------------------------------------------- configurações
@@ -46,8 +63,26 @@ def ler_regime_iva(con: sqlite3.Connection) -> str:
 
 
 def config_fiscal(con: sqlite3.Connection) -> dict:
-    """Taxas fiscais (números), regime de IVA (texto) e taxa de reembolso do ISP (€/L) numa só resposta."""
-    return {**ler_configuracoes(con), REGIME_CHAVE: ler_regime_iva(con), CHAVE_TAXA_ISP: ler_taxa_isp(con)}
+    """Taxas fiscais (números), regime de IVA (texto), taxa de reembolso do ISP (€/L) e opções 0/1 numa só resposta."""
+    return {**ler_configuracoes(con), REGIME_CHAVE: ler_regime_iva(con), CHAVE_TAXA_ISP: ler_taxa_isp(con),
+            **{c: int(ler_opcao(con, c)) for c in OPCOES_FISCAIS}}
+
+
+def ler_opcao(con: sqlite3.Connection, chave: str) -> bool:
+    """Opção sim/não guardada em configuracoes ('1'/'0'); ausente = não."""
+    row = con.execute("SELECT valor FROM configuracoes WHERE chave = ?", (chave,)).fetchone()
+    return bool(row) and str(row["valor"]).strip().lower() in ("1", "true", "sim")
+
+
+def _opcao(valor, nome: str) -> int:
+    if isinstance(valor, bool):
+        return int(valor)
+    texto = str(valor if valor is not None else "").strip().lower()
+    if texto in ("1", "true", "sim"):
+        return 1
+    if texto in ("0", "false", "não", "nao", ""):
+        return 0
+    raise ValueError(f"Valor inválido para {nome} (0 ou 1)")
 
 
 def ler_taxa_isp(con: sqlite3.Connection) -> float:
@@ -68,6 +103,7 @@ def guardar_config_fiscal(con: sqlite3.Connection, dados: dict) -> dict:
         taxa_isp = parse_numero(dados[CHAVE_TAXA_ISP])
         if taxa_isp is None or not 0 <= taxa_isp <= TAXA_ISP_MAXIMA:
             raise ValueError("A taxa de reembolso do ISP tem de estar entre 0 e 1 €/L")
+    opcoes = {c: _opcao(dados[c], c) for c in OPCOES_FISCAIS if c in dados}
     taxas = {k: v for k, v in dados.items() if k in db.CONFIG_PADRAO}
     if taxas:
         guardar_configuracoes(con, taxas)
@@ -80,6 +116,11 @@ def guardar_config_fiscal(con: sqlite3.Connection, dados: dict) -> dict:
         con.execute(
             "INSERT INTO configuracoes (chave, valor) VALUES (?, ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor",
             (CHAVE_TAXA_ISP, str(taxa_isp)),
+        )
+    for chave, valor in opcoes.items():
+        con.execute(
+            "INSERT INTO configuracoes (chave, valor) VALUES (?, ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor",
+            (chave, str(valor)),
         )
     return config_fiscal(con)
 
@@ -166,15 +207,21 @@ def prazo_iva(ano: int, mes: int | None = None, trimestre: int | None = None,
     }
 
 
-def _documentos_iva(con: sqlite3.Connection, ini: str, fim: str) -> list[dict]:
+def _documentos_iva(con: sqlite3.Connection, ini: str, fim: str, caixa: bool = False) -> list[dict]:
     """Todos os documentos que entram no apuramento do período, com o IVA já repartido.
 
     É a única fonte do apuramento e da lista de faturas incluídas, por isso os totais e a lista batem sempre.
-    A data compara-se pelos 10 primeiros carateres (AAAA-MM-DD), de modo que o 1.º e o último dia contam."""
+    A data compara-se pelos 10 primeiros carateres (AAAA-MM-DD), de modo que o 1.º e o último dia contam.
+
+    v6.15: com `caixa` (regime de IVA de caixa) só entram as faturas recebidas no período (data de recebimento) e
+    as despesas pagas no período (data de pagamento; o gasóleo é pago no ato). Oficina e Outros Gastos de ligeiros
+    de passageiros não têm IVA dedutível (art. 21.º CIVA); só o gasóleo deduz 50 %."""
     docs: list[dict] = []
+    filtro_fat = ("estado_pagamento = 'Paga' AND substr(COALESCE(data_recebimento, data), 1, 10) BETWEEN ? AND ?"
+                  if caixa else "substr(data, 1, 10) BETWEEN ? AND ?")
     for r in con.execute(
         "SELECT id, data, matricula, cliente, descricao, num_fatura, valor_sem_iva, valor_iva FROM faturacao "
-        "WHERE substr(data, 1, 10) BETWEEN ? AND ? ORDER BY data, id", (ini, fim),
+        f"WHERE {filtro_fat} ORDER BY data, id", (ini, fim),
     ):
         docs.append({
             "origem": "faturacao", "id": r["id"], "data": r["data"], "matricula": r["matricula"],
@@ -198,21 +245,28 @@ def _documentos_iva(con: sqlite3.Connection, ini: str, fim: str) -> list[dict]:
             "iva_dedutivel": ded, "iva_retido": 0.0, "iva_nao_dedutivel": arred(iva - ded),
             "estado": None, "pct_deducao": pct,
         })
-    for tabela, colunas in (("oficina", "fornecedor AS entidade, descricao"),
-                            ("outros_gastos", "categoria AS entidade, descricao")):
+    filtro_desp = ("COALESCE(x.estado_pagamento, 'Pago') = 'Pago' "
+                   "AND substr(COALESCE(x.data_pagamento, x.data), 1, 10) BETWEEN ? AND ?"
+                   if caixa else "substr(x.data, 1, 10) BETWEEN ? AND ?")
+    for tabela, colunas in (("oficina", "x.fornecedor AS entidade, x.descricao"),
+                            ("outros_gastos", "x.categoria AS entidade, x.descricao")):
         for r in con.execute(
-            f"SELECT id, data, matricula, {colunas}, valor_sem_iva, valor_iva, estado_efatura FROM {tabela} "
-            "WHERE substr(data, 1, 10) BETWEEN ? AND ? ORDER BY data, id", (ini, fim),
+            f"SELECT x.id, x.data, x.matricula, {colunas}, x.valor_sem_iva, x.valor_iva, x.estado_efatura, "
+            f"v.tipo_viatura FROM {tabela} x LEFT JOIN viaturas v ON v.matricula = x.matricula "
+            f"WHERE {filtro_desp} ORDER BY x.data, x.id", (ini, fim),
         ):
             iva = arred(_num(r["valor_iva"]))
-            sem_fatura = r["estado_efatura"] in ESTADOS_SEM_FATURA
+            passageiros = r["tipo_viatura"] == LIGEIRO_PASSAGEIROS
+            sem_fatura = not passageiros and r["estado_efatura"] in ESTADOS_SEM_FATURA
+            dedutivel = 0.0 if passageiros or sem_fatura else iva
             docs.append({
                 "origem": tabela, "id": r["id"], "data": r["data"], "matricula": r["matricula"],
                 "entidade": r["entidade"], "descricao": r["descricao"], "documento": None,
                 "base": arred(_num(r["valor_sem_iva"])), "iva": iva,
-                "iva_dedutivel": 0.0 if sem_fatura else iva, "iva_retido": iva if sem_fatura else 0.0,
-                "iva_nao_dedutivel": iva if sem_fatura else 0.0,
-                "estado": r["estado_efatura"], "pct_deducao": 100.0,
+                "iva_dedutivel": dedutivel, "iva_retido": iva if sem_fatura else 0.0,
+                "iva_nao_dedutivel": arred(iva - dedutivel),
+                "estado": r["estado_efatura"], "pct_deducao": 0.0 if passageiros else 100.0,
+                "passageiros": passageiros,
             })
     return docs
 
@@ -240,7 +294,8 @@ def apuramento_iva(con: sqlite3.Connection, ano: int, mes: int | None = None,
       esse IVA fica "retido por falta de fatura" até a fatura aparecer no e-Fatura.
     """
     ini, fim = periodo_fiscal(ano, mes, trimestre)
-    docs = _documentos_iva(con, ini, fim)
+    caixa = ler_opcao(con, CHAVE_IVA_CAIXA)
+    docs = _documentos_iva(con, ini, fim, caixa)
     por = {o: [d for d in docs if d["origem"] == o] for o in ("faturacao", "gasoleo", "oficina", "outros_gastos")}
 
     detalhe = [_linha("Faturação", _soma(por["faturacao"], "base"), _soma(por["faturacao"], "iva"), 0, 0)]
@@ -273,6 +328,9 @@ def apuramento_iva(con: sqlite3.Connection, ano: int, mes: int | None = None,
         "iva_dedutivel": dedutivel,
         "iva_retido_falta_fatura": retido,
         "iva_nao_dedutivel_gasoleo": _soma(por["gasoleo"], "iva_nao_dedutivel"),
+        # v6.15: oficina/portagens/outros de ligeiros de passageiros (art. 21.º CIVA: 0 % dedutível)
+        "iva_nao_dedutivel_passageiros": arred(sum(d["iva"] for d in docs if d.get("passageiros"))),
+        "regime_caixa": caixa,
         "saldo": saldo,
         "situacao": "a_entregar" if saldo > 0 else ("credito" if saldo < 0 else "neutro"),
         "detalhe": detalhe,
@@ -286,8 +344,10 @@ def documentos_iva(con: sqlite3.Connection, ano: int, mes: int | None = None,
                    trimestre: int | None = None) -> dict:
     """Lista das faturas e despesas incluídas no apuramento do período (para conferência)."""
     ini, fim = periodo_fiscal(ano, mes, trimestre)
-    docs = _documentos_iva(con, ini, fim)
+    caixa = ler_opcao(con, CHAVE_IVA_CAIXA)
+    docs = _documentos_iva(con, ini, fim, caixa)
     return {
+        "regime_caixa": caixa,
         "ano": int(ano), "mes": int(mes) if mes else None,
         "trimestre": int(trimestre) if trimestre and not mes else None,
         "data_inicio": ini, "data_fim": fim,
@@ -327,14 +387,52 @@ def meses_decorridos(ano: int, hoje: date | None = None) -> int:
     return hoje.month if int(ano) == hoje.year else 0
 
 
+def _somas_ano(con: sqlite3.Connection, ini: str, fim: str) -> dict[str, float]:
+    return {t: con.execute(
+        f"SELECT COALESCE(SUM(valor_sem_iva), 0) FROM {t} WHERE substr(data, 1, 10) BETWEEN ? AND ?", (ini, fim)
+    ).fetchone()[0] for t in db.TABELAS_REGISTOS}
+
+
+def pagamentos_por_conta(con: sqlite3.Connection, ano: int, cfg: dict | None = None) -> dict:
+    """Pagamentos por conta do IRC do ano (31/07, 30/09 e 15/12), estimados com a coleta do ano anterior.
+
+    Coleta = IRC (escalões PME/normal) do lucro do ano anterior, sem derrama nem tributação autónoma.
+    Volume de negócios ≤ 500 000 €: 80 % da coleta; acima: 95 %; repartidos em 3 prestações iguais.
+    Coleta inferior a 200 € (ou sem lucro) dispensa os pagamentos por conta. Estimativa de gestão."""
+    cfg = cfg or ler_configuracoes(con)
+    base = int(ano) - 1
+    if base < 2000:
+        return {"ano": int(ano), "ano_base": base, "aplicavel": False, "coleta_ano_anterior": 0.0,
+                "volume_negocios": 0.0, "percentagem": 80.0, "total": 0.0, "prestacoes": [],
+                "motivo": "Sem dados do ano anterior."}
+    ini, fim = periodo_fiscal(base)
+    somas = _somas_ano(con, ini, fim)
+    lucro = somas["faturacao"] - (somas["gasoleo"] + somas["oficina"] + somas["outros_gastos"])
+    est = estimativa_irc(lucro, cfg["taxa_irc_pme"], cfg["taxa_irc_normal"], 0.0)
+    coleta = arred(est["irc_escalao_pme"] + est["irc_escalao_normal"])
+    volume = arred(somas["faturacao"])
+    pct = 80.0 if volume <= PPC_LIMITE_VOLUME else 95.0
+    aplicavel = coleta >= PPC_MINIMO_COLETA
+    total = arred(coleta * pct / 100) if aplicavel else 0.0
+    prestacao = arred(total / 3) if aplicavel else 0.0
+    prestacoes = [{"n": i + 1, "mes": nome, "data_limite": f"{int(ano):04d}-{mes:02d}-{dia:02d}",
+                   "valor": arred(total - 2 * prestacao) if i == 2 else prestacao}
+                  for i, (mes, dia, nome) in enumerate(PPC_PRAZOS)]
+    if coleta <= 0:
+        motivo = f"Sem coleta de IRC em {base}: não há pagamentos por conta."
+    elif not aplicavel:
+        motivo = f"Coleta de {base} inferior a 200 €: dispensa de pagamentos por conta."
+    else:
+        motivo = None
+    return {"ano": int(ano), "ano_base": base, "aplicavel": aplicavel, "coleta_ano_anterior": coleta,
+            "volume_negocios": volume, "percentagem": pct, "total": total,
+            "prestacoes": prestacoes if aplicavel else [], "motivo": motivo}
+
+
 def irc_anual(con: sqlite3.Connection, ano: int, hoje: date | None = None) -> dict:
     """Estimativa de IRC com o lucro acumulado do ano (Faturação S/IVA − todos os gastos S/IVA)."""
     ini, fim = periodo_fiscal(ano)
-    somas = {}
-    for t in db.TABELAS_REGISTOS:
-        somas[t] = con.execute(
-            f"SELECT COALESCE(SUM(valor_sem_iva), 0) FROM {t} WHERE substr(data, 1, 10) BETWEEN ? AND ?", (ini, fim)
-        ).fetchone()[0]
+    somas = _somas_ano(con, ini, fim)
     gastos = arred(somas["gasoleo"] + somas["oficina"] + somas["outros_gastos"])
     iuc_pago = con.execute(
         "SELECT COALESCE(SUM(o.valor_sem_iva), 0) FROM iuc_registos i "
@@ -342,7 +440,8 @@ def irc_anual(con: sqlite3.Connection, ano: int, hoje: date | None = None) -> di
     ).fetchone()[0]
     cfg = ler_configuracoes(con)
     est = estimativa_irc(somas["faturacao"] - gastos, cfg["taxa_irc_pme"], cfg["taxa_irc_normal"], cfg["derrama"])
-    ta = tributacao_autonoma(con, ini, fim, cfg["taxa_tributacao_autonoma"])
+    ta = tributacao_autonoma(con, ini, fim, cfg["taxa_tributacao_autonoma"], prejuizo=est["lucro"] < 0,
+                             primeiros_anos=ler_opcao(con, CHAVE_PRIMEIROS_ANOS))
     est["reserva_irc_base"] = est["reserva_irc"]
     if ta["aplicavel"]:
         # A tributação autónoma é devida mesmo com lucro nulo ou negativo
@@ -358,36 +457,80 @@ def irc_anual(con: sqlite3.Connection, ano: int, hoje: date | None = None) -> di
         "iuc_pago": arred(iuc_pago),
         "configuracoes": cfg,
         "tributacao_autonoma": ta,
+        "pagamentos_por_conta": pagamentos_por_conta(con, ano, cfg),
         "meses_decorridos": meses,
         "reserva_mensal_media": arred(est["reserva_irc"] / meses) if meses else 0.0,
         **est,
     }
 
 
-def tributacao_autonoma(con: sqlite3.Connection, ini: str, fim: str, taxa: float) -> dict:
+def taxa_ta_viatura(custo: float | None, motorizacao: str | None, taxa_manual: float) -> tuple[float, str]:
+    """Taxa de tributação autónoma de um ligeiro de passageiros e o escalão aplicado.
+
+    Sem custo de aquisição (0/vazio) usa a taxa manual de Impostos (ajuste manual mantido)."""
+    custo = _num(custo)
+    motorizacao = motorizacao if motorizacao in MOTORIZACOES else "combustao"
+    if custo <= 0:
+        return float(taxa_manual), "Taxa manual (sem custo de aquisição)"
+    if motorizacao == "eletrico":
+        if custo <= TA_LIMITE_ELETRICO:
+            return 0.0, "Elétrico até 62.500 €"
+        return TA_TAXA_ELETRICO_ACIMA, "Elétrico acima de 62.500 €"
+    (lim1, t1), (lim2, t2), (_, t3) = TA_ESCALOES[motorizacao]
+    nome = "Híbrido plug-in" if motorizacao == "hibrido_plug_in" else "Combustão"
+    if custo < lim1:
+        return t1, f"{nome} < 27.500 €"
+    if custo < lim2:
+        return t2, f"{nome} 27.500 € a 35.000 €"
+    return t3, f"{nome} ≥ 35.000 €"
+
+
+def tributacao_autonoma(con: sqlite3.Connection, ini: str, fim: str, taxa: float, prejuizo: bool = False,
+                        primeiros_anos: bool = False) -> dict:
     """Estimativa de tributação autónoma sobre as despesas S/IVA das viaturas ligeiras de passageiros ativas.
 
+    v6.15: taxa por viatura conforme o custo de aquisição e a motorização (`taxa_ta_viatura`); com prejuízo no ano
+    e fora dos dois primeiros anos de atividade, as taxas positivas sobem 10 pontos percentuais (agravamento).
     Só é aplicável se existir pelo menos uma viatura ativa deste tipo com despesas no período; caso contrário
     devolve `aplicavel: False` e a interface não mostra nada."""
     # uma só consulta para todas as viaturas (antes: 3 consultas por viatura)
     despesas = " UNION ALL ".join(
         f"SELECT matricula, valor_sem_iva FROM {t} WHERE substr(data, 1, 10) BETWEEN :ini AND :fim"
         for t in db.TABELAS_REGISTOS if t != "faturacao")
-    por_viatura = [
-        {"matricula": r["matricula"], "despesas": arred(r["total"])}
-        for r in con.execute(
-            f"SELECT v.matricula, SUM(COALESCE(d.valor_sem_iva, 0)) AS total FROM viaturas v "
-            f"JOIN ({despesas}) d ON d.matricula = v.matricula "
-            "WHERE v.ativa = 1 AND v.tipo_viatura = :tipo GROUP BY v.matricula HAVING total > 0 ORDER BY v.matricula",
-            {"ini": ini, "fim": fim, "tipo": LIGEIRO_PASSAGEIROS})
-    ]
+    agravar = bool(prejuizo) and not primeiros_anos
+    por_viatura = []
+    for r in con.execute(
+        f"SELECT v.matricula, v.custo_aquisicao, v.tipo_motorizacao, SUM(COALESCE(d.valor_sem_iva, 0)) AS total "
+        f"FROM viaturas v JOIN ({despesas}) d ON d.matricula = v.matricula "
+        "WHERE v.ativa = 1 AND v.tipo_viatura = :tipo GROUP BY v.matricula HAVING total > 0 ORDER BY v.matricula",
+        {"ini": ini, "fim": fim, "tipo": LIGEIRO_PASSAGEIROS},
+    ):
+        taxa_base, escalao = taxa_ta_viatura(r["custo_aquisicao"], r["tipo_motorizacao"], taxa)
+        agravamento = TA_AGRAVAMENTO if agravar and taxa_base > 0 else 0.0
+        despesa = arred(r["total"])
+        por_viatura.append({
+            "matricula": r["matricula"], "despesas": despesa, "custo_aquisicao": arred(_num(r["custo_aquisicao"])),
+            "tipo_motorizacao": r["tipo_motorizacao"] or "combustao", "escalao": escalao, "taxa_base": taxa_base,
+            "agravamento": agravamento, "taxa": arred(taxa_base + agravamento, 2),
+            "valor": arred(despesa * (taxa_base + agravamento) / 100),
+        })
     base = arred(sum(i["despesas"] for i in por_viatura))
+    aplicado = any(i["agravamento"] for i in por_viatura)
+    if aplicado:
+        motivo = ("Prejuízo no ano: as taxas de tributação autónoma sobem 10 pontos percentuais "
+                  "(art. 88.º, n.º 14 do CIRC).")
+    elif prejuizo and primeiros_anos:
+        motivo = "Prejuízo no ano, mas sem agravamento: empresa nos dois primeiros anos de atividade."
+    else:
+        motivo = None
     return {
         "aplicavel": bool(por_viatura),
         "taxa": taxa,
         "base": base,
-        "valor": arred(base * taxa / 100) if por_viatura else 0.0,
+        "valor": arred(sum(i["valor"] for i in por_viatura)),
         "viaturas": por_viatura,
+        "agravamento": {"aplicado": aplicado, "pontos": TA_AGRAVAMENTO if aplicado else 0.0, "prejuizo": bool(prejuizo),
+                        "primeiros_dois_anos": bool(primeiros_anos), "motivo": motivo},
     }
 
 

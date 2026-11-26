@@ -6,6 +6,10 @@ do emitente válido (se indicado) e está confirmado no e-Fatura (conferido pela
 extrato/e-Fatura). Os restantes ficam **bloqueados** com o motivo exato, para serem corrigidos antes do pedido.
 
 Valor a recuperar = litros elegíveis × `taxa_reembolso_isp` (€/L, 0,15 por omissão, editável em Impostos).
+
+v6.15: só pesados com peso bruto ≥ 35 t (`viaturas.peso_bruto_kg`, 40 000 kg por omissão) e teto anual de
+35 000 L reembolsáveis por viatura (os litros elegíveis acumulam desde 1 de janeiro; o abastecimento que passa
+o teto é repartido e o excedente fica bloqueado). Viaturas sem cartão frota (`cartao_frota_ativo = 0`) têm aviso.
 É uma estimativa de gestão: o pedido oficial continua a ser feito pela empresa/contabilista no portal da AT.
 """
 from __future__ import annotations
@@ -26,6 +30,12 @@ MOTIVO_KM = "Sem quilómetros"
 MOTIVO_DOCUMENTO = "Sem fatura (anexo ou nº de documento)"
 MOTIVO_NIF = "NIF do emitente inválido"
 MOTIVO_EFATURA = "e-Fatura por confirmar"
+MOTIVO_PESO = "Peso bruto inferior a 35 t"
+MOTIVO_TETO = "Excedente teto anual 35.000 L"
+PESO_MINIMO_KG = 35_000
+PESO_PADRAO_KG = 40_000
+TETO_ANUAL_LITROS = 35_000.0
+AVISO_CARTAO_FROTA = "Viatura sem cartão frota ativo: o reembolso do ISP é pago através do cartão frota."
 
 
 def nif_valido(nif) -> bool:
@@ -64,49 +74,73 @@ def mapa_trimestral(con: sqlite3.Connection, ano: int, trimestre: int | None = N
     if trimestre not in TRIMESTRES:
         raise ValueError("Trimestre inválido (1 a 4)")
     ini, fim = periodo_fiscal(ano, trimestre=trimestre)
+    inicio_ano = f"{int(ano):04d}-01-01"
     taxa = ler_taxa_isp(con)
-    viaturas: dict[str, dict] = {
-        r["matricula"]: {"matricula": r["matricula"], "descricao": r["descricao"], "abastecimentos": 0,
-                         "litros_total": 0.0, "litros_elegiveis": 0.0, "litros_bloqueados": 0.0,
-                         "valor_recuperar": 0.0, "valor_bloqueado": 0.0, "bloqueados": []}
-        for r in con.execute(
-            "SELECT matricula, descricao FROM viaturas WHERE tipo_viatura = ? AND matricula != ? "
-            "ORDER BY matricula", (TIPO_ELEGIVEL, db.MATRICULA_GERAL))
-    }
+    viaturas: dict[str, dict] = {}
+    for r in con.execute(
+        "SELECT matricula, descricao, peso_bruto_kg, cartao_frota_ativo FROM viaturas "
+        "WHERE tipo_viatura = ? AND matricula != ? ORDER BY matricula", (TIPO_ELEGIVEL, db.MATRICULA_GERAL)
+    ):
+        peso = int(r["peso_bruto_kg"]) if r["peso_bruto_kg"] is not None else PESO_PADRAO_KG
+        cartao = r["cartao_frota_ativo"] is None or bool(r["cartao_frota_ativo"])
+        viaturas[r["matricula"]] = {
+            "matricula": r["matricula"], "descricao": r["descricao"], "peso_bruto_kg": peso,
+            "peso_elegivel": peso >= PESO_MINIMO_KG, "cartao_frota_ativo": cartao,
+            "aviso_cartao_frota": None if cartao else AVISO_CARTAO_FROTA,
+            "abastecimentos": 0, "litros_total": 0.0, "litros_elegiveis": 0.0, "litros_bloqueados": 0.0,
+            "litros_excedente_teto": 0.0, "litros_anteriores": 0.0, "teto_anual": TETO_ANUAL_LITROS,
+            "valor_recuperar": 0.0, "valor_bloqueado": 0.0, "bloqueados": []}
     if viaturas:
         marcas = ", ".join("?" * len(viaturas))
+        # desde 1 de janeiro: os litros elegíveis dos trimestres anteriores contam para o teto anual
         for r in con.execute(
             "SELECT id, matricula, data, quantidade, km, comprovativo_path, documento_ref, nif_emitente, "
             "fornecedor, confirmado_por, import_hash FROM gasoleo "
             f"WHERE produto = 'Gasóleo' AND substr(data, 1, 10) BETWEEN ? AND ? AND matricula IN ({marcas}) "
-            "ORDER BY data, id", (ini, fim, *viaturas)):
+            "ORDER BY data, id", (inicio_ano, fim, *viaturas)):
             reg = dict(r)
             v = viaturas[reg["matricula"]]
             litros = float(parse_numero(reg["quantidade"]) or 0)
+            motivos = motivos_bloqueio(reg)
+            if not v["peso_elegivel"]:
+                motivos.insert(0, MOTIVO_PESO)
+            acumulado = v["litros_anteriores"] + v["litros_elegiveis"]
+            elegiveis = 0.0 if motivos else max(0.0, min(litros, TETO_ANUAL_LITROS - acumulado))
+            if str(reg["data"])[:10] < ini:  # trimestre anterior: só acumula
+                v["litros_anteriores"] += elegiveis
+                continue
             v["abastecimentos"] += 1
             v["litros_total"] += litros
-            motivos = motivos_bloqueio(reg)
+            excedente = 0.0 if motivos else litros - elegiveis
+            if excedente > 0:
+                motivos = [MOTIVO_TETO]
+                v["litros_excedente_teto"] += excedente
+            v["litros_elegiveis"] += elegiveis
+            bloqueados = litros - elegiveis
             if motivos:
-                v["litros_bloqueados"] += litros
-                v["bloqueados"].append({"id": reg["id"], "data": str(reg["data"])[:10], "litros": arred(litros),
-                                        "km": reg["km"], "fornecedor": reg["fornecedor"],
-                                        "documento": reg["documento_ref"], "motivos": motivos,
-                                        "motivo": "; ".join(motivos)})
-            else:
-                v["litros_elegiveis"] += litros
+                v["litros_bloqueados"] += bloqueados
+                v["bloqueados"].append({"id": reg["id"], "data": str(reg["data"])[:10], "litros": arred(bloqueados),
+                                        "litros_elegiveis": arred(elegiveis), "km": reg["km"],
+                                        "fornecedor": reg["fornecedor"], "documento": reg["documento_ref"],
+                                        "motivos": motivos, "motivo": "; ".join(motivos)})
     lista = []
     for v in viaturas.values():
-        for campo in ("litros_total", "litros_elegiveis", "litros_bloqueados"):
+        for campo in ("litros_total", "litros_elegiveis", "litros_bloqueados", "litros_excedente_teto",
+                      "litros_anteriores"):
             v[campo] = arred(v[campo])
+        v["teto_restante"] = arred(max(0.0, TETO_ANUAL_LITROS - v["litros_anteriores"] - v["litros_elegiveis"]))
         v["valor_recuperar"] = arred(v["litros_elegiveis"] * taxa)
         v["valor_bloqueado"] = arred(v["litros_bloqueados"] * taxa)
         lista.append(v)
     totais = {c: arred(sum(v[c] for v in lista)) for c in
-              ("litros_total", "litros_elegiveis", "litros_bloqueados", "valor_recuperar", "valor_bloqueado")}
+              ("litros_total", "litros_elegiveis", "litros_bloqueados", "litros_excedente_teto", "valor_recuperar",
+               "valor_bloqueado")}
     totais["abastecimentos"] = sum(v["abastecimentos"] for v in lista)
     totais["bloqueados"] = sum(len(v["bloqueados"]) for v in lista)
+    avisos = [f"{v['matricula']}: {v['aviso_cartao_frota']}" for v in lista if v["aviso_cartao_frota"]]
     return {"ano": int(ano), "trimestre": trimestre, "ini": ini, "fim": fim, "taxa": taxa,
-            "viaturas": lista, "totais": totais}
+            "teto_anual": TETO_ANUAL_LITROS, "peso_minimo_kg": PESO_MINIMO_KG,
+            "viaturas": lista, "totais": totais, "avisos": avisos}
 
 
 # ---------------------------------------------------------------- exportação
@@ -128,9 +162,10 @@ def _linhas_detalhe(con: sqlite3.Connection, mapa: dict) -> list[list]:
         "ORDER BY matricula, data, id", (mapa["ini"], mapa["fim"], *matriculas)):
         litros = arred(float(parse_numero(r["quantidade"]) or 0))
         b = bloqueados.get(r["id"])
+        elegiveis = b["litros_elegiveis"] if b else litros
+        estado = "Sim" if not b else ("Parcial" if elegiveis > 0 else "Não")
         linhas.append([r["matricula"], str(r["data"])[:10], litros, r["km"] or "", r["fornecedor"] or "",
-                       r["documento_ref"] or "", "Não" if b else "Sim",
-                       0.0 if b else arred(litros * mapa["taxa"]), b["motivo"] if b else ""])
+                       r["documento_ref"] or "", estado, arred(elegiveis * mapa["taxa"]), b["motivo"] if b else ""])
     return linhas
 
 

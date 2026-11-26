@@ -151,8 +151,9 @@ def test_prejuizo_zera_irc_mas_mantem_tributacao_autonoma(frota):
     r = frota.get("/api/impostos/irc", params={"ano": ANO}).json()
     assert r["lucro"] == -2000.0
     assert r["irc_escalao_pme"] == 0.0 and r["irc_escalao_normal"] == 0.0 and r["derrama"] == 0.0
-    assert r["tributacao_autonoma"]["aplicavel"] is True and r["tributacao_autonoma"]["valor"] == 200.0
-    assert r["reserva_irc"] == 200.0
+    # v6.15: prejuízo agrava a taxa em 10 pp (10 % + 10 pp = 20 % de 2000 €)
+    assert r["tributacao_autonoma"]["aplicavel"] is True and r["tributacao_autonoma"]["valor"] == 400.0
+    assert r["reserva_irc"] == 400.0
 
 
 def test_irc_tabelas_vazias_sem_nan(frota):
@@ -233,7 +234,7 @@ def test_perfis_contabilidade_le_mas_nao_altera_e_motorista_nao_entra(cliente):
 # ---------------------------------------------------------------- frontend (verificações estáticas)
 def test_frontend_impostos_sincronizado_e_sem_restos():
     html = (RAIZ / "static" / "index.html").read_text(encoding="utf-8")
-    js = (RAIZ / "static" / "app.js").read_text(encoding="utf-8")
+    js = "\n".join(p.read_text(encoding="utf-8") for p in [RAIZ / "static" / "app.js", *sorted((RAIZ / "static" / "js").glob("*.js"))])
     for texto in ("Resolver Faturas em Falta", "Ver faturas incluídas neste apuramento", "Gerir IUC na Frota",
                   "Acumulado Anual", "Reserva Total Recomendada de IRC", "IVA a Pagar ao Estado",
                   "Crédito de IVA a Recuperar", "1.º Trimestre", "Tributação Autónoma Ligeiros", "Taxa de Derrama"):
@@ -242,4 +243,4 @@ def test_frontend_impostos_sincronizado_e_sem_restos():
     for resto in ("mudarModoImpostos", "periodosImpostos", "impostos.periodo"):
         assert resto not in html and resto not in js, resto
     assert "this.impostos.trimestre = null" in js          # o cabeçalho volta a mandar no trimestre
-    assert 'CACHE = "kaventra-v6-14"' in (RAIZ / "static" / "sw.js").read_text(encoding="utf-8")
+    assert 'CACHE = "kaventra-v6-15"' in (RAIZ / "static" / "sw.js").read_text(encoding="utf-8")

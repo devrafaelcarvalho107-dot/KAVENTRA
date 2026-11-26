@@ -31,14 +31,14 @@ def test_motorista_nao_recebe_km_atual_nem_iuc(cliente):
 
 
 def test_navegacao_tem_exatamente_5_separadores():
-    js = (RAIZ / "static" / "app.js").read_text(encoding="utf-8")
+    js = "\n".join(p.read_text(encoding="utf-8") for p in [RAIZ / "static" / "app.js", *sorted((RAIZ / "static" / "js").glob("*.js"))])
     bloco = js[js.index("const TABS = ["):js.index("];", js.index("const TABS = ["))]
     assert re.findall(r'id: "(\w+)"', bloco) == ["dashboard", "despesas", "faturacao", "frota", "impostos"]
     html = (RAIZ / "static" / "index.html").read_text(encoding="utf-8")
     for tab in ("dashboard", "despesas", "faturacao", "frota", "impostos"):
         assert f"tab === '{tab}'" in html
     assert "verLancamentosFixos" not in html + js
-    assert "kaventra-v6-14" in (RAIZ / "static" / "sw.js").read_text(encoding="utf-8")
+    assert "kaventra-v6-15" in (RAIZ / "static" / "sw.js").read_text(encoding="utf-8")
 
 
 def test_script_de_registo_da_tarefa(tmp_path):

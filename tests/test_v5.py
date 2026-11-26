@@ -333,12 +333,14 @@ def test_tributacao_autonoma_com_prejuizo_soma_a_reserva(cliente):
     r = irc(cliente)
     ta = r["tributacao_autonoma"]
     assert r["lucro"] < 0  # sem faturação: prejuízo
-    assert ta["aplicavel"] and ta["taxa"] == 10.0 and ta["base"] == 1000.0 and ta["valor"] == 100.0
-    assert r["reserva_irc_base"] == 0 and r["reserva_irc"] == 100.0
+    # v6.15: com prejuízo (fora dos 2 primeiros anos de atividade) a taxa sobe 10 pp: 10 % + 10 pp = 20 %
+    assert ta["aplicavel"] and ta["taxa"] == 10.0 and ta["base"] == 1000.0 and ta["valor"] == 200.0
+    assert ta["agravamento"]["aplicado"] is True
+    assert r["reserva_irc_base"] == 0 and r["reserva_irc"] == 200.0
 
-    # taxa configurável
+    # taxa configurável (35 % + 10 pp)
     assert cliente.put("/api/configuracoes", json={"taxa_tributacao_autonoma": "35"}).status_code == 200
-    assert irc(cliente)["tributacao_autonoma"]["valor"] == 350.0
+    assert irc(cliente)["tributacao_autonoma"]["valor"] == 450.0
 
 
 def test_tributacao_autonoma_ignora_viaturas_inativas(cliente):
@@ -354,13 +356,17 @@ def test_tributacao_autonoma_ignora_viaturas_inativas(cliente):
 # ---------------------------------------------------------------- offline: bibliotecas locais
 def test_bibliotecas_locais_sem_chamadas_externas():
     html = (RAIZ / "static" / "index.html").read_text(encoding="utf-8")
-    js = (RAIZ / "static" / "app.js").read_text(encoding="utf-8")
+    js = "\n".join(p.read_text(encoding="utf-8") for p in [RAIZ / "static" / "app.js", *sorted((RAIZ / "static" / "js").glob("*.js"))])
     sw = (RAIZ / "static" / "sw.js").read_text(encoding="utf-8")
     assert not re.search(r"(?:src|href)=[\"']https?://", html)
     assert "https://cdn" not in html + js and "unpkg.com" not in html + js
-    for f in ("alpine.min.js", "tailwindcss.js", "chart.umd.min.js", "jsQR.js"):
+    for f in ("alpine.min.js", "chart.umd.min.js", "jsQR.js"):
         assert (RAIZ / "static" / "vendor" / f).stat().st_size > 1000
         assert f"/static/vendor/{f}" in sw
+    # v6.15: CSS pré-compilado; o Tailwind em tempo de execução já não é carregado nem guardado na cache
+    assert (RAIZ / "static" / "styles.css").stat().st_size > 1000
+    assert "/static/styles.css" in sw and "/static/styles.css" in html
+    assert "tailwindcss.js" not in html and "tailwindcss.js" not in sw
 
 
 def test_bibliotecas_locais_servidas(cliente):

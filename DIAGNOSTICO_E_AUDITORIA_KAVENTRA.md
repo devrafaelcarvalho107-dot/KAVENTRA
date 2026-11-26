@@ -10,11 +10,11 @@ Data da auditoria: 24/11/2026 · Versão auditada: 6.8 → **6.9** · Regra: nen
 |---|---|---|
 | Servidor | FastAPI + uvicorn na porta 8000, lançado por `servidor_tray.py` (ícone junto ao relógio) | Sem janela (`INICIAR_KAVENTRA.vbs` → `pythonw`). Fechar o browser não para o servidor. |
 | Base de dados | SQLite `dados/transportes.db`, `journal_mode = wal` (confirmado) | 4 viaturas, 43 gasóleos, 1 oficina, 344 outros gastos, 5 faturas, 1 custo fixo, 1 plano de manutenção, 2 utilizadores, 535 linhas de auditoria. |
-| PWA offline | `static/sw.js` com cache `kaventra-v6-14`; `index.html`/`app.js` em *network-first* | Bibliotecas locais em `static/vendor/` (sem pedidos externos). Fila offline em IndexedDB com `client_uuid` (sem duplicados). |
+| PWA offline | `static/sw.js` com cache `kaventra-v6-15`; `index.html`/`app.js` em *network-first* | Bibliotecas locais em `static/vendor/` (sem pedidos externos). Fila offline em IndexedDB com `client_uuid` (sem duplicados). |
 | Acesso externo | `tunel.py`, modo escolhido por `KAVENTRA_TUNEL` no `.env` (definido) | Tailscale Funnel ou Cloudflare Tunnel; o vigilante reinicia o túnel após 2 falhas. |
 | Arranque com o Windows | Tarefa agendada `KAVENTRA_Servidor` no estado **Ready** | Início de sessão, atraso de 10 s, `pythonw.exe` do `venv`. |
 | Backups | Diários automáticos (`auto_AAAA-MM-DD.zip`, retenção de 30 dias) + cópia externa opcional (ZIP e, desde a v6.12, `KAVENTRA_db_AAAA-MM-DD.db`) | Backup de hoje presente (`auto_2026-11-24.zip`). Também existe `pre_v68_…db` da última migração. |
-| Testes | 349 testes `pytest` (base temporária, `.env` isolado) | 100 % a passar após a v6.14. `node --check static/app.js` sem erros. |
+| Testes | 370 testes `pytest` (base temporária, `.env` isolado) | 100 % a passar após a v6.15; também no GitHub Actions (`.github/workflows/ci.yml`). `node --check` sem erros em todo o JS de `static/`. |
 
 ---
 
@@ -99,6 +99,7 @@ Revogação instantânea por `token_version`. Bloqueio após 8 falhas em 15 min.
 | 25/11/2026 | **6.12** | Resiliência do servidor, validades documentais, mapa ISP trimestral, tesouraria real, meses fechados para contabilidade e Modo Motorista (ver secção 8). |
 | 25/11/2026 | **6.13** | Acessibilidade (WCAG AA), dados oficiais da empresa nos ecrãs e exportações, e RGPD: nota no login, exportação e anonimização de utilizadores (ver secção 9). |
 | 25/11/2026 | **6.14** | Interface simplificada para uso diário: modo «Dia a Dia» / «Avançado» por utilizador, Saldo Operacional do Mês, atalhos rápidos, Últimos Movimentos, registo guiado em 3 passos com resumo e listas com «Ver detalhes» (ver secção 10). |
+| 26/11/2026 | **6.15** | Regras fiscais (ISP ≥ 35 t e teto de 35 000 L, tributação autónoma por escalões e +10 pp, IVA 0 % em despesas de ligeiros de passageiros, IVA de caixa, pagamentos por conta), CSS pré-compilado e JS em módulos, 4 separadores no Dia a Dia, Desfazer, QR no topo, cópia mensal permanente e CI (ver secção 11). |
 
 ---
 
@@ -244,3 +245,23 @@ Objetivo: uso diário por pessoas com pouca experiência digital, sem perder nen
 | Acessibilidade | Mantém-se a v6.13: novo modal com `role="dialog"`, Escape, foco e Tab presos; botões de detalhe com `aria-expanded`; alvos tácteis ≥ 44 px. |
 
 Cache da PWA `kaventra-v6-14`. Versão da API `6.14.0`.
+
+---
+
+## 11. Regras fiscais, desempenho e resiliência v6.15 (26/11/2026)
+
+Alteração à base de dados **aditiva**: `COLUNAS_V615` em `viaturas` (`peso_bruto_kg` 40000, `cartao_frota_ativo` 1, `custo_aquisicao` 0, `tipo_motorizacao` 'combustao') e duas opções em `configuracoes` (`primeiros_dois_anos_atividade`, `regime_iva_caixa`). Sem 2FA nem alterações ao login. Testes em `tests/test_v615.py` (21 casos).
+
+| Área | v6.15 |
+|---|---|
+| Reembolso ISP | Só pesados com peso bruto ≥ 35 t; teto anual de 35 000 L por viatura (o abastecimento que passa o teto é dividido; o excedente fica bloqueado com motivo próprio); aviso quando a viatura não tem cartão frota. |
+| Tributação autónoma | Taxa por viatura pelo custo de aquisição e motorização (combustão 8/25/32 %, híbrido plug-in 2,5/7,5/15 %, elétrico 0/10 %); +10 pp com prejuízo fiscal, exceto nos dois primeiros anos de atividade. |
+| IVA | Oficina e Outros Gastos de ligeiros de passageiros sem IVA dedutível (art. 21.º CIVA; o gasóleo mantém 50 %); opção de IVA de caixa (recebido/pago no período). |
+| IRC | Pagamentos por conta estimados (coleta do ano anterior × 80 % ou 95 %, em 3 prestações). |
+| Desempenho | `static/styles.css` pré-compilado (`ferramentas/gerar_css.py`) em vez do Tailwind em tempo de execução; `app.js` dividido em módulos em `static/js/`. |
+| Interface | Dia a Dia com 4 separadores (Impostos só no Avançado); «Desfazer» durante 10 s após guardar (auditoria `DESFAZER`); botão grande de QR Code no topo do formulário no telemóvel. |
+| Cópias de segurança | Cópia mensal permanente `dados/backups/mensal/kaventra_AAAA-MM.zip`; estado da última cópia externa (data e OK/Erro) no painel; `migrar()` logo a seguir ao restauro (`migrado: true`). |
+| Segurança | Comprovativos só pela rota autenticada, com `X-Content-Type-Options: nosniff`. |
+| Qualidade | GitHub Actions: `pytest` e `node --check` em cada push e pull request. |
+
+Notas: os escalões da tributação autónoma e os pagamentos por conta são estimativas de gestão; confirmar os valores em vigor com o contabilista. Cache da PWA `kaventra-v6-15`. Versão da API `6.15.0`.

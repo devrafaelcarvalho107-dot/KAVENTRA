@@ -106,9 +106,9 @@ def test_modo_invalido_e_sem_sessao(cliente):
 
 def test_interface_v614():
     html = (RAIZ / "static" / "index.html").read_text(encoding="utf-8")
-    js = (RAIZ / "static" / "app.js").read_text(encoding="utf-8")
+    js = "\n".join(p.read_text(encoding="utf-8") for p in [RAIZ / "static" / "app.js", *sorted((RAIZ / "static" / "js").glob("*.js"))])
     sw = (RAIZ / "static" / "sw.js").read_text(encoding="utf-8")
-    assert 'CACHE = "kaventra-v6-14"' in sw
+    assert 'CACHE = "kaventra-v6-15"' in sw
     for marca in ('id="seletor-modo"', 'id="saldo-operacional"', 'id="atalhos-rapidos"', 'id="ultimos-movimentos"',
                   'id="faixa-alertas"', 'data-dialogo="movimento"', 'id="resumo-registo"', 'id="form-mais-opcoes"',
                   "Dia a Dia", "Avançado", "Valores sem IVA referentes a", "Guardar Registo", "Mais opções",

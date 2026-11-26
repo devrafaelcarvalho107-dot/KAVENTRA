@@ -237,7 +237,7 @@ def test_dashboard_devolve_alertas_contratos(cliente):
 
 # ---------------------------------------------------------------- frontend (verificações estáticas)
 def test_frontend_compressao_e_duplicar():
-    js = (RAIZ / "static" / "app.js").read_text(encoding="utf-8")
+    js = "\n".join(p.read_text(encoding="utf-8") for p in [RAIZ / "static" / "app.js", *sorted((RAIZ / "static" / "js").glob("*.js"))])
     html = (RAIZ / "static" / "index.html").read_text(encoding="utf-8")
     assert "IMG_LADO_MAX = 1600" in js and "IMG_QUALIDADE = 0.78" in js
     assert "Math.max(fonte.width, fonte.height)" in js          # lado maior
@@ -250,7 +250,7 @@ def test_frontend_compressao_e_duplicar():
 
 
 def test_duplicar_nao_copia_documento_nem_comprovativo():
-    js = (RAIZ / "static" / "app.js").read_text(encoding="utf-8")
+    js = "\n".join(p.read_text(encoding="utf-8") for p in [RAIZ / "static" / "app.js", *sorted((RAIZ / "static" / "js").glob("*.js"))])
     bloco = js.split("duplicar(tabela, r) {", 1)[1].split("async duplicarMeu", 1)[0]
     assert "data: hojeISO()" in bloco
     assert 'f.num_fatura = ""' in bloco
@@ -258,4 +258,4 @@ def test_duplicar_nao_copia_documento_nem_comprovativo():
 
 
 def test_cache_do_service_worker_v6_5():
-    assert 'CACHE = "kaventra-v6-14"' in (RAIZ / "static" / "sw.js").read_text(encoding="utf-8")
+    assert 'CACHE = "kaventra-v6-15"' in (RAIZ / "static" / "sw.js").read_text(encoding="utf-8")

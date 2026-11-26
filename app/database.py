@@ -146,8 +146,16 @@ COLUNAS_V613 = {"utilizadores": {"anonimizado_em": "TEXT"}}
 # v6.14: interface preferida de cada utilizador — 'simples' (Modo Dia a Dia) ou 'avancado' (Vista Avançada)
 COLUNAS_V614 = {"utilizadores": {"modo_interface": "TEXT DEFAULT 'simples'"}}
 MODOS_INTERFACE = ("simples", "avancado")
+# v6.15: ISP (peso bruto ≥ 35 t, cartão frota) e tributação autónoma por viatura (custo de aquisição, motorização)
+COLUNAS_V615 = {"viaturas": {
+    "peso_bruto_kg": "INTEGER DEFAULT 40000",
+    "cartao_frota_ativo": "INTEGER DEFAULT 1",
+    "custo_aquisicao": "REAL DEFAULT 0",
+    "tipo_motorizacao": "TEXT DEFAULT 'combustao'",
+}}
+MOTORIZACOES = ("combustao", "hibrido_plug_in", "eletrico")
 for _d in (COLUNAS_V4, COLUNAS_V5, COLUNAS_V6, COLUNAS_V63, COLUNAS_V67, COLUNAS_V68, COLUNAS_V612, COLUNAS_V613,
-           COLUNAS_V614):
+           COLUNAS_V614, COLUNAS_V615):
     for _t, _cols in _d.items():
         COLUNAS_NOVAS.setdefault(_t, {}).update(_cols)
 

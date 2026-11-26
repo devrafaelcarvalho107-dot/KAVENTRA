@@ -1,13 +1,18 @@
 /* Service worker do KAVENTRA: rede primeiro, cache como reserva. A API nunca é guardada em cache. */
-const CACHE = "kaventra-v6-14";
+const CACHE = "kaventra-v6-15";
 const ESSENCIAIS = [
   "/", "/index.html", "/app.js", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png",
+  // v6.15: CSS pré-compilado (sem Tailwind em tempo de execução) e módulos da aplicação
+  "/static/styles.css", "/static/js/api.js", "/static/js/registos.js", "/static/js/frota.js",
+  "/static/js/fiscal.js", "/static/js/importacao.js",
   // Bibliotecas locais: a PWA arranca 100 % offline, sem CDNs
-  "/static/vendor/tailwindcss.js", "/static/vendor/alpine.min.js", "/static/vendor/chart.umd.min.js", "/static/vendor/jsQR.js",
+  "/static/vendor/alpine.min.js", "/static/vendor/chart.umd.min.js", "/static/vendor/jsQR.js",
 ];
 // Ficheiros da própria aplicação: vão sempre à rede (sem passar pela cache HTTP do browser) e só
 // recorrem à cache do service worker se estiver offline. Assim uma versão nova chega logo ao telemóvel.
-const REDE_PRIMEIRO = new Set(["/", "/index.html", "/app.js"]);
+const REDE_PRIMEIRO = new Set(["/", "/index.html", "/app.js", "/static/styles.css",
+  "/static/js/api.js", "/static/js/registos.js", "/static/js/frota.js", "/static/js/fiscal.js",
+  "/static/js/importacao.js"]);
 
 self.addEventListener("install", (ev) => {
   ev.waitUntil(caches.open(CACHE).then((c) => c.addAll(ESSENCIAIS)).then(() => self.skipWaiting()));

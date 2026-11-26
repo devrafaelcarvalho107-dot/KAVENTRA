@@ -11,9 +11,13 @@
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/icons/icon-192.png">
   <link rel="apple-touch-icon" href="/icons/icon-192.png">
-  <script src="/static/vendor/tailwindcss.js"></script>
   <script src="/static/vendor/chart.umd.min.js"></script>
   <script defer src="/app.js"></script>
+  <script defer src="/static/js/api.js"></script>
+  <script defer src="/static/js/registos.js"></script>
+  <script defer src="/static/js/frota.js"></script>
+  <script defer src="/static/js/fiscal.js"></script>
+  <script defer src="/static/js/importacao.js"></script>
   <script defer src="/static/vendor/alpine.min.js"></script>
   <style>
     [x-cloak] { display: none !important; }
@@ -51,6 +55,7 @@
       button.btn-fechar { min-width: 44px; }
     }
   </style>
+  <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body class="bg-slate-50 text-slate-800 min-h-screen" :class="{ 'modo-simples': modoSimples() }" x-data="kaventra()" x-init="iniciar()" @keydown.escape.window="fecharTopo()">
 
@@ -1563,10 +1568,16 @@
         </div>
         <div class="min-w-0"><label class="text-xs text-slate-600 block mb-1" for="imp-derrama">Taxa de Derrama (%, máx. 1,5)</label>
           <input id="imp-derrama" x-model="impostos.cfg.derrama" inputmode="decimal" :disabled="!ehAdmin()" class="border rounded px-2 py-2 w-full min-h-[44px]"></div>
-        <div class="min-w-0"><label class="text-xs text-slate-600 block mb-1" for="imp-ta">Tributação Autónoma Ligeiros (%)</label>
+        <div class="min-w-0"><label class="text-xs text-slate-600 block mb-1" for="imp-ta">Tributação Autónoma Ligeiros (%, sem custo de aquisição)</label>
           <input id="imp-ta" x-model="impostos.cfg.taxa_tributacao_autonoma" inputmode="decimal" :disabled="!ehAdmin()" class="border rounded px-2 py-2 w-full min-h-[44px]"></div>
         <div class="min-w-0"><label class="text-xs text-slate-600 block mb-1" for="imp-isp">Reembolso ISP (€/L)</label>
           <input id="imp-isp" x-model="impostos.cfg.taxa_reembolso_isp" inputmode="decimal" :disabled="!ehAdmin()" class="border rounded px-2 py-2 w-full min-h-[44px]"></div>
+        <label class="min-w-0 flex items-center gap-2 min-h-[44px]" for="imp-iva-caixa">
+          <input id="imp-iva-caixa" type="checkbox" x-model="impostos.cfg.regime_iva_caixa" :disabled="!ehAdmin()" class="w-5 h-5">
+          <span>Regime de IVA de caixa <span class="block text-xs text-slate-600">IVA conta quando a fatura é paga/recebida</span></span></label>
+        <label class="min-w-0 flex items-center gap-2 min-h-[44px]" for="imp-primeiros-anos">
+          <input id="imp-primeiros-anos" type="checkbox" x-model="impostos.cfg.primeiros_dois_anos_atividade" :disabled="!ehAdmin()" class="w-5 h-5">
+          <span>Primeiros 2 anos de atividade <span class="block text-xs text-slate-600">sem agravamento de 10 p.p. na TA com prejuízo</span></span></label>
         <button x-show="ehAdmin()" class="bg-blue-700 text-white px-3 py-2 rounded min-h-[44px]">Guardar e recalcular</button>
         <details class="sm:col-span-2 lg:col-span-4" x-show="ehAdmin()">
           <summary class="text-xs text-slate-600 cursor-pointer">Taxas de IRC (avançado)</summary>
@@ -1631,6 +1642,9 @@
         </div>
 
         <!-- IVA retido -->
+        <div class="rounded-lg border bg-slate-50 p-2 mb-3 text-xs text-slate-700" x-show="impostos.iva.regime_caixa">Regime de IVA de caixa: só contam faturas recebidas e despesas pagas no período.</div>
+        <div class="rounded-lg border p-2 mb-3 text-xs text-slate-700" x-show="impostos.iva.iva_nao_dedutivel_passageiros > 0"
+             x-text="'IVA não dedutível de ligeiros de passageiros (oficina e outros gastos, Art.º 21.º CIVA): ' + eur(impostos.iva.iva_nao_dedutivel_passageiros) + '. No gasóleo deduz-se 50 %.'"></div>
         <div class="rounded-lg border border-amber-400 bg-amber-50 p-3 mb-3 text-sm" x-show="impostos.iva.iva_retido_falta_fatura > 0">
           <div class="font-semibold text-amber-900">⚠ IVA Retido por falta de fatura: <span class="num" x-text="eur(impostos.iva.iva_retido_falta_fatura)"></span></div>
           <p class="text-xs text-amber-900 mt-1">Despesas em «Pedir 2.ª Via» ou «Sem Fatura» não deduzem IVA até a fatura estar no e-Fatura. Quando for confirmada, este valor passa a dedutível.</p>
@@ -1717,7 +1731,16 @@
           <div class="p-2">
             <div class="flex justify-between gap-3"><span class="min-w-0">5. (+) Tributação Autónoma (Ligeiros de Passageiros)</span><b x-text="eur(impostos.irc.tributacao_autonoma.valor)"></b></div>
             <div class="text-xs text-slate-600" x-show="impostos.irc.tributacao_autonoma.aplicavel"
-                 x-text="pct(impostos.irc.tributacao_autonoma.taxa) + ' sobre ' + eur(impostos.irc.tributacao_autonoma.base) + ' de despesas (' + impostos.irc.tributacao_autonoma.viaturas.map(v => v.matricula).join(', ') + '). Devida mesmo sem lucro.'"></div>
+                 x-text="eur(impostos.irc.tributacao_autonoma.base) + ' de despesas. Escalão pelo custo de aquisição da viatura. Devida mesmo sem lucro.'"></div>
+            <ul class="text-xs mt-1 space-y-1" id="ta-viaturas" x-show="impostos.irc.tributacao_autonoma.aplicavel">
+              <template x-for="v in impostos.irc.tributacao_autonoma.viaturas" :key="v.matricula">
+                <li class="flex flex-wrap justify-between gap-x-2"><span class="min-w-0"><b x-text="v.matricula"></b> <span class="text-slate-600" x-text="textoTaViatura(v)"></span></span>
+                  <span class="num" x-text="pct(v.taxa) + ' = ' + eur(v.valor)"></span></li>
+              </template>
+            </ul>
+            <div class="text-xs mt-1 rounded p-2" x-show="impostos.irc.tributacao_autonoma.agravamento && impostos.irc.tributacao_autonoma.agravamento.motivo"
+                 :class="impostos.irc.tributacao_autonoma.agravamento && impostos.irc.tributacao_autonoma.agravamento.aplicado ? 'bg-red-50 text-red-800' : 'bg-slate-50 text-slate-700'"
+                 x-text="impostos.irc.tributacao_autonoma.agravamento && impostos.irc.tributacao_autonoma.agravamento.motivo"></div>
             <div class="text-xs text-slate-600" x-show="!impostos.irc.tributacao_autonoma.aplicavel">Sem despesas de ligeiros de passageiros neste ano.</div>
           </div>
           <div class="p-3 bg-orange-50 flex justify-between gap-3 items-baseline"><span class="min-w-0 font-semibold text-orange-900">6. (=) Reserva Total Recomendada de IRC</span>
@@ -1727,6 +1750,23 @@
           Média mensal a reservar: <b class="num" x-text="eur(impostos.irc.reserva_mensal_media)"></b>
           <span class="text-xs text-slate-600" x-text="'(' + eur(impostos.irc.reserva_irc) + ' ÷ ' + impostos.irc.meses_decorridos + ' meses decorridos)'"></span>
         </div>
+        <template x-if="impostos.irc.pagamentos_por_conta">
+          <div class="mt-3 rounded-lg border p-3 text-sm" id="calendario-ppc">
+            <div class="font-semibold" x-text="'Pagamentos por Conta ' + impostos.irc.pagamentos_por_conta.ano"></div>
+            <template x-if="impostos.irc.pagamentos_por_conta.aplicavel">
+              <div>
+                <p class="text-xs text-slate-600 mb-2" x-text="impostos.irc.pagamentos_por_conta.percentagem + ' % da coleta de ' + impostos.irc.pagamentos_por_conta.ano_base + ' (' + eur(impostos.irc.pagamentos_por_conta.coleta_ano_anterior) + ') em 3 prestações · total ' + eur(impostos.irc.pagamentos_por_conta.total)"></p>
+                <div class="grid grid-cols-3 gap-2">
+                  <template x-for="p in impostos.irc.pagamentos_por_conta.prestacoes" :key="p.n">
+                    <div class="rounded border p-2 text-center"><div class="text-xs text-slate-600" x-text="p.n + '.ª · até ' + dataPT(p.data_limite)"></div>
+                      <div class="font-bold num" x-text="eur(p.valor)"></div></div>
+                  </template>
+                </div>
+              </div>
+            </template>
+            <p class="text-xs text-slate-600" x-show="!impostos.irc.pagamentos_por_conta.aplicavel" x-text="impostos.irc.pagamentos_por_conta.motivo"></p>
+          </div>
+        </template>
         <p class="text-xs text-slate-600 bg-slate-100 rounded p-3 mt-3">
           ℹ Estimativa de gestão: o IRC final é apurado pelo contabilista e pode diferir (amortizações das viaturas,
           salários e encargos, outras tributações autónomas, pagamentos por conta e outros ajustamentos não estão aqui incluídos).
@@ -1766,6 +1806,11 @@
           </template>
         </div>
         <p class="text-sm text-slate-600" x-show="!impostos.isp.viaturas.length">Sem viaturas do tipo «Pesado de Mercadorias» na frota.</p>
+        <template x-if="impostos.isp.avisos && impostos.isp.avisos.length">
+          <ul class="rounded-lg border border-amber-400 bg-amber-50 p-2 mb-3 text-sm text-amber-900 space-y-1" id="isp-avisos">
+            <template x-for="a in impostos.isp.avisos" :key="a"><li x-text="'⚠ ' + a"></li></template>
+          </ul>
+        </template>
         <div x-show="impostos.isp.viaturas.length">
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-3">
             <div class="rounded-lg border p-3 bg-emerald-50 border-emerald-400"><div class="text-xs text-emerald-800">A recuperar</div>
@@ -1786,6 +1831,8 @@
                   <b x-text="v.matricula"></b>
                   <span><span class="text-slate-600" x-text="litros(v.litros_elegiveis) + ' / ' + litros(v.litros_total) + ' · '"></span><b class="text-emerald-700 num" x-text="eur(v.valor_recuperar)"></b></span>
                 </div>
+                <div class="text-xs text-slate-600" x-text="(v.peso_elegivel ? 'Peso bruto ' : 'Não elegível: peso bruto ') + Number(v.peso_bruto_kg || 0).toLocaleString('pt-PT') + ' kg · teto anual: faltam ' + litros(v.teto_restante)"></div>
+                <div class="text-xs text-red-700" x-show="v.litros_excedente_teto > 0" x-text="'Excedente teto anual 35.000 L: ' + litros(v.litros_excedente_teto)"></div>
                 <template x-if="v.bloqueados.length">
                   <details class="mt-1">
                     <summary class="text-xs text-amber-800 cursor-pointer" x-text="'⚠ ' + v.bloqueados.length + ' bloqueado(s) · ' + litros(v.litros_bloqueados)"></summary>
@@ -1805,7 +1852,7 @@
           <a :href="urlIsp('xlsx')" class="bg-green-700 text-white px-3 py-2 rounded min-h-[44px] inline-flex items-center">📊 Exportar Mapa ISP (.xlsx)</a>
           <a :href="urlIsp('csv')" class="border border-green-700 text-green-800 px-3 py-2 rounded min-h-[44px] inline-flex items-center">Exportar (.csv)</a>
         </div>
-        <p class="text-xs text-slate-600 mt-2">Elegível: gasóleo com litros, km, fatura, NIF válido e e-Fatura confirmado. Estimativa de gestão; o pedido é feito no portal da AT.</p>
+        <p class="text-xs text-slate-600 mt-2">Elegível: pesados de mercadorias com peso bruto ≥ 35 t, gasóleo com litros, km, fatura, NIF válido e e-Fatura confirmado, até 35.000 L por viatura e ano. Estimativa de gestão; o pedido é feito no portal da AT.</p>
       </div>
     </template>
   </section>
@@ -1963,7 +2010,14 @@
           <p class="font-semibold mb-1">Backup automático diário</p>
           <p class="text-xs text-slate-600 mb-2">Todos os dias é criado <code>auto_AAAA-MM-DD.zip</code> em <code class="break-all" x-text="backups.pasta_local || 'dados/backups'"></code>
             (no arranque do servidor, se ainda não existir o de hoje). Os automáticos com mais de <span x-text="backups.retencao"></span> dias são apagados;
-            os manuais, <code>pre_restore_*</code> e <code>pre_zerar_*</code> nunca.</p>
+            os manuais, <code>pre_restore_*</code> e <code>pre_zerar_*</code> nunca.
+            Uma vez por mês fica também <code>kaventra_AAAA-MM.zip</code> em <code class="break-all" x-text="backups.pasta_mensal || 'dados/backups/mensal'"></code>, guardado para sempre.</p>
+          <p id="estado-copia-externa" x-show="backups.pasta_configurada" class="text-xs mb-2 font-semibold"
+             :class="backups.ultima_externa && backups.ultima_externa.estado === 'Erro' ? 'text-red-700' : 'text-green-800'">
+            <span>Última cópia externa: </span>
+            <span x-text="backups.ultima_externa ? new Date(backups.ultima_externa.data).toLocaleString('pt-PT') + ' · ' + backups.ultima_externa.estado : 'ainda não houve'"></span>
+            <span :class="backups.ultima_externa && backups.ultima_externa.erro ? 'block' : 'hidden'" class="font-normal break-all" x-text="backups.ultima_externa && backups.ultima_externa.erro"></span>
+          </p>
           <label class="block text-xs text-slate-600 mb-1" for="pasta_backup_extra">Cópia extra numa pasta externa (OneDrive, Google Drive, disco USB…) — ZIP diário + base de dados (.db), guardados 30 dias. Deixe vazio para desativar</label>
           <div class="flex flex-wrap gap-2">
             <input id="pasta_backup_extra" type="text" x-model="backups.pasta_edit" placeholder="C:\Users\...\OneDrive\KAVENTRA" class="flex-1 min-w-0 border rounded px-2 py-1.5 text-sm">
@@ -2072,6 +2126,9 @@
       </div>
     </div>
     <div class="overflow-y-auto flex-1 p-4">
+    <button type="button" id="btn-qr-topo" x-show="qrTopo()" @click="abrirQR()"
+            class="md:hidden w-full min-h-[60px] mb-4 bg-blue-700 active:bg-blue-800 text-white rounded-2xl py-3 px-3 text-base font-bold shadow-md ring-4 ring-blue-200 inline-flex items-center justify-center gap-2">
+      <span aria-hidden="true">📷</span><span>Ler QR Code da Fatura (Auto-preencher)</span></button>
 
     <div x-show="!form.id" class="grid gap-1 mb-4 p-1 bg-slate-100 rounded-xl text-sm" :class="tiposPermitidos().length === 4 ? 'grid-cols-4' : 'grid-cols-3'"
          role="group" aria-label="Tipo de registo">
@@ -2084,10 +2141,10 @@
 
     <form id="form-registo" @submit.prevent="guardar()" class="grid grid-cols-1 gap-5">
       <div x-show="TIPOS_QR.includes(form.tabela)">
-        <button type="button" @click="abrirQR()" x-show="!form.qrInfo"
-                class="w-full min-h-[52px] bg-blue-700 hover:bg-blue-800 text-white rounded-xl py-3 text-base font-bold shadow-sm inline-flex items-center justify-center gap-2">
+        <button type="button" @click="abrirQR()" x-show="!form.qrInfo" :class="qrTopo() ? 'hidden md:inline-flex' : 'inline-flex'"
+                class="w-full min-h-[52px] bg-blue-700 hover:bg-blue-800 text-white rounded-xl py-3 text-base font-bold shadow-sm items-center justify-center gap-2">
           <span x-html="icone('qr')"></span><span>Ler QR Code da Fatura (AT)</span></button>
-        <p x-show="!form.qrInfo" class="text-sm text-slate-600 mt-1.5 text-center">Mais rápido: aponte a câmara ao código quadrado da fatura e os valores ficam preenchidos.</p>
+        <p x-show="!form.qrInfo" :class="qrTopo() ? 'hidden md:block' : ''" class="text-sm text-slate-600 mt-1.5 text-center">Mais rápido: aponte a câmara ao código quadrado da fatura e os valores ficam preenchidos.</p>
         <div x-show="form.qrInfo" class="bg-green-50 border border-green-300 rounded-xl p-3 text-sm">
           <div class="flex items-center gap-2">
             <span class="text-green-700" x-html="icone('check-circle')"></span>
@@ -2434,6 +2491,18 @@
         <div><label for="c-viaturaform-valor-iuc-anual" class="text-xs text-slate-600">Valor anual do IUC (€)</label>
           <input id="c-viaturaform-valor-iuc-anual" x-model="viaturaForm.valor_iuc_anual" inputmode="decimal" class="w-full border rounded px-2 py-2"></div>
       </div>
+      <div class="grid grid-cols-2 gap-2">
+        <div><label for="c-viaturaform-peso" class="text-xs text-slate-600">Peso bruto (kg) · ISP ≥ 35 000</label>
+          <input id="c-viaturaform-peso" x-model="viaturaForm.peso_bruto_kg" inputmode="numeric" class="w-full border rounded px-2 py-2"></div>
+        <label for="c-viaturaform-cartao" class="flex items-center gap-2 text-sm min-h-[44px]">
+          <input id="c-viaturaform-cartao" type="checkbox" x-model="viaturaForm.cartao_frota_ativo" class="w-5 h-5"> Cartão frota ativo</label>
+        <div><label for="c-viaturaform-custo" class="text-xs text-slate-600">Custo de aquisição (€) · escalão TA</label>
+          <input id="c-viaturaform-custo" x-model="viaturaForm.custo_aquisicao" inputmode="decimal" class="w-full border rounded px-2 py-2"></div>
+        <div><label for="c-viaturaform-motorizacao" class="text-xs text-slate-600">Motorização</label>
+          <select id="c-viaturaform-motorizacao" x-model="viaturaForm.tipo_motorizacao" class="w-full border rounded px-2 py-2 bg-white">
+            <option value="combustao">Combustão</option><option value="hibrido_plug_in">Híbrido plug-in</option><option value="eletrico">Elétrico</option>
+          </select></div>
+      </div>
       <div class="text-xs font-semibold text-slate-600 mt-1">Datas de validade (alerta 30 dias antes)</div>
       <div class="grid grid-cols-2 gap-2">
         <template x-for="p in PRAZOS" :key="p.campo">
@@ -2618,6 +2687,8 @@
      class="fixed left-1/2 -translate-x-1/2 bottom-24 z-[80] px-4 py-3 rounded-xl shadow-lg text-white text-sm font-semibold max-w-[90vw] flex items-center gap-2"
      :class="aviso.erro ? 'bg-red-600' : 'bg-green-700'">
   <span x-html="icone(aviso.erro ? 'alert' : 'check-circle')"></span><span x-text="aviso.texto"></span>
+  <button type="button" id="btn-desfazer" :class="aviso.desfazer ? '' : 'hidden'" @click="desfazerRegisto()"
+          class="ml-2 min-h-[36px] px-3 rounded-lg bg-white text-green-800 font-bold underline-offset-2 hover:underline">Desfazer</button>
 </div>
 
 </body>

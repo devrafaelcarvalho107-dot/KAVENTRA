@@ -154,7 +154,7 @@ def test_service_worker_cache_v6_3():
 
 
 def test_leitor_qr_pede_alta_resolucao_e_foco_continuo():
-    js = (RAIZ / "static" / "app.js").read_text(encoding="utf-8")
+    js = "\n".join(p.read_text(encoding="utf-8") for p in [RAIZ / "static" / "app.js", *sorted((RAIZ / "static" / "js").glob("*.js"))])
     assert "focusMode" in js and "continuous" in js
     assert "ideal: 1920" in js
     assert "trocarCamara" in js

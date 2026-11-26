@@ -82,7 +82,7 @@ async def lifespan(_app: FastAPI):
         tarefa.cancel()
 
 
-app = FastAPI(title="KAVENTRA", version="6.14.0", lifespan=lifespan)
+app = FastAPI(title="KAVENTRA", version="6.15.0", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -386,7 +386,8 @@ def guardar_empresa(request: Request, dados: dict = Body(...)):
 
 
 # ---------------------------------------------------------------- viaturas
-CAMPOS_FISCAIS_VIATURA = ("tipo_viatura", "mes_matricula", "valor_iuc_anual")
+CAMPOS_FISCAIS_VIATURA = ("tipo_viatura", "mes_matricula", "valor_iuc_anual",
+                          "peso_bruto_kg", "cartao_frota_ativo", "custo_aquisicao", "tipo_motorizacao")
 
 
 @app.get("/api/viaturas")
@@ -425,8 +426,11 @@ def listar_viaturas(request: Request):
         # v6.12: estado de cada documento (Em dia / Expira em X dias / Caducado há X dias)
         d["validades"] = {} if d["geral"] else {
             c: rel.estado_validade(d[c]) for c in db.PRAZOS_VIATURA if d.get(c)}
+        d["cartao_frota_ativo"] = bool(d["cartao_frota_ativo"]) if d["cartao_frota_ativo"] is not None else True
+        d["tipo_motorizacao"] = d["tipo_motorizacao"] or "combustao"
         if not admin:  # o motorista não precisa de valores de impostos
             d.pop("valor_iuc_anual", None)
+            d.pop("custo_aquisicao", None)
         out.append(d)
     return out
 
@@ -458,6 +462,41 @@ def _campos_fiscais(dados: dict, atual=None) -> dict:
         out["valor_iuc_anual"] = round(valor, 2) if valor is not None else None
     else:
         out["valor_iuc_anual"] = atual_ou("valor_iuc_anual")
+    # v6.15: peso bruto (ISP só ≥ 35 t), cartão frota, custo de aquisição e motorização (tributação autónoma)
+    if "peso_bruto_kg" in dados:
+        peso = parse_numero(dados["peso_bruto_kg"])
+        if peso is None or peso < 0 or peso > 100_000:
+            raise ValueError("Peso bruto inválido (0 a 100 000 kg)")
+        out["peso_bruto_kg"] = int(round(peso))
+    else:
+        out["peso_bruto_kg"] = atual_ou("peso_bruto_kg", 40000)
+    if "cartao_frota_ativo" in dados:
+        v = dados["cartao_frota_ativo"]
+        texto = str(v).strip().lower()
+        if isinstance(v, bool):
+            out["cartao_frota_ativo"] = int(v)
+        elif texto in ("1", "true", "sim"):
+            out["cartao_frota_ativo"] = 1
+        elif texto in ("0", "false", "não", "nao", "", "none"):
+            out["cartao_frota_ativo"] = 0
+        else:
+            raise ValueError("Cartão frota inválido (sim ou não)")
+    else:
+        out["cartao_frota_ativo"] = atual_ou("cartao_frota_ativo", 1)
+    if "custo_aquisicao" in dados:
+        custo = parse_numero(dados["custo_aquisicao"]) if dados["custo_aquisicao"] not in (None, "") else 0.0
+        if custo is None or custo < 0:
+            raise ValueError("O custo de aquisição não pode ser negativo")
+        out["custo_aquisicao"] = round(custo, 2)
+    else:
+        out["custo_aquisicao"] = atual_ou("custo_aquisicao", 0.0)
+    if "tipo_motorizacao" in dados:
+        mot = _texto(dados["tipo_motorizacao"]) or "combustao"
+        if mot not in db.MOTORIZACOES:
+            raise ValueError("Motorização inválida (combustao, hibrido_plug_in ou eletrico)")
+        out["tipo_motorizacao"] = mot
+    else:
+        out["tipo_motorizacao"] = atual_ou("tipo_motorizacao", "combustao")
     return out
 
 
@@ -1030,7 +1069,7 @@ def interpretar_qr(dados: dict = Body(...)):
 
 
 @app.delete("/api/registos/{tabela}/{id_}")
-def apagar_registo(tabela: str, id_: int, request: Request):
+def apagar_registo(tabela: str, id_: int, request: Request, desfazer: bool = False):
     cfg = _tabela(tabela)
     with conexao() as con:
         atual = _obter(con, tabela, id_)
@@ -1041,7 +1080,9 @@ def apagar_registo(tabela: str, id_: int, request: Request):
         periodos.verificar(con, atual.get("data"))
         con.execute(f"DELETE FROM {tabela} WHERE id = ?", (id_,))
         _recalcular_km(con, tabela, atual.get("matricula"))
-        _anotar(request, detalhes={"apagado": {k: v for k, v in atual.items() if v not in (None, "")}})
+        # v6.15: «Desfazer» do aviso verde fica registado como DESFAZER (mesmas regras: mês fechado, 24 h do motorista)
+        _anotar(request, **({"acao": "DESFAZER"} if desfazer else {}),
+                detalhes={"apagado": {k: v for k, v in atual.items() if v not in (None, "")}})
     if cfg["comprovativo"]:
         _apagar_ficheiro(atual.get("comprovativo_path"))
     return {"ok": True}
@@ -1109,7 +1150,8 @@ def ver_comprovativo(nome: str):
     caminho = (pasta / nome).resolve()
     if caminho.parent != pasta or not caminho.is_file():
         raise HTTPException(404, "Comprovativo não encontrado")
-    return FileResponse(caminho, headers={"Cache-Control": "private, max-age=86400"})
+    # v6.15: só por esta rota autenticada (dados/ não é servido como estático; o service worker não guarda /api/)
+    return FileResponse(caminho, headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
 
 
 # ---------------------------------------------------------------- IUC (só administrador)
@@ -1780,6 +1822,8 @@ def listar_backups():
             "backup_externo_dir": cfg.obter("KAVENTRA_BACKUP_DIR"),
             "pasta_local": str(db.backups_dir()),
             "retencao_auto_dias": backup_zip.DIAS_RETENCAO_AUTO,
+            "pasta_mensal": str(backup_zip.pasta_mensal()),
+            "ultima_copia_externa": backup_zip.estado_copia_externa(),
             "backups": backup_zip.listar_zips()}
 
 

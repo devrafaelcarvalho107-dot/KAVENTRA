@@ -1,0 +1,39 @@
+# KAVENTRA: testes automáticos em cada push e pull request (v6.15)
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  testes:
+    # Windows, como o PC servidor (arranque, tarefa agendada e caminhos dependem do Windows)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Instalar dependências
+        run: python -m pip install -r requirements.txt
+
+      - name: Testes (pytest)
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python -m pytest -q -p no:warnings
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Sintaxe do JavaScript (node --check)
+        shell: bash
+        run: |
+          for f in static/app.js static/sw.js static/js/*.js; do
+            echo "node --check $f"
+            node --check "$f"
+          done

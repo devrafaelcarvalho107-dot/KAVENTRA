@@ -10,6 +10,8 @@ Restauro: antes de substituir os dados é criada uma cópia de salvaguarda `pre_
 """
 from __future__ import annotations
 
+import json
+import logging
 import re
 import shutil
 import sqlite3
@@ -22,6 +24,8 @@ from pathlib import Path
 from . import config
 from . import database as db
 
+log = logging.getLogger("kaventra")
+
 ZIPS_A_MANTER = 20
 PREFIXO_ZIP = "KAVENTRA_backup_"
 PREFIXO_AUTO = "auto_"
@@ -29,7 +33,13 @@ DIAS_RETENCAO_AUTO = 30
 RE_NOME_AUTO = re.compile(r"^auto_(\d{4}-\d{2}-\d{2})\.zip$")
 PREFIXO_BD_EXTERNA = "KAVENTRA_db_"
 RE_NOME_BD_EXTERNA = re.compile(r"^KAVENTRA_db_(\d{4}-\d{2}-\d{2})(?:_\d{6})?\.db$")
-RE_NOME_ZIP = re.compile(r"^(?:KAVENTRA_backup_[\w.\-]+|auto_\d{4}-\d{2}-\d{2})\.zip$")
+# v6.15: cópia mensal permanente (nunca apagada pela retenção) em dados/backups/mensal/
+PASTA_MENSAL = "mensal"
+PREFIXO_MENSAL = "kaventra_"
+RE_NOME_MENSAL = re.compile(r"^kaventra_\d{4}-\d{2}\.zip$")
+RE_NOME_ZIP = re.compile(r"^(?:KAVENTRA_backup_[\w.\-]+|auto_\d{4}-\d{2}-\d{2}|kaventra_\d{4}-\d{2})\.zip$")
+# v6.15: data e resultado (OK | Erro) da última cópia para a pasta externa, mostrados no painel de backups
+FICHEIRO_ESTADO_EXTERNA = "ultima_copia_externa.json"
 ENTRADA_BD = "dados/transportes.db"
 ENTRADA_CHAVE = "dados/segredo.key"
 PREFIXO_COMPROVATIVOS = "dados/comprovativos/"
@@ -137,6 +147,60 @@ def _pasta_externa_distinta() -> Path | None:
     return ext
 
 
+def _ficheiro_estado_externa() -> Path:
+    return db.backups_dir() / FICHEIRO_ESTADO_EXTERNA
+
+
+def registar_copia_externa(ok: bool, ficheiro: str | None = None, erro: str | None = None) -> None:
+    """Grava a data/hora e o resultado da última tentativa de cópia externa (fora da BD: sobrevive a restauros)."""
+    estado = {"data": datetime.now().isoformat(timespec="seconds"), "estado": "OK" if ok else "Erro",
+              "ficheiro": ficheiro, "erro": None if ok else erro}
+    try:
+        db.garantir_pastas()
+        _ficheiro_estado_externa().write_text(json.dumps(estado, ensure_ascii=False), encoding="utf-8")
+    except OSError as e:
+        log.warning("Não foi possível registar o estado da cópia externa: %s", e)
+
+
+def estado_copia_externa() -> dict | None:
+    """Última cópia externa registada: {data, estado: OK|Erro, ficheiro, erro}, ou None se nunca houve."""
+    f = _ficheiro_estado_externa()
+    if not f.is_file():
+        return None
+    try:
+        estado = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        log.warning("Estado da cópia externa ilegível: %s", e)
+        return None
+    return estado if isinstance(estado, dict) else None
+
+
+def pasta_mensal() -> Path:
+    return db.backups_dir() / PASTA_MENSAL
+
+
+def nome_mensal(dia: date) -> str:
+    return f"{PREFIXO_MENSAL}{dia:%Y-%m}.zip"
+
+
+def garantir_mensal(hoje: date | None = None, origem: Path | None = None) -> str | None:
+    """v6.15: `dados/backups/mensal/kaventra_AAAA-MM.zip`, criado uma vez por mês (a partir do ZIP diário, se
+    houver) e nunca apagado pela retenção. Devolve o nome se foi criado agora, None se já existia."""
+    hoje = hoje or date.today()
+    pasta = pasta_mensal()
+    destino = pasta / nome_mensal(hoje)
+    if destino.is_file():
+        return None
+    pasta.mkdir(parents=True, exist_ok=True)
+    if origem is not None and origem.is_file():
+        parcial = destino.with_suffix(".zip.part")
+        shutil.copy2(origem, parcial)
+        parcial.replace(destino)
+    else:
+        _escrever_zip(destino)
+    return destino.name
+
+
 def copiar_bd_externa(hoje: date | None = None, manual: bool = False) -> dict:
     """v6.12: cópia da base de dados (.db, via Connection.backup()) para a pasta externa (OneDrive, Google Drive,
     disco USB), com retenção de 30 dias. Automático: `KAVENTRA_db_AAAA-MM-DD.db` (uma por dia); manual:
@@ -162,6 +226,8 @@ def copiar_bd_externa(hoje: date | None = None, manual: bool = False) -> dict:
         resultado["removidos"] = limpar_bd_externa_antiga(ext, hoje)
     except (OSError, sqlite3.Error) as e:
         resultado["erro"] = f"Cópia externa da base de dados falhou: {e}"
+    if resultado["copiado"] or resultado["erro"]:  # cópia já existente (mesmo dia) não muda a data registada
+        registar_copia_externa(not resultado["erro"], nome, resultado["erro"])
     return resultado
 
 
@@ -200,6 +266,12 @@ def backup_automatico_se_necessario(hoje: date | None = None) -> dict:
     if not local.is_file():
         _escrever_zip(local)
         resultado["criado"] = True
+    try:
+        resultado["mensal"] = garantir_mensal(hoje, local)
+    except OSError as e:
+        resultado["mensal"] = None
+        resultado["erro"] = f"Cópia mensal falhou: {e}"
+        log.error(resultado["erro"])
 
     ext = _pasta_externa_distinta()
     if ext is not None:
@@ -215,7 +287,9 @@ def backup_automatico_se_necessario(hoje: date | None = None) -> dict:
                 resultado["externa"] = True
         except OSError as e:
             resultado["externa"] = False
-            resultado["erro"] = f"Cópia externa falhou: {e}"
+            erro_zip = f"Cópia externa falhou: {e}"
+            resultado["erro"] = "; ".join(x for x in (resultado["erro"], erro_zip) if x)
+            registar_copia_externa(False, local.name, erro_zip)
     for pasta in [db.backups_dir()] + ([ext] if ext is not None else []):
         resultado["removidos"] += limpar_auto_antigos(pasta, hoje)
     if ext is not None:  # v6.12: também a base de dados solta (.db), abrível sem descompactar
@@ -247,7 +321,7 @@ def definir_pasta_externa(pasta: str) -> str:
 # ---------------------------------------------------------------- listagem
 def _pastas() -> list[tuple[str, Path]]:
     """(origem, pasta): a pasta local e, se configurada e diferente, a externa."""
-    pastas = [("local", db.backups_dir())]
+    pastas = [("local", db.backups_dir()), ("mensal", pasta_mensal())]
     ext = pasta_destino()
     try:
         if ext.resolve() != db.backups_dir().resolve():
@@ -262,8 +336,10 @@ def listar_zips() -> list[dict]:
     itens = []
     for origem, pasta in _pastas():
         try:
-            ficheiros = [f for f in list(pasta.glob(f"{PREFIXO_ZIP}*.zip")) + list(pasta.glob(f"{PREFIXO_AUTO}*.zip"))
-                         if f.is_file() and RE_NOME_ZIP.match(f.name)]
+            # dicionário por nome: no Windows o glob ignora maiúsculas (kaventra_* também apanha KAVENTRA_backup_*)
+            ficheiros = list({f.name: f for f in list(pasta.glob(f"{PREFIXO_ZIP}*.zip"))
+                              + list(pasta.glob(f"{PREFIXO_AUTO}*.zip")) + list(pasta.glob(f"{PREFIXO_MENSAL}*.zip"))
+                              if f.is_file() and RE_NOME_ZIP.match(f.name)}.values())
         except OSError:
             continue
         for f in ficheiros:
@@ -396,7 +472,9 @@ def restaurar_zip(zip_path: str | Path) -> dict:
         if ENTRADA_CHAVE in nomes and not chave.exists():
             chave.write_bytes(z.read(ENTRADA_CHAVE))  # a chave atual mantém-se (não termina sessões)
 
-    db.inicializar()  # backups antigos: aplica as migrações aditivas
+    # v6.15: logo a seguir ao restauro corre migrar() (via inicializar): um backup de uma versão antiga recebe
+    # as colunas, tabelas e índices novos antes de repor os acessos e de voltar a servir pedidos
+    db.inicializar()
     _repor_acessos(acessos)
-    return {"restaurado": zip_path.name, "comprovativos": comprovativos,
+    return {"restaurado": zip_path.name, "comprovativos": comprovativos, "migrado": True,
             "salvaguarda": salvaguarda.name if tinha_bd else None}
