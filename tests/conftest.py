@@ -15,6 +15,7 @@ def _env_isolado(tmp_path, monkeypatch):
     from app import config
 
     monkeypatch.delenv("KAVENTRA_BACKUP_DIR", raising=False)
+    monkeypatch.delenv("KAVENTRA_BACKUP_KEY", raising=False)
     monkeypatch.setattr(config, "ENV_PATH", tmp_path / "env_teste")
 
 

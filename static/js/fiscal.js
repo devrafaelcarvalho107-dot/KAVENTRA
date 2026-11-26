@@ -100,6 +100,7 @@
         taxa_irc_pme: f(cfg.taxa_irc_pme), taxa_irc_normal: f(cfg.taxa_irc_normal),
         derrama: f(cfg.derrama), taxa_tributacao_autonoma: f(cfg.taxa_tributacao_autonoma),
         taxa_reembolso_isp: f(cfg.taxa_reembolso_isp),
+        retencoes_fonte_anterior: f(cfg.retencoes_fonte_anterior),
         primeiros_dois_anos_atividade: !!Number(cfg.primeiros_dois_anos_atividade),
         regime_iva_caixa: !!Number(cfg.regime_iva_caixa),
       };

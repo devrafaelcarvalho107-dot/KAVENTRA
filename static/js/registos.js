@@ -143,7 +143,9 @@ async function refocar() {
       for (const c of TABELAS[t].campos) f[c.campo] = c.opcoes ? (this.config[c.opcoes] || [""])[0] : "";
       if (t === "faturacao") f.prazo_dias = String(this.config.prazo_pagamento_padrao || 30);
       const ativas = this.viaturasPara(t);
-      if (ativas.length === 1) f.matricula = ativas[0].matricula;
+      const habitual = this.sessao.matricula_habitual; // v6.16: camião habitual definido pelo admin
+      if (habitual && ativas.some((v) => v.matricula === habitual)) f.matricula = habitual;
+      else if (ativas.length === 1) f.matricula = ativas[0].matricula;
       return f;
     },
 
@@ -344,6 +346,7 @@ async function refocar() {
 
     estadoMudou(campo) {
       if (campo === "estado_efatura" && this.form.f.estado_efatura === "Isento IVA") this.form.taxaModo = "0";
+      if (campo === "ambito_iva" && this.form.f.ambito_iva === "isento_intracomunitario") this.form.taxaModo = "0";
     },
 
     editar(tabela, r) {
@@ -353,6 +356,7 @@ async function refocar() {
         const v = r[c.campo];
         f[c.campo] = v === null || v === undefined ? "" : c.tipo ? String(v).replace(".", ",") : v;
       }
+      if ("ambito_iva" in f && !f.ambito_iva) f.ambito_iva = "nacional"; // registos anteriores à v6.16
       this.form.f = f;
       this.form.id = r.id;
       this.form.valor = String(r.valor_sem_iva).replace(".", ",");
@@ -381,6 +385,7 @@ async function refocar() {
         f.estado_pagamento = (this.config.estados_pagamento || ["Pendente"])[0];
       }
       if ("data_pagamento" in f) { f.data_vencimento = ""; f.data_pagamento = ""; }
+      if ("ambito_iva" in f && !f.ambito_iva) f.ambito_iva = "nacional";
       if ("documento_ref" in f) f.documento_ref = "";
       this.form.f = f;
       this.form.valor = String(r.valor_sem_iva).replace(".", ",");

@@ -79,7 +79,8 @@ def test_copia_externa_em_kaventra_backup_dir(ambiente, tmp_path):
     manual_ext = _ficheiro(ext, "KAVENTRA_backup_2025-01-01_000000.zip")
     r = backup_zip.backup_automatico_se_necessario(HOJE)
     assert r["externa"] is True
-    assert (ext / "auto_2026-06-15.zip").is_file()
+    assert (ext / "auto_2026-06-15.zip.enc").is_file()  # v6.16: cifrada na pasta externa
+    assert not (ext / "auto_2026-06-15.zip").exists()
     assert (db.backups_dir() / "auto_2026-06-15.zip").is_file()  # a cópia local mantém-se sempre
     assert not antigo_ext.exists() and manual_ext.exists()
 
@@ -120,7 +121,7 @@ def test_api_destino_e_automatico(cliente, tmp_path, monkeypatch):
     assert lista["pasta_configurada"] == str(ext) and lista["retencao_auto_dias"] == 30
     auto = cliente.post("/api/backups/automatico")
     assert auto.status_code == 200 and auto.json()["ficheiro"].startswith("auto_")
-    assert list(ext.glob("auto_*.zip"))
+    assert list(ext.glob("auto_*.zip.enc"))
     # limpar a pasta extra
     r = cliente.put("/api/backups/destino", json={"pasta": ""})
     assert r.status_code == 200 and r.json()["pasta_configurada"] == ""
@@ -258,4 +259,4 @@ def test_duplicar_nao_copia_documento_nem_comprovativo():
 
 
 def test_cache_do_service_worker_v6_5():
-    assert 'CACHE = "kaventra-v6-15"' in (RAIZ / "static" / "sw.js").read_text(encoding="utf-8")
+    assert 'CACHE = "kaventra-v6-16"' in (RAIZ / "static" / "sw.js").read_text(encoding="utf-8")

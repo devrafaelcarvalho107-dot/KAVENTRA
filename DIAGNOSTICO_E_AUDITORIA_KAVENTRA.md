@@ -10,11 +10,11 @@ Data da auditoria: 24/11/2026 · Versão auditada: 6.8 → **6.9** · Regra: nen
 |---|---|---|
 | Servidor | FastAPI + uvicorn na porta 8000, lançado por `servidor_tray.py` (ícone junto ao relógio) | Sem janela (`INICIAR_KAVENTRA.vbs` → `pythonw`). Fechar o browser não para o servidor. |
 | Base de dados | SQLite `dados/transportes.db`, `journal_mode = wal` (confirmado) | 4 viaturas, 43 gasóleos, 1 oficina, 344 outros gastos, 5 faturas, 1 custo fixo, 1 plano de manutenção, 2 utilizadores, 535 linhas de auditoria. |
-| PWA offline | `static/sw.js` com cache `kaventra-v6-15`; `index.html`/`app.js` em *network-first* | Bibliotecas locais em `static/vendor/` (sem pedidos externos). Fila offline em IndexedDB com `client_uuid` (sem duplicados). |
+| PWA offline | `static/sw.js` com cache `kaventra-v6-16`; `index.html`/`app.js` em *network-first* | Bibliotecas locais em `static/vendor/` (sem pedidos externos). Fila offline em IndexedDB com `client_uuid` (sem duplicados). |
 | Acesso externo | `tunel.py`, modo escolhido por `KAVENTRA_TUNEL` no `.env` (definido) | Tailscale Funnel ou Cloudflare Tunnel; o vigilante reinicia o túnel após 2 falhas. |
 | Arranque com o Windows | Tarefa agendada `KAVENTRA_Servidor` no estado **Ready** | Início de sessão, atraso de 10 s, `pythonw.exe` do `venv`. |
 | Backups | Diários automáticos (`auto_AAAA-MM-DD.zip`, retenção de 30 dias) + cópia externa opcional (ZIP e, desde a v6.12, `KAVENTRA_db_AAAA-MM-DD.db`) | Backup de hoje presente (`auto_2026-11-24.zip`). Também existe `pre_v68_…db` da última migração. |
-| Testes | 370 testes `pytest` (base temporária, `.env` isolado) | 100 % a passar após a v6.15; também no GitHub Actions (`.github/workflows/ci.yml`). `node --check` sem erros em todo o JS de `static/`. |
+| Testes | 398 testes `pytest` (base temporária, `.env` isolado) | 100 % a passar após a v6.16; também no GitHub Actions (`.github/workflows/ci.yml`, com `gerar_css.py --check`). `node --check` sem erros em todo o JS de `static/`. |
 
 ---
 
@@ -100,6 +100,7 @@ Revogação instantânea por `token_version`. Bloqueio após 8 falhas em 15 min.
 | 25/11/2026 | **6.13** | Acessibilidade (WCAG AA), dados oficiais da empresa nos ecrãs e exportações, e RGPD: nota no login, exportação e anonimização de utilizadores (ver secção 9). |
 | 25/11/2026 | **6.14** | Interface simplificada para uso diário: modo «Dia a Dia» / «Avançado» por utilizador, Saldo Operacional do Mês, atalhos rápidos, Últimos Movimentos, registo guiado em 3 passos com resumo e listas com «Ver detalhes» (ver secção 10). |
 | 26/11/2026 | **6.15** | Regras fiscais (ISP ≥ 35 t e teto de 35 000 L, tributação autónoma por escalões e +10 pp, IVA 0 % em despesas de ligeiros de passageiros, IVA de caixa, pagamentos por conta), CSS pré-compilado e JS em módulos, 4 separadores no Dia a Dia, Desfazer, QR no topo, cópia mensal permanente e CI (ver secção 11). |
+| 26/11/2026 | **6.16** | Escalões da TA de 2025, IVA estrangeiro (UE) e faturação intracomunitária, retenções na fonte nos pagamentos por conta, cópias externas cifradas (`.zip.enc`), faixa da fila offline, viatura habitual, rentabilidade por cliente e rota, `gerar_css --check` no CI e testes de ponta a ponta (ver secção 12). |
 
 ---
 
@@ -265,3 +266,21 @@ Alteração à base de dados **aditiva**: `COLUNAS_V615` em `viaturas` (`peso_br
 | Qualidade | GitHub Actions: `pytest` e `node --check` em cada push e pull request. |
 
 Notas: os escalões da tributação autónoma e os pagamentos por conta são estimativas de gestão; confirmar os valores em vigor com o contabilista. Cache da PWA `kaventra-v6-15`. Versão da API `6.15.0`.
+
+## 12. IVA UE, backups cifrados e rentabilidade v6.16 (26/11/2026)
+
+Alteração à base de dados **aditiva**: `COLUNAS_V616` (`ambito_iva` TEXT DEFAULT 'nacional' em `gasoleo`, `oficina`, `outros_gastos` e `faturacao`; `faturacao.rota` TEXT DEFAULT ''; `utilizadores.matricula_habitual` TEXT DEFAULT '') e a linha `retencoes_fonte_anterior` em `configuracoes`. Registos antigos ficam como nacionais; nenhum dado existente é alterado. Sem 2FA nem alterações ao login. Testes em `tests/test_v616.py` (24 casos) e fluxos de ponta a ponta em `tests/test_e2e_fluxos.py` (4 fluxos).
+
+| Área | v6.16 |
+|---|---|
+| Tributação autónoma | Escalões de 2025: combustão < 37 500 € 8 %, 37 500 € a 45 000 € 25 %, acima 32 %; híbrido plug-in com os mesmos limites (2,5/7,5/15 %); elétrico mantém 0/10 % (limite 62 500 €). |
+| IVA estrangeiro (UE) | Seletor «Nacional (PT)» / «Internacional / UE» em Gasóleo, Oficina e Outros Gastos: o IVA pago noutro Estado-membro sai do dedutível português e aparece no cartão «IVA Estrangeiro a Recuperar (UE)» (pedido no Portal das Finanças até 30/09 do ano seguinte). |
+| Faturação intracomunitária | Opção «Isento intracomunitário» (art. 6.º CIVA): taxa 0 forçada, sem IVA liquidado, resumo para a Declaração Recapitulativa. |
+| IRC | Retenções na fonte do ano anterior abatidas à base dos pagamentos por conta (`coleta_liquida`, nunca negativa; base < 200 € dispensa). |
+| Cópias de segurança | Tudo o que vai para a pasta externa (ZIP diário, manual, mensal e BD solta) é gravado só cifrado (`.zip.enc` / `.db.enc`, `app/cifra.py`: PBKDF2 + SHAKE-256 + HMAC-SHA256, só biblioteca padrão). Chave `KAVENTRA_BACKUP_KEY` criada no `.env` na primeira cópia. O restauro aceita `.zip` e `.zip.enc`; chave errada ou ficheiro alterado → recusado sem tocar nos dados. Desencriptar à mão: `python -m app.cifra desencriptar <ficheiro.enc>`. |
+| Fila offline | Faixa âmbar persistente no cabeçalho com o número de registos à espera de ligação e o aviso para não limpar os dados do navegador. |
+| Viatura habitual | Por utilizador (Definições); pré-selecionada no passo 1 do registo guiado; validada contra as viaturas permitidas (nunca GERAL); auditoria `ALTERAR_VIATURA_HABITUAL`. |
+| Rentabilidade | Campo «Rota» na faturação e painel «Rentabilidade por Cliente & Rota» no Avançado (faturado S/IVA, nº de faturas, ticket médio, % do volume, 20 maiores). |
+| Qualidade | `ferramentas/gerar_css.py --check` no CI (falha se faltar CSS para alguma classe); testes de ponta a ponta (motorista + Desfazer, IVA UE, fechar/reabrir mês, backup cifrado + restauro com migração). |
+
+Notas: **guardar o `KAVENTRA_BACKUP_KEY` fora do PC** (gestor de passwords) — sem ele as cópias externas não se restauram. Os escalões da tributação autónoma (incluindo a aplicação dos mesmos limites aos híbridos plug-in) são estimativas de gestão; confirmar com o contabilista. Cache da PWA `kaventra-v6-16`. Versão da API `6.16.0`. 398 testes a passar.

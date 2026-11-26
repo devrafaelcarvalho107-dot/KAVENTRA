@@ -7,6 +7,9 @@ O destino é configurável (KAVENTRA_BACKUP_DIR no .env), por exemplo uma pasta 
 Google Drive. Por omissão fica em dados/backups/.
 
 Restauro: antes de substituir os dados é criada uma cópia de salvaguarda `pre_restore_*.db` em dados/backups/.
+
+v6.16: tudo o que vai para a pasta externa (ZIP diário, ZIP mensal, ZIP manual e a base de dados solta) é cifrado
+(`.enc`, ver `cifra.py`); o restauro aceita `.zip` e `.zip.enc`. As cópias locais em dados/backups/ ficam em claro.
 """
 from __future__ import annotations
 
@@ -21,7 +24,7 @@ import zipfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import config
+from . import cifra, config
 from . import database as db
 
 log = logging.getLogger("kaventra")
@@ -30,14 +33,14 @@ ZIPS_A_MANTER = 20
 PREFIXO_ZIP = "KAVENTRA_backup_"
 PREFIXO_AUTO = "auto_"
 DIAS_RETENCAO_AUTO = 30
-RE_NOME_AUTO = re.compile(r"^auto_(\d{4}-\d{2}-\d{2})\.zip$")
+RE_NOME_AUTO = re.compile(r"^auto_(\d{4}-\d{2}-\d{2})\.zip(?:\.enc)?$")
 PREFIXO_BD_EXTERNA = "KAVENTRA_db_"
-RE_NOME_BD_EXTERNA = re.compile(r"^KAVENTRA_db_(\d{4}-\d{2}-\d{2})(?:_\d{6})?\.db$")
+RE_NOME_BD_EXTERNA = re.compile(r"^KAVENTRA_db_(\d{4}-\d{2}-\d{2})(?:_\d{6})?\.db(?:\.enc)?$")
 # v6.15: cópia mensal permanente (nunca apagada pela retenção) em dados/backups/mensal/
 PASTA_MENSAL = "mensal"
 PREFIXO_MENSAL = "kaventra_"
-RE_NOME_MENSAL = re.compile(r"^kaventra_\d{4}-\d{2}\.zip$")
-RE_NOME_ZIP = re.compile(r"^(?:KAVENTRA_backup_[\w.\-]+|auto_\d{4}-\d{2}-\d{2}|kaventra_\d{4}-\d{2})\.zip$")
+RE_NOME_MENSAL = re.compile(r"^kaventra_\d{4}-\d{2}\.zip(?:\.enc)?$")
+RE_NOME_ZIP = re.compile(r"^(?:KAVENTRA_backup_[\w.\-]+|auto_\d{4}-\d{2}-\d{2}|kaventra_\d{4}-\d{2})\.zip(?:\.enc)?$")
 # v6.15: data e resultado (OK | Erro) da última cópia para a pasta externa, mostrados no painel de backups
 FICHEIRO_ESTADO_EXTERNA = "ultima_copia_externa.json"
 ENTRADA_BD = "dados/transportes.db"
@@ -70,9 +73,25 @@ def criar_zip(destino: str | Path | None = None) -> Path:
     destino = Path(destino) if destino else pasta_destino()
     destino.mkdir(parents=True, exist_ok=True)
     final = destino / f"{PREFIXO_ZIP}{datetime.now():%Y-%m-%d_%H%M%S}.zip"
-    _escrever_zip(final)
+    if _e_pasta_externa(destino):  # v6.16: nunca deixar um ZIP em claro na pasta externa
+        with tempfile.TemporaryDirectory() as tmp:
+            claro = Path(tmp) / final.name
+            _escrever_zip(claro)
+            final = cifra.cifrar_ficheiro(claro, final.with_name(final.name + cifra.EXTENSAO))
+    else:
+        _escrever_zip(final)
     _limpar_antigos(destino)
     return final
+
+
+def _e_pasta_externa(pasta: Path) -> bool:
+    ext = _pasta_externa_distinta()
+    if ext is None:
+        return False
+    try:
+        return Path(pasta).resolve() == ext.resolve()
+    except OSError:
+        return False
 
 
 def _escrever_zip(final: Path) -> None:
@@ -97,7 +116,8 @@ def _escrever_zip(final: Path) -> None:
 
 
 def _limpar_antigos(destino: Path) -> None:
-    for antigo in sorted(destino.glob(f"{PREFIXO_ZIP}*.zip"))[:-ZIPS_A_MANTER]:
+    zips = [f for f in destino.glob(f"{PREFIXO_ZIP}*") if RE_NOME_ZIP.match(f.name)]
+    for antigo in sorted(zips, key=lambda f: f.name)[:-ZIPS_A_MANTER]:
         try:
             antigo.unlink()
         except OSError:
@@ -116,7 +136,7 @@ def limpar_auto_antigos(pasta: Path, hoje: date | None = None, dias: int = DIAS_
     limite = hoje - timedelta(days=dias)
     removidos: list[str] = []
     try:
-        candidatos = list(pasta.glob(f"{PREFIXO_AUTO}*.zip"))
+        candidatos = list(pasta.glob(f"{PREFIXO_AUTO}*.zip")) + list(pasta.glob(f"{PREFIXO_AUTO}*.zip.enc"))
     except OSError:
         return removidos
     for f in candidatos:
@@ -201,30 +221,41 @@ def garantir_mensal(hoje: date | None = None, origem: Path | None = None) -> str
     return destino.name
 
 
+def copiar_mensal_externa(ext: Path, hoje: date | None = None) -> str | None:
+    """v6.16: cópia cifrada do ZIP mensal na pasta externa (`kaventra_AAAA-MM.zip.enc`), uma vez por mês e nunca
+    apagada. Devolve o nome se foi criada agora."""
+    local = pasta_mensal() / nome_mensal(hoje or date.today())
+    destino = ext / (local.name + cifra.EXTENSAO)
+    if not local.is_file() or destino.is_file():
+        return None
+    cifra.cifrar_ficheiro(local, destino)
+    return destino.name
+
+
 def copiar_bd_externa(hoje: date | None = None, manual: bool = False) -> dict:
     """v6.12: cópia da base de dados (.db, via Connection.backup()) para a pasta externa (OneDrive, Google Drive,
-    disco USB), com retenção de 30 dias. Automático: `KAVENTRA_db_AAAA-MM-DD.db` (uma por dia); manual:
-    `KAVENTRA_db_AAAA-MM-DD_HHMMSS.db`. A pasta tem de existir (disco desligado = offline): nunca é criada aqui
+    disco USB), com retenção de 30 dias. Automático: `KAVENTRA_db_AAAA-MM-DD.db.enc` (uma por dia); manual:
+    `KAVENTRA_db_AAAA-MM-DD_HHMMSS.db.enc` (v6.16: cifrada, ver `cifra.py`). A pasta tem de existir (disco desligado = offline): nunca é criada aqui
     para não gravar no disco errado. Nunca levanta exceções: devolve {ficheiro, copiado, removidos, erro}."""
     hoje = hoje or date.today()
     resultado: dict = {"ficheiro": None, "copiado": False, "removidos": [], "erro": None}
     ext = _pasta_externa_distinta()
     if ext is None or not db.db_path().exists():
         return resultado
-    nome = f"{PREFIXO_BD_EXTERNA}{hoje.isoformat()}" + (f"_{datetime.now():%H%M%S}" if manual else "") + ".db"
+    nome = f"{PREFIXO_BD_EXTERNA}{hoje.isoformat()}" + (f"_{datetime.now():%H%M%S}" if manual else "") + ".db" + cifra.EXTENSAO
     resultado["ficheiro"] = nome
     try:
         if not ext.is_dir():
             raise OSError(f"a pasta {ext} não está disponível (disco desligado ou sincronização em pausa?)")
         destino = ext / nome
         if manual or not destino.is_file():
-            parcial = ext / (nome + ".part")
-            parcial.unlink(missing_ok=True)
-            copiar_bd_consistente(parcial)
-            parcial.replace(destino)
+            with tempfile.TemporaryDirectory() as tmp:
+                claro = Path(tmp) / "transportes.db"
+                copiar_bd_consistente(claro)
+                cifra.cifrar_ficheiro(claro, destino)
             resultado["copiado"] = True
         resultado["removidos"] = limpar_bd_externa_antiga(ext, hoje)
-    except (OSError, sqlite3.Error) as e:
+    except (OSError, sqlite3.Error, cifra.ErroCifra) as e:
         resultado["erro"] = f"Cópia externa da base de dados falhou: {e}"
     if resultado["copiado"] or resultado["erro"]:  # cópia já existente (mesmo dia) não muda a data registada
         registar_copia_externa(not resultado["erro"], nome, resultado["erro"])
@@ -232,11 +263,11 @@ def copiar_bd_externa(hoje: date | None = None, manual: bool = False) -> dict:
 
 
 def limpar_bd_externa_antiga(pasta: Path, hoje: date | None = None, dias: int = DIAS_RETENCAO_AUTO) -> list[str]:
-    """Apaga só `KAVENTRA_db_AAAA-MM-DD*.db` com mais de `dias` dias (pela data do nome)."""
+    """Apaga só `KAVENTRA_db_AAAA-MM-DD*.db[.enc]` com mais de `dias` dias (pela data do nome)."""
     limite = (hoje or date.today()) - timedelta(days=dias)
     removidos: list[str] = []
     try:
-        candidatos = list(pasta.glob(f"{PREFIXO_BD_EXTERNA}*.db"))
+        candidatos = list(pasta.glob(f"{PREFIXO_BD_EXTERNA}*.db")) + list(pasta.glob(f"{PREFIXO_BD_EXTERNA}*.db.enc"))
     except OSError:
         return removidos
     for f in candidatos:
@@ -277,15 +308,12 @@ def backup_automatico_se_necessario(hoje: date | None = None) -> dict:
     if ext is not None:
         try:
             ext.mkdir(parents=True, exist_ok=True)
-            destino = ext / local.name
+            destino = ext / (local.name + cifra.EXTENSAO)  # v6.16: cifrado
             if not destino.is_file():
-                parcial = destino.with_suffix(".zip.part")
-                shutil.copy2(local, parcial)
-                parcial.replace(destino)
-                resultado["externa"] = True
-            else:
-                resultado["externa"] = True
-        except OSError as e:
+                cifra.cifrar_ficheiro(local, destino)
+            resultado["externa"] = True
+            resultado["mensal_externa"] = copiar_mensal_externa(ext, hoje)
+        except (OSError, cifra.ErroCifra) as e:
             resultado["externa"] = False
             erro_zip = f"Cópia externa falhou: {e}"
             resultado["erro"] = "; ".join(x for x in (resultado["erro"], erro_zip) if x)
@@ -337,8 +365,8 @@ def listar_zips() -> list[dict]:
     for origem, pasta in _pastas():
         try:
             # dicionário por nome: no Windows o glob ignora maiúsculas (kaventra_* também apanha KAVENTRA_backup_*)
-            ficheiros = list({f.name: f for f in list(pasta.glob(f"{PREFIXO_ZIP}*.zip"))
-                              + list(pasta.glob(f"{PREFIXO_AUTO}*.zip")) + list(pasta.glob(f"{PREFIXO_MENSAL}*.zip"))
+            ficheiros = list({f.name: f for prefixo in (PREFIXO_ZIP, PREFIXO_AUTO, PREFIXO_MENSAL)
+                              for f in list(pasta.glob(f"{prefixo}*.zip")) + list(pasta.glob(f"{prefixo}*.zip.enc"))
                               if f.is_file() and RE_NOME_ZIP.match(f.name)}.values())
         except OSError:
             continue
@@ -348,7 +376,7 @@ def listar_zips() -> list[dict]:
             except OSError:
                 continue
             itens.append({
-                "origem": origem, "nome": f.name, "pasta": str(pasta),
+                "origem": origem, "nome": f.name, "pasta": str(pasta), "cifrado": f.name.endswith(cifra.EXTENSAO),
                 "data": datetime.fromtimestamp(st.st_mtime).isoformat(timespec="seconds"),
                 "tamanho": st.st_size,
             })
@@ -435,8 +463,20 @@ def _repor_acessos(guardado: dict[str, list[dict]]) -> None:
 
 
 def restaurar_zip(zip_path: str | Path) -> dict:
-    """Restaura um ZIP criado por `criar_zip`. Faz antes `pre_restore_*.db` (cópia da BD atual)."""
+    """Restaura um ZIP criado por `criar_zip` (`.zip` ou, v6.16, `.zip.enc` cifrado: verificado e desencriptado
+    para uma pasta temporária). Faz antes `pre_restore_*.db` (cópia da BD atual)."""
     zip_path = Path(zip_path)
+    if cifra.esta_cifrado(zip_path):
+        with tempfile.TemporaryDirectory() as tmp:
+            claro = Path(tmp) / "backup.zip"
+            cifra.decifrar_ficheiro(zip_path, claro)
+            resultado = _restaurar_zip_claro(claro)
+        resultado.update(restaurado=zip_path.name, desencriptado=True)
+        return resultado
+    return _restaurar_zip_claro(zip_path)
+
+
+def _restaurar_zip_claro(zip_path: Path) -> dict:
     if not zipfile.is_zipfile(zip_path):
         raise ValueError("O ficheiro não é um ZIP válido")
     with zipfile.ZipFile(zip_path) as z:

@@ -13,28 +13,28 @@ TABELAS: dict[str, dict] = {
     "gasoleo": {
         "campos": ["matricula", "data", "produto", "km", "quantidade", "valor_sem_iva", "taxa_iva",
                    "valor_iva", "valor_final", "preco_base", "preco_acordado", "nif_emitente", "documento_ref",
-                   "fornecedor"],
+                   "fornecedor", "ambito_iva"],
         "texto": ["produto", "nif_emitente", "documento_ref", "fornecedor"],
         "comprovativo": True,
     },
     "oficina": {
         "campos": ["matricula", "data", "fornecedor", "descricao", "km", "valor_sem_iva", "taxa_iva",
                    "valor_iva", "valor_final", "estado_efatura", "nif_emitente", "documento_ref",
-                   "data_vencimento", "estado_pagamento", "data_pagamento"],
+                   "data_vencimento", "estado_pagamento", "data_pagamento", "ambito_iva"],
         "texto": ["fornecedor", "descricao", "estado_efatura", "nif_emitente", "documento_ref"],
         "comprovativo": True,
     },
     "faturacao": {
         "campos": ["matricula", "data", "cliente", "descricao", "num_fatura", "valor_sem_iva",
                    "taxa_iva", "valor_iva", "valor_final", "prazo_dias", "data_vencimento",
-                   "estado_pagamento", "data_recebimento"],
-        "texto": ["cliente", "descricao", "num_fatura"],
+                   "estado_pagamento", "data_recebimento", "ambito_iva", "rota"],
+        "texto": ["cliente", "descricao", "num_fatura", "rota"],
         "comprovativo": False,
     },
     "outros_gastos": {
         "campos": ["matricula", "data", "categoria", "descricao", "valor_sem_iva", "taxa_iva",
                    "valor_iva", "valor_final", "estado_efatura", "nif_emitente", "documento_ref",
-                   "data_vencimento", "estado_pagamento", "data_pagamento"],
+                   "data_vencimento", "estado_pagamento", "data_pagamento", "ambito_iva"],
         "texto": ["categoria", "descricao", "estado_efatura", "nif_emitente", "documento_ref"],
         "comprovativo": True,
     },
@@ -435,7 +435,34 @@ def dashboard(con: sqlite3.Connection, ano: int, mes: int | None) -> dict:
         "alertas_manutencao": manutencao.alertas(con),
         "alertas_contratos": alertas_contratos(con),
         "evolucao": evolucao_mensal(con, ano),
+        "rentabilidade": rentabilidade(con, ini, fim),
     }
+
+
+RENTABILIDADE_LIMITE = 20
+
+
+def rentabilidade(con: sqlite3.Connection, ini: str, fim: str, limite: int = RENTABILIDADE_LIMITE) -> dict:
+    """v6.16: faturação S/IVA do período agregada em SQL por cliente e por rota (`faturacao.rota`): nº de faturas,
+    total, ticket médio e % do volume. Nomes comparados sem maiúsculas/espaços nas pontas; vazios num grupo próprio."""
+    total, faturas = con.execute(
+        "SELECT COALESCE(SUM(valor_sem_iva), 0), COUNT(*) FROM faturacao WHERE substr(data, 1, 10) BETWEEN ? AND ?",
+        (ini, fim)).fetchone()
+
+    def agrupar(coluna: str, vazio: str) -> list[dict]:
+        chave = f"COALESCE(NULLIF(TRIM({coluna}), ''), ?)"
+        rows = con.execute(
+            f"SELECT MIN({chave}) AS nome, COUNT(*) AS faturas, SUM(valor_sem_iva) AS faturado FROM faturacao "
+            f"WHERE substr(data, 1, 10) BETWEEN ? AND ? GROUP BY {chave} COLLATE NOCASE "
+            "ORDER BY faturado DESC, nome LIMIT ?", (vazio, ini, fim, vazio, limite)).fetchall()
+        return [{"nome": r["nome"], "faturas": r["faturas"], "faturado": arred(r["faturado"] or 0),
+                 "ticket_medio": arred((r["faturado"] or 0) / r["faturas"]) if r["faturas"] else 0,
+                 "percentagem": round((r["faturado"] or 0) / total * 100, 1) if total else 0}
+                for r in rows]
+
+    return {"total_sem_iva": arred(total), "faturas": faturas,
+            "ticket_medio": arred(total / faturas) if faturas else 0,
+            "clientes": agrupar("cliente", "(sem cliente)"), "rotas": agrupar("rota", "(sem rota)")}
 
 
 def anos_disponiveis(con: sqlite3.Connection) -> list[int]:

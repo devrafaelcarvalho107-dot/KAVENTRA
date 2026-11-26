@@ -15,6 +15,7 @@ const TABELAS = {
       { campo: "documento_ref", titulo: "Nº da fatura", extra: true, ajuda: "Aparece no topo da fatura (ex.: FT 2026/123)." },
       { campo: "preco_base", titulo: "Preço base (€/L)", tipo: "num4", extra: true },
       { campo: "preco_acordado", titulo: "Preço acordado (€/L)", tipo: "num4", extra: true },
+      { campo: "ambito_iva", titulo: "IVA: Nacional ou Internacional", opcoes: "ambitos_despesa", extra: true, ajuda: "Internacional / UE: despesa paga noutro país da UE (ex.: gasóleo em Espanha). O IVA não entra no IVA português; recupera-se no portal da AT (reembolso UE)." },
     ],
     colunas: [
       { campo: "data", titulo: "Data", tipo: "data" }, { campo: "matricula", titulo: "Matrícula" },
@@ -31,6 +32,7 @@ const TABELAS = {
       { campo: "fornecedor", titulo: "Fornecedor (oficina)", extra: true, ajuda: "O nome da oficina." },
       { campo: "documento_ref", titulo: "Nº da fatura", extra: true, ajuda: "Aparece no topo da fatura." },
       { campo: "estado_efatura", titulo: "Estado e-Fatura", opcoes: "estados_oficina", extra: true, ajuda: "Se já tem a fatura certa no e-Fatura." },
+      { campo: "ambito_iva", titulo: "IVA: Nacional ou Internacional", opcoes: "ambitos_despesa", extra: true, ajuda: "Internacional / UE: despesa paga noutro país da UE (ex.: gasóleo em Espanha). O IVA não entra no IVA português; recupera-se no portal da AT (reembolso UE)." },
       { campo: "estado_pagamento", titulo: "Pagamento ao fornecedor", opcoes: "estados_pagamento_despesa", gestao: true, extra: true },
       { campo: "data_vencimento", titulo: "Data de vencimento (vazio = data + 30 dias)", tipo: "date", gestao: true, extra: true },
       { campo: "data_pagamento", titulo: "Data de pagamento (se Pago; vazio = hoje)", tipo: "date", gestao: true, extra: true },
@@ -47,11 +49,13 @@ const TABELAS = {
     campos: [
       { campo: "cliente", titulo: "Cliente", ajuda: "A empresa a quem fez o serviço." },
       { campo: "descricao", titulo: "Serviço", ajuda: "Por exemplo: transporte Porto–Lisboa." },
+      { campo: "rota", titulo: "Rota", extra: true, ajuda: "Origem e destino, para a rentabilidade por rota (ex.: Porto → Madrid)." },
       { campo: "num_fatura", titulo: "Nº Fatura", extra: true, ajuda: "O número da fatura emitida." },
       { campo: "prazo_dias", titulo: "Prazo de pagamento (dias)", tipo: "int", extra: true },
       { campo: "data_vencimento", titulo: "Data de vencimento (vazio = data + prazo)", tipo: "date", extra: true },
       { campo: "estado_pagamento", titulo: "Estado do pagamento", opcoes: "estados_pagamento", extra: true },
       { campo: "data_recebimento", titulo: "Data de recebimento (se Paga)", tipo: "date", extra: true },
+      { campo: "ambito_iva", titulo: "IVA: Nacional ou Internacional", opcoes: "ambitos_faturacao", extra: true, ajuda: "Internacional / UE: transporte para um cliente sujeito passivo noutro país da UE (isento, autoliquidação pelo cliente); a taxa de IVA passa a 0 %." },
     ],
     cobranca: true,
     colunas: [
@@ -69,6 +73,7 @@ const TABELAS = {
       { campo: "descricao", titulo: "Descrição", ajuda: "Uma nota curta para se lembrar do gasto." },
       { campo: "documento_ref", titulo: "Nº da fatura", extra: true, ajuda: "Aparece no topo da fatura." },
       { campo: "estado_efatura", titulo: "Estado e-Fatura", opcoes: "estados_outros", extra: true, ajuda: "Se já tem a fatura certa no e-Fatura." },
+      { campo: "ambito_iva", titulo: "IVA: Nacional ou Internacional", opcoes: "ambitos_despesa", extra: true, ajuda: "Internacional / UE: despesa paga noutro país da UE (ex.: gasóleo em Espanha). O IVA não entra no IVA português; recupera-se no portal da AT (reembolso UE)." },
       { campo: "estado_pagamento", titulo: "Pagamento ao fornecedor", opcoes: "estados_pagamento_despesa", gestao: true, extra: true },
       { campo: "data_vencimento", titulo: "Data de vencimento (vazio = data + 30 dias)", tipo: "date", gestao: true, extra: true },
       { campo: "data_pagamento", titulo: "Data de pagamento (se Pago; vazio = hoje)", tipo: "date", gestao: true, extra: true },
@@ -273,7 +278,8 @@ window.kaventra = function () {
     anos: [hoje.getFullYear()],
     config: {},
     viaturas: [],
-    dash: { kpis: {}, linhas: [], alertas: [], tesouraria: null, alertas_manutencao: [], alertas_contratos: [], evolucao: null },
+    dash: { kpis: {}, linhas: [], alertas: [], tesouraria: null, alertas_manutencao: [], alertas_contratos: [], evolucao: null, rentabilidade: null },
+    rentabilidadeVista: "clientes", // v6.16: «Rentabilidade por Cliente & Rota»
     lista: { itens: [], total: 0, soma_sem_iva: 0, soma_final: 0 },
     fatResumo: {}, // v6.9: cartões da Faturação com o filtro de matrícula da lista
     filtros: { matricula: "", q: "", estado: "" },
@@ -317,10 +323,12 @@ window.kaventra = function () {
         const s = await api("/api/sessao");
         this.sessao = { verificada: true, ...s };
         gravarLocal("kaventra.perfil", s.perfil);
+        gravarLocal("kaventra.habitual", s.matricula_habitual || "");
       } catch (e) {
         // Sem rede: continua com o último perfil conhecido para poder lançar despesas offline
         this.online = false;
-        this.sessao = { verificada: true, auth_ativa: true, perfil: lerLocal("kaventra.perfil", null) };
+        this.sessao = { verificada: true, auth_ativa: true, perfil: lerLocal("kaventra.perfil", null),
+          matricula_habitual: lerLocal("kaventra.habitual", "") };
         this.config = lerLocal("kaventra.config", {});
         this.viaturas = lerLocal("kaventra.viaturas", []);
         this.tab = this.ehGestao() ? "dashboard" : "meus";
@@ -340,6 +348,8 @@ window.kaventra = function () {
     icone(nome, classe) { return iconeSvg(nome, classe); },
     // v6.14: modo de interface por utilizador — «simples» (Dia a Dia, omissão) ou «avancado» (vista completa)
     modoSimples() { return this.sessao.modo_interface !== "avancado"; },
+    /** v6.16: rótulo legível de uma opção (ex.: «nacional» → «Nacional (PT)»); o valor gravado é o código. */
+    rotuloOpcao(o) { return (this.config.rotulos_opcoes || {})[o] || o; },
     async mudarModo(modo) {
       const antes = this.sessao.modo_interface || "simples";
       if (modo === antes) return;
@@ -493,8 +503,10 @@ window.kaventra = function () {
         this.login.password = "";
         this.login.ver = false;
         this.limparEstado();
-        this.sessao = { verificada: true, auth_ativa: r.auth_ativa, perfil: r.perfil, nome: r.nome, modo_interface: r.modo_interface || "simples" };
+        this.sessao = { verificada: true, auth_ativa: r.auth_ativa, perfil: r.perfil, nome: r.nome, modo_interface: r.modo_interface || "simples",
+          matricula_habitual: r.matricula_habitual || "" };
         gravarLocal("kaventra.perfil", r.perfil);
+        gravarLocal("kaventra.habitual", r.matricula_habitual || "");
         if (corpo.utilizador_id !== undefined) gravarLocal("kaventra.ultimoUtilizador", { id: corpo.utilizador_id, nome: r.nome, perfil: r.perfil });
         await this.entrarNaApp();
       } catch (e) {
@@ -516,7 +528,7 @@ window.kaventra = function () {
       invalidarDados();
       if (grafico) { try { grafico.destroy(); } catch (_) { /* */ } grafico = null; }
       if (graficoEvolucao) { try { graficoEvolucao.destroy(); } catch (_) { /* */ } graficoEvolucao = null; }
-      this.dash = { kpis: {}, linhas: [], alertas: [], tesouraria: null, alertas_manutencao: [], alertas_contratos: [], evolucao: null };
+      this.dash = { kpis: {}, linhas: [], alertas: [], tesouraria: null, alertas_manutencao: [], alertas_contratos: [], evolucao: null, rentabilidade: null };
       this.movimentos = [];
       this.movimento = null;
       this.alertasVer = false;
@@ -1141,7 +1153,7 @@ window.kaventra = function () {
     },
 
     // ------------------------------------------------ utilizadores, perfis e auditoria (só administrador)
-    utilizadores: { lista: [], nome: "", perfil: "motorista", credencial: "", todas: true, sel: [] },
+    utilizadores: { lista: [], nome: "", perfil: "motorista", credencial: "", todas: true, sel: [], habitual: "" },
     auditoria: { itens: [], acoes: [], utilizador: "", acao: "", tabela: "", aberto: false },
 
     perfilNome(p) { return { admin: "Administrador", contabilidade: "Contabilidade", motorista: "Motorista" }[p] || p; },
@@ -1166,8 +1178,9 @@ window.kaventra = function () {
         u.lista = await api("/api/utilizadores", json("POST", {
           nome: u.nome, perfil: u.perfil, credencial: u.credencial,
           viaturas_permitidas: u.perfil === "motorista" && !u.todas ? u.sel : "*",
+          matricula_habitual: u.perfil === "contabilidade" ? "" : u.habitual,
         }));
-        u.nome = ""; u.credencial = ""; u.todas = true; u.sel = [];
+        u.nome = ""; u.credencial = ""; u.todas = true; u.sel = []; u.habitual = "";
         this.avisar("Utilizador criado");
       } catch (e) { this.erro(e); }
     },
@@ -1179,6 +1192,19 @@ window.kaventra = function () {
         this.utilizadores.lista = await api("/api/utilizadores/" + u.id, json("PUT", { credencial: nova }));
         this.avisar("Credencial alterada; sessões anteriores terminadas");
       } catch (e) { this.erro(e); }
+    },
+    /** v6.16: viaturas que podem ser a habitual de um utilizador (as permitidas, sem GERAL). */
+    viaturasHabitual(perfil, permitidas) {
+      const todas = this.viaturasPara("gasoleo");
+      if (perfil !== "motorista" || !permitidas || permitidas === "*") return todas;
+      const lista = Array.isArray(permitidas) ? permitidas : String(permitidas).split(",");
+      return todas.filter((v) => lista.includes(v.matricula));
+    },
+    async mudarHabitual(u, matricula) {
+      try {
+        this.utilizadores.lista = await api("/api/utilizadores/" + u.id, json("PUT", { matricula_habitual: matricula }));
+        this.avisar(matricula ? `Viatura habitual de ${u.nome}: ${matricula}` : `${u.nome} ficou sem viatura habitual`);
+      } catch (e) { this.erro(e); this.carregarUtilizadores(); }
     },
     async mudarViaturasUtilizador(u) {
       const atual = !u.viaturas_permitidas || u.viaturas_permitidas === "*" ? "*" : u.viaturas_permitidas;

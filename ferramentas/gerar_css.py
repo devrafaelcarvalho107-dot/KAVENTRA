@@ -5,6 +5,9 @@ página temporária com a biblioteca local `static/vendor/tailwindcss.js` no Chr
 guarda o CSS que o Tailwind gerou. Correr de novo sempre que se acrescentarem classes novas na interface:
 
     .\\venv\\Scripts\\python.exe ferramentas\\gerar_css.py
+
+v6.16: `--check` não escreve nada; gera o CSS em memória e sai com código 1 se o `static/styles.css` atual não tiver
+regras para todas as classes usadas (lista as que faltam). Corre no CI.
 """
 from __future__ import annotations
 
@@ -75,7 +78,39 @@ def gerar() -> str:
     return html.unescape(css) if "&gt;" in css else css
 
 
-def main() -> int:
+REGRA = re.compile(r"([^{}]+)\{")
+
+
+def seletores(css: str) -> set[str]:
+    """Seletores de classe de topo do CSS (sem @media/@supports, sem espaços), para comparar dois ficheiros."""
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    saida: set[str] = set()
+    for m in REGRA.finditer(css):
+        for s in m.group(1).split(","):
+            s = re.sub(r"\s+", " ", s).strip()
+            if s.startswith(".") or s.startswith(":is(") or "." in s and not s.startswith("@"):
+                saida.add(s)
+    return saida
+
+
+def verificar() -> int:
+    """v6.16: 0 se o styles.css cobre todas as classes do código; 1 (com a lista) se faltar regenerar."""
+    atual = DESTINO.read_text(encoding="utf-8") if DESTINO.exists() else ""
+    em_falta = sorted(seletores(gerar()) - seletores(atual))
+    if em_falta:
+        print(f"{DESTINO.relative_to(RAIZ)} desatualizado: faltam {len(em_falta)} regra(s) de classe.")
+        for s in em_falta[:40]:
+            print("  " + s)
+        print("Correr: python ferramentas/gerar_css.py")
+        return 1
+    print(f"{DESTINO.relative_to(RAIZ)} atualizado: todas as classes usadas têm CSS.")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if "--check" in argv:
+        return verificar()
     css = gerar()
     DESTINO.write_text(CABECALHO + css.strip() + "\n", encoding="utf-8", newline="\n")
     print(f"{DESTINO.relative_to(RAIZ)}: {DESTINO.stat().st_size // 1024} KB")

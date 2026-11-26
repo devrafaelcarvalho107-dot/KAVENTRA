@@ -59,14 +59,12 @@
 </head>
 <body class="bg-slate-50 text-slate-800 min-h-screen" :class="{ 'modo-simples': modoSimples() }" x-data="kaventra()" x-init="iniciar()" @keydown.escape.window="fecharTopo()">
 
-<!-- Aviso no topo: registos guardados no telemóvel que aguardam novo início de sessão -->
+<!-- Aviso no topo: registos guardados no telemóvel que aguardam novo início de sessão (v6.16: texto da fila offline) -->
 <div x-show="registosEmEspera()" x-cloak role="alert" style="padding-top: env(safe-area-inset-top)"
      class="fixed top-0 inset-x-0 z-[70] bg-amber-400 text-amber-950 text-sm font-semibold shadow">
   <div class="max-w-7xl mx-auto px-4 py-2 flex items-center gap-2">
     <span aria-hidden="true">⏳</span>
-    <span x-text="registosEmEspera() === 1
-      ? '1 registo guardado neste telemóvel, à espera de novo início de sessão'
-      : registosEmEspera() + ' registos guardados neste telemóvel, à espera de novo início de sessão'"></span>
+    <span x-text="textoFilaOffline() + ' Inicie sessão para enviar.'"></span>
   </div>
 </div>
 
@@ -153,6 +151,16 @@
 </div>
 
 <header x-show="sessao.perfil" x-cloak class="bg-white/90 backdrop-blur text-slate-900 sticky top-0 z-30 border-b border-slate-200" style="padding-top: env(safe-area-inset-top)">
+  <!-- v6.16: faixa âmbar persistente enquanto houver registos na fila offline (IndexedDB) -->
+  <div x-show="filaItens.length" id="faixa-fila-offline" role="status" class="bg-amber-400 text-amber-950 text-sm font-semibold">
+    <div class="max-w-7xl mx-auto px-4 py-2 flex items-center gap-2">
+      <span aria-hidden="true">⏳</span>
+      <span class="flex-1" x-text="textoFilaOffline()"></span>
+      <button type="button" @click="sincronizar()" :disabled="aSincronizar || !online"
+              class="shrink-0 bg-amber-950 text-white rounded-lg px-3 min-h-[36px] text-xs disabled:opacity-60"
+              x-text="aSincronizar ? 'A enviar…' : 'Sincronizar'"></button>
+    </div>
+  </div>
   <div class="max-w-7xl mx-auto px-3 sm:px-4 py-2 sm:py-3 flex flex-wrap items-center gap-x-3 gap-y-2">
     <div class="flex items-center gap-2">
       <span class="w-8 h-8 rounded-lg bg-blue-700 text-white grid place-items-center" x-html="icone('truck', 'w-5 h-5')"></span>
@@ -663,6 +671,38 @@
         Resultado <span :class="cor(dash.evolucao && dash.evolucao.total_resultado)" x-text="eur(dash.evolucao && dash.evolucao.total_resultado)"></span>
       </div>
     </div>
+
+    <!-- v6.16: rentabilidade por cliente e por rota (faturação S/IVA do período) -->
+    <details class="so-avancado bg-white rounded-xl shadow p-4 mb-4" id="painel-rentabilidade" x-show="dash.rentabilidade">
+      <summary class="text-sm font-semibold cursor-pointer min-h-[32px]">Rentabilidade por Cliente &amp; Rota
+        <span class="text-xs text-slate-600 font-normal num" x-text="dash.rentabilidade ? '· ' + eur(dash.rentabilidade.total_sem_iva) + ' S/IVA · ' + dash.rentabilidade.faturas + ' fatura(s) · ticket médio ' + eur(dash.rentabilidade.ticket_medio) : ''"></span></summary>
+      <div class="flex gap-2 my-3" role="group" aria-label="Agrupar a rentabilidade">
+        <button type="button" @click="rentabilidadeVista = 'clientes'" :class="rentabilidadeVista === 'clientes' ? 'bg-blue-900 text-white' : 'bg-slate-100'" class="px-3 py-1.5 rounded text-sm min-h-[40px]">Por cliente</button>
+        <button type="button" @click="rentabilidadeVista = 'rotas'" :class="rentabilidadeVista === 'rotas' ? 'bg-blue-900 text-white' : 'bg-slate-100'" class="px-3 py-1.5 rounded text-sm min-h-[40px]">Por rota</button>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-sm num">
+          <thead><tr class="text-left text-xs text-slate-600 border-b">
+            <th class="py-1 pr-2" x-text="rentabilidadeVista === 'clientes' ? 'Cliente' : 'Rota'"></th>
+            <th class="py-1 px-2 text-right">Faturado S/IVA</th><th class="py-1 px-2 text-right">Faturas</th>
+            <th class="py-1 px-2 text-right">Ticket médio</th><th class="py-1 pl-2 text-right">% do volume</th></tr></thead>
+          <tbody>
+            <template x-for="g in (dash.rentabilidade ? dash.rentabilidade[rentabilidadeVista] : [])" :key="g.nome">
+              <tr class="border-b last:border-0">
+                <td class="py-1 pr-2 min-w-0 break-words" x-text="g.nome"></td>
+                <td class="py-1 px-2 text-right font-semibold" x-text="eur(g.faturado)"></td>
+                <td class="py-1 px-2 text-right" x-text="g.faturas"></td>
+                <td class="py-1 px-2 text-right" x-text="eur(g.ticket_medio)"></td>
+                <td class="py-1 pl-2 text-right"><span x-text="String(g.percentagem).replace('.', ',') + ' %'"></span>
+                  <span class="block h-1.5 rounded bg-blue-200 mt-0.5 ml-auto" :style="'width:' + Math.min(100, g.percentagem) + '%'"></span></td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+        <p x-show="dash.rentabilidade && !dash.rentabilidade[rentabilidadeVista].length" class="text-sm text-slate-600 p-2">Sem faturação neste período.</p>
+      </div>
+      <p class="text-xs text-slate-600 mt-2">Preencha «Rota» (em «Mais opções» da faturação) para ver a rentabilidade por rota. Mostra os 20 maiores.</p>
+    </details>
 
     <div class="bg-white rounded-xl shadow p-4">
       <div class="text-sm font-semibold mb-2">Faturação vs Gastos por matrícula</div>
@@ -1572,6 +1612,8 @@
           <input id="imp-ta" x-model="impostos.cfg.taxa_tributacao_autonoma" inputmode="decimal" :disabled="!ehAdmin()" class="border rounded px-2 py-2 w-full min-h-[44px]"></div>
         <div class="min-w-0"><label class="text-xs text-slate-600 block mb-1" for="imp-isp">Reembolso ISP (€/L)</label>
           <input id="imp-isp" x-model="impostos.cfg.taxa_reembolso_isp" inputmode="decimal" :disabled="!ehAdmin()" class="border rounded px-2 py-2 w-full min-h-[44px]"></div>
+        <div class="min-w-0"><label class="text-xs text-slate-600 block mb-1" for="imp-retencoes">Retenções na fonte do ano anterior (€)</label>
+          <input id="imp-retencoes" x-model="impostos.cfg.retencoes_fonte_anterior" inputmode="decimal" :disabled="!ehAdmin()" placeholder="0,00" class="border rounded px-2 py-2 w-full min-h-[44px]"></div>
         <label class="min-w-0 flex items-center gap-2 min-h-[44px]" for="imp-iva-caixa">
           <input id="imp-iva-caixa" type="checkbox" x-model="impostos.cfg.regime_iva_caixa" :disabled="!ehAdmin()" class="w-5 h-5">
           <span>Regime de IVA de caixa <span class="block text-xs text-slate-600">IVA conta quando a fatura é paga/recebida</span></span></label>
@@ -1590,6 +1632,25 @@
         </details>
       </form>
     </div></template>
+
+    <!-- ===================== v6.16: IVA ESTRANGEIRO A RECUPERAR (UE) ===================== -->
+    <template x-if="impostos.iva && ((impostos.iva.ue && impostos.iva.ue.documentos) || (impostos.iva.intracomunitario && impostos.iva.intracomunitario.documentos))">
+      <div class="bg-white rounded-xl shadow p-3 sm:p-4 mb-4 border-l-8 border-indigo-500" id="cartao-iva-ue">
+        <h2 class="font-bold text-base mb-1">IVA Estrangeiro a Recuperar (UE) · <span x-text="periodoImpostosTexto()"></span></h2>
+        <p class="text-xs text-slate-600 mb-3">Despesas pagas noutro país da UE: o IVA não entra no IVA português e pede-se no Portal das Finanças (reembolso de IVA estrangeiro, até 30 de setembro do ano seguinte).</p>
+        <div x-show="impostos.iva.ue && impostos.iva.ue.documentos">
+          <div class="text-3xl font-bold num text-indigo-700" x-text="eur(impostos.iva.iva_estrangeiro_ue)"></div>
+          <div class="text-xs text-slate-600 num mb-2" x-text="(impostos.iva.ue ? impostos.iva.ue.documentos : 0) + ' doc. · base ' + eur(impostos.iva.ue ? impostos.iva.ue.base : 0)"></div>
+          <div class="rounded-lg border divide-y num text-sm mb-2">
+            <div class="flex justify-between gap-3 p-2"><span>Gasóleo / AdBlue</span><b x-text="eur(impostos.iva.ue ? impostos.iva.ue.por_origem.gasoleo : 0)"></b></div>
+            <div class="flex justify-between gap-3 p-2"><span>Oficina</span><b x-text="eur(impostos.iva.ue ? impostos.iva.ue.por_origem.oficina : 0)"></b></div>
+            <div class="flex justify-between gap-3 p-2"><span>Portagens &amp; Outros</span><b x-text="eur(impostos.iva.ue ? impostos.iva.ue.por_origem.outros_gastos : 0)"></b></div>
+          </div>
+        </div>
+        <p class="text-xs text-slate-700 rounded-lg bg-slate-50 border p-2" x-show="impostos.iva.intracomunitario && impostos.iva.intracomunitario.documentos"
+           x-text="'Faturação intracomunitária isenta (art. 6.º CIVA, autoliquidação pelo cliente): ' + impostos.iva.intracomunitario.documentos + ' fatura(s), ' + eur(impostos.iva.intracomunitario.base) + ' S/IVA. Declarar na Declaração Recapitulativa.'"></p>
+      </div>
+    </template>
 
     <!-- ===================== CARTÃO 1: IVA ===================== -->
     <template x-if="impostos.iva">
@@ -1756,6 +1817,8 @@
             <template x-if="impostos.irc.pagamentos_por_conta.aplicavel">
               <div>
                 <p class="text-xs text-slate-600 mb-2" x-text="impostos.irc.pagamentos_por_conta.percentagem + ' % da coleta de ' + impostos.irc.pagamentos_por_conta.ano_base + ' (' + eur(impostos.irc.pagamentos_por_conta.coleta_ano_anterior) + ') em 3 prestações · total ' + eur(impostos.irc.pagamentos_por_conta.total)"></p>
+                <p class="text-xs text-slate-700 mb-2" x-show="impostos.irc.pagamentos_por_conta.retencoes_fonte_anterior > 0" id="ppc-retencoes"
+                   x-text="'Coleta ' + eur(impostos.irc.pagamentos_por_conta.coleta_ano_anterior) + ' − retenções na fonte ' + eur(impostos.irc.pagamentos_por_conta.retencoes_fonte_anterior) + ' = base ' + eur(impostos.irc.pagamentos_por_conta.coleta_liquida)"></p>
                 <div class="grid grid-cols-3 gap-2">
                   <template x-for="p in impostos.irc.pagamentos_por_conta.prestacoes" :key="p.n">
                     <div class="rounded border p-2 text-center"><div class="text-xs text-slate-600" x-text="p.n + '.ª · até ' + dataPT(p.data_limite)"></div>
@@ -1913,6 +1976,16 @@
                     x-text="u.origem === 'env' ? '.env' : (u.ativo ? 'Ativo' : 'Desativado')"></span>
               <span x-show="u.anonimizado_em" class="text-xs rounded-full px-2 py-0.5 bg-slate-700 text-white">Anonimizado (RGPD)</span>
               <span class="text-xs text-slate-600 w-full" x-show="u.perfil === 'motorista'" x-text="'Viaturas: ' + viaturasTexto(u)"></span>
+              <!-- v6.16: camião pré-selecionado no registo guiado deste utilizador -->
+              <span x-show="u.origem === 'bd' && u.perfil !== 'contabilidade' && !u.anonimizado_em" class="w-full flex flex-wrap items-center gap-2 text-xs">
+                <label :for="'habitual-' + u.id" class="text-slate-700">Viatura habitual:</label>
+                <select :id="'habitual-' + u.id" @change="mudarHabitual(u, $event.target.value)" class="border rounded px-2 py-1 text-xs bg-white">
+                  <option value="" :selected="!u.matricula_habitual">— Nenhuma —</option>
+                  <template x-for="v in viaturasHabitual(u.perfil, u.viaturas_permitidas)" :key="v.matricula">
+                    <option :value="v.matricula" x-text="v.matricula" :selected="v.matricula === u.matricula_habitual"></option>
+                  </template>
+                </select>
+              </span>
               <span class="flex flex-wrap gap-1 w-full" x-show="u.origem === 'bd'">
                 <button x-show="!u.anonimizado_em" @click="mudarCredencial(u)" class="px-2 py-1 rounded bg-slate-200 text-xs" x-text="u.perfil === 'motorista' ? 'Alterar PIN' : 'Alterar password'"></button>
                 <button x-show="u.perfil === 'motorista' && !u.anonimizado_em" @click="mudarViaturasUtilizador(u)" class="px-2 py-1 rounded bg-slate-200 text-xs">Viaturas</button>
@@ -1952,6 +2025,15 @@
                 </label>
               </template>
             </div>
+          </div>
+          <div x-show="utilizadores.perfil !== 'contabilidade'" class="flex flex-wrap items-center gap-2 text-sm">
+            <label for="novo-utilizador-habitual" class="text-slate-700">Viatura habitual (pré-selecionada no registo):</label>
+            <select id="novo-utilizador-habitual" x-model="utilizadores.habitual" class="border rounded px-2 py-1 text-sm bg-white">
+              <option value="">— Nenhuma —</option>
+              <template x-for="v in viaturasHabitual(utilizadores.perfil, utilizadores.todas ? '*' : utilizadores.sel)" :key="v.matricula">
+                <option :value="v.matricula" x-text="v.matricula"></option>
+              </template>
+            </select>
           </div>
           <div><button class="bg-blue-700 text-white text-sm px-3 py-1.5 rounded">Adicionar utilizador</button></div>
         </form>
@@ -2018,7 +2100,10 @@
             <span x-text="backups.ultima_externa ? new Date(backups.ultima_externa.data).toLocaleString('pt-PT') + ' · ' + backups.ultima_externa.estado : 'ainda não houve'"></span>
             <span :class="backups.ultima_externa && backups.ultima_externa.erro ? 'block' : 'hidden'" class="font-normal break-all" x-text="backups.ultima_externa && backups.ultima_externa.erro"></span>
           </p>
-          <label class="block text-xs text-slate-600 mb-1" for="pasta_backup_extra">Cópia extra numa pasta externa (OneDrive, Google Drive, disco USB…) — ZIP diário + base de dados (.db), guardados 30 dias. Deixe vazio para desativar</label>
+          <p id="aviso-chave-backup" x-show="backups.pasta_configurada" class="text-xs mb-2 rounded border border-indigo-300 bg-indigo-50 text-indigo-950 p-2">
+            🔐 As cópias externas são cifradas (<code>.zip.enc</code> / <code>.db.enc</code>) com a chave <code>KAVENTRA_BACKUP_KEY</code> do ficheiro <code>.env</code>.
+            Guarde essa chave num local seguro fora deste PC (ex.: gestor de passwords): sem ela não é possível restaurar as cópias externas.</p>
+          <label class="block text-xs text-slate-600 mb-1" for="pasta_backup_extra">Cópia extra numa pasta externa (OneDrive, Google Drive, disco USB…) — ZIP diário + base de dados, cifrados, guardados 30 dias. Deixe vazio para desativar</label>
           <div class="flex flex-wrap gap-2">
             <input id="pasta_backup_extra" type="text" x-model="backups.pasta_edit" placeholder="C:\Users\...\OneDrive\KAVENTRA" class="flex-1 min-w-0 border rounded px-2 py-1.5 text-sm">
             <button @click="guardarPastaBackup()" :disabled="backups.a_trabalhar || backups.pasta_edit.trim() === backups.pasta_configurada" class="bg-slate-700 text-white text-sm px-3 py-1.5 rounded disabled:opacity-40">Guardar pasta</button>
@@ -2033,7 +2118,7 @@
             <label class="flex items-center gap-2 p-2 cursor-pointer">
               <input type="radio" name="backup_sel" :value="b.origem + '|' + b.nome" x-model="backups.selecionado">
               <span class="flex-1 min-w-0">
-                <span class="block truncate" x-text="b.nome"></span>
+                <span class="block truncate"><span x-text="b.nome"></span> <span x-show="b.cifrado" class="text-xs text-indigo-700 font-semibold">🔐 cifrado</span></span>
                 <span class="block text-xs text-slate-600" x-text="new Date(b.data).toLocaleString('pt-PT') + ' · ' + (b.tamanho / 1048576).toFixed(1) + ' MB · ' + b.origem"></span>
               </span>
             </label>
@@ -2042,8 +2127,8 @@
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <button @click="restaurarBackup()" :disabled="!backups.selecionado || backups.a_trabalhar" class="bg-red-600 text-white text-sm px-3 py-1.5 rounded disabled:opacity-40">Restaurar Cópia de Segurança</button>
-          <span class="text-xs text-slate-600">ou carregar um .zip:</span>
-          <input type="file" accept=".zip,application/zip" @change="restaurarBackupFicheiro($event)" aria-label="Ficheiro ZIP de cópia de segurança" class="text-sm max-w-full">
+          <span class="text-xs text-slate-600">ou carregar um .zip ou .zip.enc (cifrado):</span>
+          <input type="file" accept=".zip,.enc,application/zip,application/octet-stream" @change="restaurarBackupFicheiro($event)" aria-label="Ficheiro ZIP de cópia de segurança (.zip ou .zip.enc)" class="text-sm max-w-full">
         </div>
         <p class="text-xs text-slate-600 mt-2">Antes de restaurar é criada automaticamente uma salvaguarda <code>pre_restore_*.db</code> em <code>dados/backups</code>.
           Ao arrancar é criado também um backup .db por dia em <code>dados/backups</code>.</p>
@@ -2191,7 +2276,7 @@
             <label class="text-sm font-medium text-slate-700" :for="'form-' + c.campo" x-text="c.titulo"></label>
             <template x-if="c.opcoes">
               <select :id="'form-' + c.campo" x-model="form.f[c.campo]" @change="estadoMudou(c.campo)" class="w-full border border-slate-300 rounded px-3 py-2 bg-white mt-1">
-                <template x-for="o in config[c.opcoes] || []" :key="o"><option :value="o" x-text="o" :selected="o === form.f[c.campo]"></option></template>
+                <template x-for="o in config[c.opcoes] || []" :key="o"><option :value="o" x-text="rotuloOpcao(o)" :selected="o === form.f[c.campo]"></option></template>
               </select>
             </template>
             <template x-if="!c.opcoes">
@@ -2262,7 +2347,7 @@
               <label class="text-sm font-medium text-slate-700" :for="'form-' + c.campo" x-text="c.titulo"></label>
               <template x-if="c.opcoes">
                 <select :id="'form-' + c.campo" x-model="form.f[c.campo]" @change="estadoMudou(c.campo)" class="w-full border border-slate-300 rounded px-3 py-2 bg-white mt-1">
-                  <template x-for="o in config[c.opcoes] || []" :key="o"><option :value="o" x-text="o" :selected="o === form.f[c.campo]"></option></template>
+                  <template x-for="o in config[c.opcoes] || []" :key="o"><option :value="o" x-text="rotuloOpcao(o)" :selected="o === form.f[c.campo]"></option></template>
                 </select>
               </template>
               <template x-if="!c.opcoes">

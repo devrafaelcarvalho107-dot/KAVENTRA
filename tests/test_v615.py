@@ -90,8 +90,9 @@ def test_isp_aviso_sem_cartao_frota(cliente):
 
 # ================================================================ 2. tributação autónoma
 @pytest.mark.parametrize("custo, motorizacao, taxa", [
-    (20_000, "combustao", 8.0), (27_500, "combustao", 25.0), (34_999, "combustao", 25.0),
-    (35_000, "combustao", 32.0), (20_000, "hibrido_plug_in", 2.5), (30_000, "hibrido_plug_in", 7.5),
+    # v6.16: escalões de 37.500 € e 45.000 € (o 2.º escalão inclui os 45.000 €)
+    (20_000, "combustao", 8.0), (37_500, "combustao", 25.0), (45_000, "combustao", 25.0),
+    (45_001, "combustao", 32.0), (20_000, "hibrido_plug_in", 2.5), (40_000, "hibrido_plug_in", 7.5),
     (50_000, "hibrido_plug_in", 15.0), (62_500, "eletrico", 0.0), (70_000, "eletrico", 10.0),
     (0, "combustao", 10.0), (None, "eletrico", 10.0),          # sem custo de aquisição: taxa manual
 ])
@@ -106,7 +107,7 @@ def _ta(c):
 
 
 def test_tributacao_autonoma_agravada_10_pontos_com_prejuizo(cliente):
-    viatura(cliente, CARRO, tipo="Ligeiro de Passageiros", custo_aquisicao=30_000, tipo_motorizacao="combustao")
+    viatura(cliente, CARRO, tipo="Ligeiro de Passageiros", custo_aquisicao=40_000, tipo_motorizacao="combustao")
     registo(cliente, "oficina", matricula=CARRO, valor_final=1_230, taxa_iva=23)   # 1 000 € S/IVA; sem faturação
 
     ta = _ta(cliente)                                       # prejuízo: 25 % + 10 pp
@@ -204,7 +205,7 @@ def test_estado_da_ultima_copia_externa(cliente, tmp_path):
     backup_zip.copiar_bd_externa(date(2026, 11, 26))
     estado = cliente.get("/api/backups").json()["ultima_copia_externa"]
     assert estado["estado"] == "OK" and estado["erro"] is None
-    assert estado["ficheiro"] == "KAVENTRA_db_2026-11-26.db" and estado["data"][:4].isdigit()
+    assert estado["ficheiro"] == "KAVENTRA_db_2026-11-26.db.enc" and estado["data"][:4].isdigit()
 
     config.gravar("KAVENTRA_BACKUP_DIR", str(tmp_path / "disco_desligado"))   # pasta ausente
     backup_zip.copiar_bd_externa(date(2026, 11, 27))

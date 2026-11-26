@@ -31,6 +31,10 @@ KAVENTRA_PUBLIC_URL=
 # Pasta extra para os backups: o "Backup Manual Agora" grava aqui e o backup automático diário (auto_AAAA-MM-DD.zip) deixa aqui uma cópia (ex.: OneDrive ou Google Drive). A cópia local em dados/backups/ mantém-se sempre
 KAVENTRA_BACKUP_DIR=
 
+# v6.16: chave das cópias externas cifradas (.zip.enc / .db.enc). Criada automaticamente na primeira cópia externa.
+# Guarde-a também fora deste PC (gestor de passwords): sem ela não é possível restaurar as cópias externas
+KAVENTRA_BACKUP_KEY=
+
 # Password de limpeza total ("Apagar Todos os Dados" em Definições). Vazia = função desativada
 KAVENTRA_RESET_PASSWORD=
 """

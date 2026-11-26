@@ -82,7 +82,7 @@ async def lifespan(_app: FastAPI):
         tarefa.cancel()
 
 
-app = FastAPI(title="KAVENTRA", version="6.15.0", lifespan=lifespan)
+app = FastAPI(title="KAVENTRA", version="6.16.0", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -263,6 +263,14 @@ def _modo_interface(con: sqlite3.Connection, quem: dict) -> str:
     return valor if valor in db.MODOS_INTERFACE else "simples"
 
 
+def _matricula_habitual(con: sqlite3.Connection, quem: dict | None) -> str:
+    """v6.16: camião pré-selecionado no registo guiado (definido pelo admin); vazio para os utilizadores do .env."""
+    if not quem or not quem.get("id"):
+        return ""
+    row = con.execute("SELECT matricula_habitual FROM utilizadores WHERE id = ?", (quem["id"],)).fetchone()
+    return (row["matricula_habitual"] or "") if row else ""
+
+
 @app.get("/api/sessao")
 def sessao(request: Request):
     quem = auth.sessao_completa_do_pedido(request)
@@ -271,6 +279,7 @@ def sessao(request: Request):
         resposta["nome"] = quem["nome"]
         with conexao() as con:
             resposta["modo_interface"] = _modo_interface(con, quem)
+            resposta["matricula_habitual"] = _matricula_habitual(con, quem)
         if quem["perfil"] == "motorista":
             resposta["viaturas_permitidas"] = quem["viaturas"]
     return resposta
@@ -298,7 +307,8 @@ def login(request: Request, dados: dict = Body(...)):
     if not auth.ativa():
         with conexao() as con:
             modo = _modo_interface(con, auth.sessao_completa_do_pedido(request))
-        return {"perfil": "admin", "nome": auth.NOME_ADMIN, "auth_ativa": False, "modo_interface": modo}
+        return {"perfil": "admin", "nome": auth.NOME_ADMIN, "auth_ativa": False, "modo_interface": modo,
+                "matricula_habitual": ""}
     origem = auth.origem_pedido(request)
     espera = auth.segundos_bloqueado(origem)
     if espera:
@@ -313,8 +323,9 @@ def login(request: Request, dados: dict = Body(...)):
         raise HTTPException(401, "Credencial incorreta. Verifique e tente de novo.")
     with conexao() as con:
         modo = _modo_interface(con, quem)
+        habitual = _matricula_habitual(con, quem)
     resposta = JSONResponse({"perfil": quem["perfil"], "nome": quem["nome"], "auth_ativa": True,
-                             "modo_interface": modo})
+                             "modo_interface": modo, "matricula_habitual": habitual})
     resposta.set_cookie(
         auth.COOKIE, auth.token_para(quem), max_age=auth.DURACAO_SESSAO, httponly=True,
         samesite="lax", secure=auth.pedido_https(request), path="/",
@@ -340,6 +351,11 @@ def acesso():
 
 
 # ---------------------------------------------------------------- configuração
+# v6.16: rótulos do seletor do âmbito do IVA (o valor gravado continua a ser o código)
+ROTULOS_AMBITO = {"nacional": "Nacional (PT)", "ue_estrangeiro": "Internacional / UE",
+                  "isento_intracomunitario": "Internacional / UE (isento intracomunitário)"}
+
+
 @app.get("/api/config")
 def config():
     with conexao() as con:
@@ -362,6 +378,9 @@ def config():
         "prestacoes_iuc": list(db.PRESTACOES_IUC),
         "estados_iuc": list(db.ESTADOS_IUC),
         "taxa_iva_padrao": TAXA_IVA_PADRAO,
+        "ambitos_despesa": list(db.AMBITOS_DESPESA),
+        "ambitos_faturacao": list(db.AMBITOS_FATURACAO),
+        "rotulos_opcoes": dict(ROTULOS_AMBITO),
         "matricula_geral": db.MATRICULA_GERAL,
         "url_rede": f"http://{ip_local()}:8000",
     }
@@ -556,6 +575,7 @@ def editar_viatura(matricula: str, dados: dict = Body(...)):
                 lista = [nova_m if db.normalizar_matricula(m) == atual_m else m
                          for m in u["viaturas_permitidas"].split(",")]
                 con.execute("UPDATE utilizadores SET viaturas_permitidas = ? WHERE id = ?", (",".join(lista), u["id"]))
+            con.execute("UPDATE utilizadores SET matricula_habitual = ? WHERE matricula_habitual = ?", (nova_m, atual_m))
     return {"matricula": nova_m}
 
 
@@ -669,6 +689,13 @@ def preparar_registo(con: sqlite3.Connection, tabela: str, dados: dict, atual: d
         raise ValueError("A taxa de IVA tem de estar entre 0 e 100 %")
     for c in cfg["texto"]:
         reg[c] = _texto(reg.get(c))
+    if "ambito_iva" in reg:  # v6.16: IVA nacional, despesa noutro Estado-membro ou fatura intracomunitária
+        validos = db.AMBITOS_FATURACAO if tabela == "faturacao" else db.AMBITOS_DESPESA
+        reg["ambito_iva"] = _texto(reg.get("ambito_iva")) or "nacional"
+        if reg["ambito_iva"] not in validos:
+            raise ValueError("Âmbito do IVA inválido (" + " ou ".join(validos) + ")")
+        if reg["ambito_iva"] == "isento_intracomunitario":
+            reg["taxa_iva"] = 0.0  # art. 6.º CIVA: sem IVA português liquidado (autoliquidação pelo cliente)
 
     if tabela == "gasoleo":
         reg["produto"] = reg.get("produto") or "Gasóleo"
@@ -1585,17 +1612,33 @@ def _viaturas_validas(con: sqlite3.Connection, valor, perfil: str) -> str:
     return ",".join(matriculas)
 
 
+def _habitual_valida(con: sqlite3.Connection, valor, viaturas: str) -> str:
+    """v6.16: '' (nenhuma) ou matrícula da frota (não GERAL) e, num motorista limitado, dentro das permitidas."""
+    texto = str(valor or "").strip()
+    if not texto:
+        return ""
+    m = db.resolver_matricula(con, texto)
+    if m == db.MATRICULA_GERAL:
+        raise ValueError("A matrícula GERAL não pode ser a viatura habitual")
+    if not con.execute("SELECT 1 FROM viaturas WHERE matricula = ?", (m,)).fetchone():
+        raise ValueError(f"A matrícula {m} não existe")
+    if viaturas != auth.TODAS_VIATURAS and m not in viaturas.split(","):
+        raise ValueError(f"A viatura habitual {m} tem de estar nas viaturas permitidas")
+    return m
+
+
 def _utilizadores_listados(con: sqlite3.Connection) -> list[dict]:
     """Utilizadores da base de dados e os do .env (estes só se podem mudar no .env). Nunca devolve credenciais."""
     lista = []
     if auth.credenciais()["admin"]:
         lista.append({"id": None, "nome": auth.NOME_ADMIN, "perfil": "admin", "viaturas_permitidas": auth.TODAS_VIATURAS,
-                      "ativo": True, "origem": "env", "token_version": None, "criado_em": None})
+                      "ativo": True, "origem": "env", "token_version": None, "criado_em": None,
+                      "matricula_habitual": ""})
     lista += [{"id": None, "nome": n, "perfil": "motorista", "viaturas_permitidas": auth.TODAS_VIATURAS,
-               "ativo": True, "origem": "env", "token_version": None, "criado_em": None}
+               "ativo": True, "origem": "env", "token_version": None, "criado_em": None, "matricula_habitual": ""}
               for n in auth.nomes_motoristas_env()]
-    for r in con.execute("SELECT id, nome, perfil, viaturas_permitidas, ativo, token_version, criado_em, anonimizado_em "
-                         "FROM utilizadores ORDER BY ativo DESC, perfil, nome COLLATE NOCASE"):
+    for r in con.execute("SELECT id, nome, perfil, viaturas_permitidas, ativo, token_version, criado_em, anonimizado_em, "
+                         "COALESCE(matricula_habitual, '') AS matricula_habitual FROM utilizadores ORDER BY ativo DESC, perfil, nome COLLATE NOCASE"):
         lista.append({**dict(r), "ativo": bool(r["ativo"]), "origem": "bd"})
     return lista
 
@@ -1659,18 +1702,22 @@ def criar_utilizador(request: Request, dados: dict = Body(...)):
         if auth.pin_em_uso(credencial):
             raise ValueError("Essa password/PIN já está a ser usada. Escolha outra.")
         viaturas = _viaturas_validas(con, dados.get("viaturas_permitidas"), perfil)
+        habitual = _habitual_valida(con, dados.get("matricula_habitual"), viaturas)
         cur = con.execute(
-            "INSERT INTO utilizadores (nome, perfil, credencial_hash, viaturas_permitidas, criado_em) VALUES (?, ?, ?, ?, ?)",
-            (nome, perfil, auth.hash_pin(credencial), viaturas, datetime.now().isoformat(timespec="seconds")),
+            "INSERT INTO utilizadores (nome, perfil, credencial_hash, viaturas_permitidas, criado_em, matricula_habitual) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (nome, perfil, auth.hash_pin(credencial), viaturas, datetime.now().isoformat(timespec="seconds"), habitual),
         )
         _anotar(request, tabela="utilizadores", registo_id=cur.lastrowid,
-                detalhes={"nome": nome, "perfil": perfil, "viaturas_permitidas": viaturas})
+                detalhes={"nome": nome, "perfil": perfil, "viaturas_permitidas": viaturas,
+                          "matricula_habitual": habitual})
         return _utilizadores_listados(con)
 
 
 @app.put("/api/utilizadores/{id_}")
 def editar_utilizador(id_: int, request: Request, dados: dict = Body(...)):
-    """Credencial, viaturas permitidas e estado. O nome e o perfil não mudam (os registos guardam o nome)."""
+    """Credencial, viaturas permitidas, viatura habitual (v6.16) e estado. O nome e o perfil não mudam (os registos
+    guardam o nome)."""
     with conexao() as con:
         atual = _utilizador_bd(con, id_)
         if atual.get("anonimizado_em") and (dados.get("ativo") or dados.get("credencial") or dados.get("pin")):
@@ -1689,6 +1736,15 @@ def editar_utilizador(id_: int, request: Request, dados: dict = Body(...)):
                 con.execute("UPDATE utilizadores SET viaturas_permitidas = ? WHERE id = ?", (viaturas, id_))
                 mudancas["viaturas_permitidas"] = {"antes": atual["viaturas_permitidas"], "depois": viaturas}
                 acoes.append("ALTERAR_VIATURAS")
+        else:
+            viaturas = atual["viaturas_permitidas"]
+        habitual_antes = atual.get("matricula_habitual") or ""
+        if "matricula_habitual" in dados or (habitual_antes and "viaturas_permitidas" in dados):
+            habitual = _habitual_valida(con, dados.get("matricula_habitual", habitual_antes), viaturas)
+            if habitual != habitual_antes:
+                con.execute("UPDATE utilizadores SET matricula_habitual = ? WHERE id = ?", (habitual, id_))
+                mudancas["matricula_habitual"] = {"antes": habitual_antes, "depois": habitual}
+                acoes.append("ALTERAR_VIATURA_HABITUAL")
         if "ativo" in dados and bool(dados["ativo"]) != bool(atual["ativo"]):
             if not dados["ativo"]:
                 _garantir_admin_restante(con, id_) if atual["perfil"] == "admin" else None

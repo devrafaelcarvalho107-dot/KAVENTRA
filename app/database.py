@@ -154,8 +154,21 @@ COLUNAS_V615 = {"viaturas": {
     "tipo_motorizacao": "TEXT DEFAULT 'combustao'",
 }}
 MOTORIZACOES = ("combustao", "hibrido_plug_in", "eletrico")
+# v6.16: âmbito do IVA de cada documento, rota da fatura (rentabilidade) e viatura habitual de cada utilizador
+COLUNAS_V616 = {
+    "gasoleo": {"ambito_iva": "TEXT DEFAULT 'nacional'"},
+    "oficina": {"ambito_iva": "TEXT DEFAULT 'nacional'"},
+    "outros_gastos": {"ambito_iva": "TEXT DEFAULT 'nacional'"},
+    "faturacao": {"ambito_iva": "TEXT DEFAULT 'nacional'", "rota": "TEXT DEFAULT ''"},
+    "utilizadores": {"matricula_habitual": "TEXT DEFAULT ''"},
+}
+# nacional = IVA português; ue_estrangeiro = despesa com IVA de outro Estado-membro (não dedutível em PT,
+# recupera-se pelo reembolso UE); isento_intracomunitario = fatura a cliente da UE (art. 6.º CIVA, autoliquidação)
+AMBITOS_IVA = ("nacional", "ue_estrangeiro", "isento_intracomunitario")
+AMBITOS_DESPESA = ("nacional", "ue_estrangeiro")
+AMBITOS_FATURACAO = ("nacional", "isento_intracomunitario")
 for _d in (COLUNAS_V4, COLUNAS_V5, COLUNAS_V6, COLUNAS_V63, COLUNAS_V67, COLUNAS_V68, COLUNAS_V612, COLUNAS_V613,
-           COLUNAS_V614, COLUNAS_V615):
+           COLUNAS_V614, COLUNAS_V615, COLUNAS_V616):
     for _t, _cols in _d.items():
         COLUNAS_NOVAS.setdefault(_t, {}).update(_cols)
 

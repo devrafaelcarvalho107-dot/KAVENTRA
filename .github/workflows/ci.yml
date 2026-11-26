@@ -26,6 +26,12 @@ jobs:
           PYTHONIOENCODING: utf-8
         run: python -m pytest -q -p no:warnings
 
+      # v6.16: o CSS pré-compilado tem de cobrir todas as classes (Chrome do runner, sem janela)
+      - name: CSS atualizado (gerar_css --check)
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python ferramentas/gerar_css.py --check
+
       - uses: actions/setup-node@v4
         with:
           node-version: "20"

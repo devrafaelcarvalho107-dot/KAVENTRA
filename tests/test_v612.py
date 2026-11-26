@@ -64,12 +64,16 @@ def test_copia_externa_da_bd_diaria_manual_e_retencao(cliente, tmp_path):
         f.write_bytes(b"x")
 
     r = backup_zip.copiar_bd_externa(hoje)
-    assert r["copiado"] and r["erro"] is None and r["ficheiro"] == "KAVENTRA_db_2026-11-25.db"
+    assert r["copiado"] and r["erro"] is None and r["ficheiro"] == "KAVENTRA_db_2026-11-25.db.enc"
     assert r["removidos"] == ["KAVENTRA_db_2026-10-01.db"]
     assert not antigo.exists() and recente.exists() and alheio.exists()
-    # a cópia é uma base SQLite válida e completa
+    # v6.16: a cópia vai cifrada; desencriptada é uma base SQLite válida e completa
     import sqlite3
-    copia = sqlite3.connect(ext / r["ficheiro"])
+
+    from app import cifra
+    assert cifra.esta_cifrado(ext / r["ficheiro"])
+    claro = cifra.decifrar_ficheiro(ext / r["ficheiro"], tmp_path / "claro.db")
+    copia = sqlite3.connect(claro)
     try:
         assert copia.execute("SELECT matricula FROM viaturas WHERE matricula = ?", (M1,)).fetchone()
     finally:

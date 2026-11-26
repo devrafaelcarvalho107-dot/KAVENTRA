@@ -31,11 +31,15 @@ TAXA_ISP_MAXIMA = 1.0
 CHAVE_PRIMEIROS_ANOS = "primeiros_dois_anos_atividade"  # isenta do agravamento de 10 pp da TA em prejuízo
 CHAVE_IVA_CAIXA = "regime_iva_caixa"  # IVA só do que foi efetivamente recebido/pago no período
 OPCOES_FISCAIS = (CHAVE_PRIMEIROS_ANOS, CHAVE_IVA_CAIXA)
+# v6.16: retenções na fonte de IRC sofridas no ano anterior (abatem à coleta nos pagamentos por conta)
+CHAVE_RETENCOES = "retencoes_fonte_anterior"
+RETENCOES_MAXIMO = 10_000_000.0
 # v6.15: tributação autónoma por viatura ligeira de passageiros (art. 88.º CIRC), por custo de aquisição
 MOTORIZACOES = db.MOTORIZACOES
 TA_ESCALOES = {
-    "combustao": ((27_500.0, 8.0), (35_000.0, 25.0), (None, 32.0)),
-    "hibrido_plug_in": ((27_500.0, 2.5), (35_000.0, 7.5), (None, 15.0)),
+    # v6.16 (OE 2025): escalões de 37.500 € e 45.000 € (o 2.º escalão inclui os 45.000 €)
+    "combustao": ((37_500.0, 8.0), (45_000.0, 25.0), (None, 32.0)),
+    "hibrido_plug_in": ((37_500.0, 2.5), (45_000.0, 7.5), (None, 15.0)),
 }
 TA_LIMITE_ELETRICO = 62_500.0  # elétricos: 0 % até este custo, 10 % acima
 TA_TAXA_ELETRICO_ACIMA = 10.0
@@ -65,7 +69,14 @@ def ler_regime_iva(con: sqlite3.Connection) -> str:
 def config_fiscal(con: sqlite3.Connection) -> dict:
     """Taxas fiscais (números), regime de IVA (texto), taxa de reembolso do ISP (€/L) e opções 0/1 numa só resposta."""
     return {**ler_configuracoes(con), REGIME_CHAVE: ler_regime_iva(con), CHAVE_TAXA_ISP: ler_taxa_isp(con),
-            **{c: int(ler_opcao(con, c)) for c in OPCOES_FISCAIS}}
+            **{c: int(ler_opcao(con, c)) for c in OPCOES_FISCAIS}, CHAVE_RETENCOES: ler_retencoes(con)}
+
+
+def ler_retencoes(con: sqlite3.Connection) -> float:
+    """v6.16: retenções na fonte de IRC do ano anterior (€); ausente ou inválido = 0."""
+    row = con.execute("SELECT valor FROM configuracoes WHERE chave = ?", (CHAVE_RETENCOES,)).fetchone()
+    n = parse_numero(row["valor"]) if row else None
+    return 0.0 if n is None or n < 0 else arred(n)
 
 
 def ler_opcao(con: sqlite3.Connection, chave: str) -> bool:
@@ -104,6 +115,12 @@ def guardar_config_fiscal(con: sqlite3.Connection, dados: dict) -> dict:
         if taxa_isp is None or not 0 <= taxa_isp <= TAXA_ISP_MAXIMA:
             raise ValueError("A taxa de reembolso do ISP tem de estar entre 0 e 1 €/L")
     opcoes = {c: _opcao(dados[c], c) for c in OPCOES_FISCAIS if c in dados}
+    retencoes = None
+    if CHAVE_RETENCOES in dados:
+        bruto = dados[CHAVE_RETENCOES]
+        retencoes = 0.0 if bruto in (None, "") else parse_numero(bruto)
+        if retencoes is None or not 0 <= retencoes <= RETENCOES_MAXIMO:
+            raise ValueError("As retenções na fonte têm de ser um valor positivo em euros")
     taxas = {k: v for k, v in dados.items() if k in db.CONFIG_PADRAO}
     if taxas:
         guardar_configuracoes(con, taxas)
@@ -116,6 +133,11 @@ def guardar_config_fiscal(con: sqlite3.Connection, dados: dict) -> dict:
         con.execute(
             "INSERT INTO configuracoes (chave, valor) VALUES (?, ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor",
             (CHAVE_TAXA_ISP, str(taxa_isp)),
+        )
+    if retencoes is not None:
+        con.execute(
+            "INSERT INTO configuracoes (chave, valor) VALUES (?, ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor",
+            (CHAVE_RETENCOES, str(arred(retencoes))),
         )
     for chave, valor in opcoes.items():
         con.execute(
@@ -220,30 +242,35 @@ def _documentos_iva(con: sqlite3.Connection, ini: str, fim: str, caixa: bool = F
     filtro_fat = ("estado_pagamento = 'Paga' AND substr(COALESCE(data_recebimento, data), 1, 10) BETWEEN ? AND ?"
                   if caixa else "substr(data, 1, 10) BETWEEN ? AND ?")
     for r in con.execute(
-        "SELECT id, data, matricula, cliente, descricao, num_fatura, valor_sem_iva, valor_iva FROM faturacao "
-        f"WHERE {filtro_fat} ORDER BY data, id", (ini, fim),
+        "SELECT id, data, matricula, cliente, descricao, num_fatura, valor_sem_iva, valor_iva, ambito_iva "
+        f"FROM faturacao WHERE {filtro_fat} ORDER BY data, id", (ini, fim),
     ):
+        intra = r["ambito_iva"] == "isento_intracomunitario"  # v6.16: art. 6.º CIVA, sem IVA PT liquidado
         docs.append({
             "origem": "faturacao", "id": r["id"], "data": r["data"], "matricula": r["matricula"],
             "entidade": r["cliente"], "descricao": r["descricao"], "documento": r["num_fatura"],
-            "base": arred(_num(r["valor_sem_iva"])), "iva": arred(_num(r["valor_iva"])),
+            "base": arred(_num(r["valor_sem_iva"])), "iva": 0.0 if intra else arred(_num(r["valor_iva"])),
             "iva_dedutivel": 0.0, "iva_retido": 0.0, "iva_nao_dedutivel": 0.0,
-            "estado": None, "pct_deducao": None,
+            "estado": None, "pct_deducao": None, "ambito_iva": r["ambito_iva"] or "nacional",
+            "intracomunitario": intra, "ue": False, "iva_ue": 0.0,
         })
     for r in con.execute(
-        "SELECT g.id, g.data, g.matricula, g.produto, g.valor_sem_iva, g.valor_iva, v.tipo_viatura FROM gasoleo g "
+        "SELECT g.id, g.data, g.matricula, g.produto, g.valor_sem_iva, g.valor_iva, g.ambito_iva, v.tipo_viatura "
+        "FROM gasoleo g "
         "LEFT JOIN viaturas v ON v.matricula = g.matricula "
         "WHERE substr(g.data, 1, 10) BETWEEN ? AND ? ORDER BY g.data, g.id", (ini, fim),
     ):
         iva = arred(_num(r["valor_iva"]))
-        pct = percentagem_deducao(r["tipo_viatura"])
+        ue = r["ambito_iva"] == "ue_estrangeiro"  # v6.16: IVA de outro Estado-membro, fora da dedução PT
+        pct = 0.0 if ue else percentagem_deducao(r["tipo_viatura"])
         ded = arred(iva * pct / 100)
         docs.append({
             "origem": "gasoleo", "id": r["id"], "data": r["data"], "matricula": r["matricula"],
             "entidade": None, "descricao": r["produto"], "documento": None,
             "base": arred(_num(r["valor_sem_iva"])), "iva": iva,
-            "iva_dedutivel": ded, "iva_retido": 0.0, "iva_nao_dedutivel": arred(iva - ded),
-            "estado": None, "pct_deducao": pct,
+            "iva_dedutivel": ded, "iva_retido": 0.0, "iva_nao_dedutivel": 0.0 if ue else arred(iva - ded),
+            "estado": None, "pct_deducao": pct, "ambito_iva": r["ambito_iva"] or "nacional",
+            "ue": ue, "iva_ue": iva if ue else 0.0,
         })
     filtro_desp = ("COALESCE(x.estado_pagamento, 'Pago') = 'Pago' "
                    "AND substr(COALESCE(x.data_pagamento, x.data), 1, 10) BETWEEN ? AND ?"
@@ -252,21 +279,24 @@ def _documentos_iva(con: sqlite3.Connection, ini: str, fim: str, caixa: bool = F
                             ("outros_gastos", "x.categoria AS entidade, x.descricao")):
         for r in con.execute(
             f"SELECT x.id, x.data, x.matricula, {colunas}, x.valor_sem_iva, x.valor_iva, x.estado_efatura, "
+            f"x.ambito_iva, "
             f"v.tipo_viatura FROM {tabela} x LEFT JOIN viaturas v ON v.matricula = x.matricula "
             f"WHERE {filtro_desp} ORDER BY x.data, x.id", (ini, fim),
         ):
             iva = arred(_num(r["valor_iva"]))
-            passageiros = r["tipo_viatura"] == LIGEIRO_PASSAGEIROS
-            sem_fatura = not passageiros and r["estado_efatura"] in ESTADOS_SEM_FATURA
-            dedutivel = 0.0 if passageiros or sem_fatura else iva
+            ue = r["ambito_iva"] == "ue_estrangeiro"  # v6.16: recupera-se pelo reembolso UE, não em PT
+            passageiros = not ue and r["tipo_viatura"] == LIGEIRO_PASSAGEIROS
+            sem_fatura = not ue and not passageiros and r["estado_efatura"] in ESTADOS_SEM_FATURA
+            dedutivel = 0.0 if ue or passageiros or sem_fatura else iva
             docs.append({
                 "origem": tabela, "id": r["id"], "data": r["data"], "matricula": r["matricula"],
                 "entidade": r["entidade"], "descricao": r["descricao"], "documento": None,
                 "base": arred(_num(r["valor_sem_iva"])), "iva": iva,
                 "iva_dedutivel": dedutivel, "iva_retido": iva if sem_fatura else 0.0,
-                "iva_nao_dedutivel": arred(iva - dedutivel),
-                "estado": r["estado_efatura"], "pct_deducao": 0.0 if passageiros else 100.0,
-                "passageiros": passageiros,
+                "iva_nao_dedutivel": 0.0 if ue else arred(iva - dedutivel),
+                "estado": r["estado_efatura"], "pct_deducao": 0.0 if passageiros or ue else 100.0,
+                "passageiros": passageiros, "ambito_iva": r["ambito_iva"] or "nacional",
+                "ue": ue, "iva_ue": iva if ue else 0.0,
             })
     return docs
 
@@ -296,7 +326,11 @@ def apuramento_iva(con: sqlite3.Connection, ano: int, mes: int | None = None,
     ini, fim = periodo_fiscal(ano, mes, trimestre)
     caixa = ler_opcao(con, CHAVE_IVA_CAIXA)
     docs = _documentos_iva(con, ini, fim, caixa)
-    por = {o: [d for d in docs if d["origem"] == o] for o in ("faturacao", "gasoleo", "oficina", "outros_gastos")}
+    docs_ue = [d for d in docs if d.get("ue")]  # v6.16: IVA estrangeiro (UE) fica fora do apuramento PT
+    nacionais = [d for d in docs if not d.get("ue")]
+    intra = [d for d in docs if d.get("intracomunitario")]
+    por = {o: [d for d in nacionais if d["origem"] == o]
+           for o in ("faturacao", "gasoleo", "oficina", "outros_gastos")}
 
     detalhe = [_linha("Faturação", _soma(por["faturacao"], "base"), _soma(por["faturacao"], "iva"), 0, 0)]
     for o, nome in (("gasoleo", "Gasóleo / AdBlue"), ("oficina", "Oficina"), ("outros_gastos", "Outros Gastos")):
@@ -331,6 +365,13 @@ def apuramento_iva(con: sqlite3.Connection, ano: int, mes: int | None = None,
         # v6.15: oficina/portagens/outros de ligeiros de passageiros (art. 21.º CIVA: 0 % dedutível)
         "iva_nao_dedutivel_passageiros": arred(sum(d["iva"] for d in docs if d.get("passageiros"))),
         "regime_caixa": caixa,
+        # v6.16: IVA pago noutros Estados-membros (pedido de reembolso UE, Diretiva 2008/9/CE) e vendas
+        # intracomunitárias isentas (art. 6.º CIVA) — nenhum entra no saldo português
+        "iva_estrangeiro_ue": _soma(docs_ue, "iva_ue"),
+        "ue": {"documentos": len(docs_ue), "base": _soma(docs_ue, "base"), "iva": _soma(docs_ue, "iva_ue"),
+               "por_origem": {o: _soma([d for d in docs_ue if d["origem"] == o], "iva_ue")
+                              for o in ("gasoleo", "oficina", "outros_gastos")}},
+        "intracomunitario": {"documentos": len(intra), "base": _soma(intra, "base")},
         "saldo": saldo,
         "situacao": "a_entregar" if saldo > 0 else ("credito" if saldo < 0 else "neutro"),
         "detalhe": detalhe,
@@ -410,21 +451,27 @@ def pagamentos_por_conta(con: sqlite3.Connection, ano: int, cfg: dict | None = N
     lucro = somas["faturacao"] - (somas["gasoleo"] + somas["oficina"] + somas["outros_gastos"])
     est = estimativa_irc(lucro, cfg["taxa_irc_pme"], cfg["taxa_irc_normal"], 0.0)
     coleta = arred(est["irc_escalao_pme"] + est["irc_escalao_normal"])
+    # v6.16: o imposto que serve de base é a coleta deduzida das retenções na fonte (art. 105.º, n.º 1 CIRC)
+    retencoes = ler_retencoes(con)
+    coleta_liquida = arred(max(coleta - retencoes, 0.0))
     volume = arred(somas["faturacao"])
     pct = 80.0 if volume <= PPC_LIMITE_VOLUME else 95.0
-    aplicavel = coleta >= PPC_MINIMO_COLETA
-    total = arred(coleta * pct / 100) if aplicavel else 0.0
+    aplicavel = coleta_liquida >= PPC_MINIMO_COLETA
+    total = arred(coleta_liquida * pct / 100) if aplicavel else 0.0
     prestacao = arred(total / 3) if aplicavel else 0.0
     prestacoes = [{"n": i + 1, "mes": nome, "data_limite": f"{int(ano):04d}-{mes:02d}-{dia:02d}",
                    "valor": arred(total - 2 * prestacao) if i == 2 else prestacao}
                   for i, (mes, dia, nome) in enumerate(PPC_PRAZOS)]
     if coleta <= 0:
         motivo = f"Sem coleta de IRC em {base}: não há pagamentos por conta."
+    elif not aplicavel and retencoes > 0:
+        motivo = f"Coleta de {base} deduzida das retenções na fonte inferior a 200 €: dispensa de pagamentos por conta."
     elif not aplicavel:
         motivo = f"Coleta de {base} inferior a 200 €: dispensa de pagamentos por conta."
     else:
         motivo = None
     return {"ano": int(ano), "ano_base": base, "aplicavel": aplicavel, "coleta_ano_anterior": coleta,
+            "retencoes_fonte_anterior": retencoes, "coleta_liquida": coleta_liquida,
             "volume_negocios": volume, "percentagem": pct, "total": total,
             "prestacoes": prestacoes if aplicavel else [], "motivo": motivo}
 
@@ -478,11 +525,12 @@ def taxa_ta_viatura(custo: float | None, motorizacao: str | None, taxa_manual: f
         return TA_TAXA_ELETRICO_ACIMA, "Elétrico acima de 62.500 €"
     (lim1, t1), (lim2, t2), (_, t3) = TA_ESCALOES[motorizacao]
     nome = "Híbrido plug-in" if motorizacao == "hibrido_plug_in" else "Combustão"
+    l1, l2 = (f"{v:,.0f}".replace(",", ".") for v in (lim1, lim2))
     if custo < lim1:
-        return t1, f"{nome} < 27.500 €"
-    if custo < lim2:
-        return t2, f"{nome} 27.500 € a 35.000 €"
-    return t3, f"{nome} ≥ 35.000 €"
+        return t1, f"{nome} < {l1} €"
+    if custo <= lim2:
+        return t2, f"{nome} {l1} € a {l2} €"
+    return t3, f"{nome} > {l2} €"
 
 
 def tributacao_autonoma(con: sqlite3.Connection, ini: str, fim: str, taxa: float, prejuizo: bool = False,

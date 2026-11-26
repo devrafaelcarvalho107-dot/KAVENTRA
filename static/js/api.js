@@ -203,6 +203,11 @@ function gravarLocal(chave, valor) {
       this.carregarPerfis();
     },
 
+    /** v6.16: texto da faixa âmbar persistente da fila offline. */
+    textoFilaOffline() {
+      return `Tem ${this.filaItens.length} registo(s) guardados no telemóvel à espera de ligação — não limpe os dados do navegador até sincronizar.`;
+    },
+
     // Registos guardados no telemóvel que só seguem depois de um novo início de sessão
     registosEmEspera() {
       return this.filaItens.length && (!this.sessao.perfil || this.aguardaLogin) ? this.filaItens.length : 0;
