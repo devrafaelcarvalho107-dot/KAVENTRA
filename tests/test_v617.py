@@ -86,6 +86,24 @@ def test_zerar_na_rede_local_continua_a_funcionar(tmp_path, zerar_ativo):
         assert _contar("viaturas") == 1  # só GERAL reposta
 
 
+class _Pedido:
+    def __init__(self, cliente, servidor, cabecalhos=None):
+        self.client = type("C", (), {"host": cliente})()
+        self.scope = {"server": (servidor, 8000)}
+        self.headers = cabecalhos or {}
+
+
+@pytest.mark.parametrize("cliente, servidor, cabecalhos, esperado", [
+    ("100.82.115.93", "100.82.115.93", None, True),    # o próprio PC pelo seu IP Tailscale
+    ("100.101.1.2", "100.82.115.93", None, False),     # outro aparelho da tailnet
+    ("100.82.115.93", "100.82.115.93", {"tailscale-funnel-request": "?1"}, False),
+    ("100.82.115.93", "100.82.115.93", {"x-forwarded-for": "85.240.10.1"}, False),
+    ("127.0.0.1", "127.0.0.1", None, True),
+])
+def test_proprio_pc_pelo_ip_tailscale(cliente, servidor, cabecalhos, esperado):
+    assert auth.pedido_rede_local(_Pedido(cliente, servidor, cabecalhos)) is esperado
+
+
 def test_notas_legais_e_aviso_env_na_interface():
     html = (RAIZ / "static" / "index.html").read_text(encoding="utf-8")
     assert 'id="nota-minimos-iva-ue"' in html and "400 €" in html and "50 €" in html and "30 de setembro" in html

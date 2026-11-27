@@ -433,12 +433,20 @@ def ip_rede_local(ip: str | None) -> bool:
                                       or endereco in ipaddress.ip_network("10.0.0.0/8"))
 
 
+def _do_proprio_pc(request, cliente: str | None) -> bool:
+    """Ligação do PC servidor a si próprio por um endereço seu (p. ex. o IP Tailscale 100.x deste PC):
+    a origem é igual ao endereço local da ligação, o que nenhum outro aparelho da tailnet consegue ter."""
+    servidor = getattr(request, "scope", {}).get("server")
+    return bool(cliente) and bool(servidor) and cliente == servidor[0]
+
+
 def pedido_rede_local(request) -> bool:
     """True só se o pedido vem do PC servidor ou da rede local, nunca através do túnel externo.
     Os túneis ligam-se ao servidor a partir de 127.0.0.1, por isso os cabeçalhos do túnel decidem."""
     if any(request.headers.get(cab) for cab in CABECALHOS_TUNEL):
         return False
-    if not ip_rede_local(request.client.host if request.client else None):
+    cliente = request.client.host if request.client else None
+    if not (ip_rede_local(cliente) or _do_proprio_pc(request, cliente)):
         return False
     for cab in CABECALHOS_ENCAMINHAMENTO:
         valor = request.headers.get(cab)

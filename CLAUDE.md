@@ -358,8 +358,9 @@ em `localStorage` (`kaventra.tab`); id desconhecido abre o primeiro.
 - **Última cópia externa (v6.15):** `registar_copia_externa` grava `dados/backups/ultima_copia_externa.json`
   (`data`, `estado` OK|Erro, `ficheiro`, `erro`); painel de backups `#estado-copia-externa`.
 - **Zerar (`zerar.py`):** só admin, exige `KAVENTRA_RESET_PASSWORD` no `.env` (vazia → 403; `hmac.compare_digest`) e
-  `ZERAR`; v6.17: só a partir de 127.0.0.1/::1 ou da rede local 192.168.*/10.* (cabeçalhos do túnel Cloudflare/Tailscale
-  ou `X-Forwarded-For` externo → 403 e `ACESSO_NEGADO`). Cria `pre_zerar_*.db`, apaga registos, IUC, custos fixos, planos, viaturas e `comprovativos/`; preserva
+  `ZERAR`; v6.17: só a partir de 127.0.0.1/::1, da rede local 192.168.*/10.* ou do próprio PC por um endereço seu (IP
+  Tailscale 100.x: origem = endereço local da ligação, `auth._do_proprio_pc`); cabeçalhos do túnel Cloudflare/Tailscale
+  ou `X-Forwarded-For` externo → 403 e `ACESSO_NEGADO`. Cria `pre_zerar_*.db`, apaga registos, IUC, custos fixos, planos, viaturas e `comprovativos/`; preserva
   `utilizadores`, `configuracoes` e `auditoria_log`; repõe `GERAL`. Auditoria `ZERAR_SISTEMA`/`ACESSO_NEGADO`.
 - **RGPD (`rgpd.py`, v6.13):** exportação JSON/CSV (perfil sem credenciais, registos lançados/confirmados, auditoria).
   Anonimizar só desativados: nome `Utilizador Anonimizado #ID` (prefixo reservado), credencial aleatória,
